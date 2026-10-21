@@ -193,3 +193,11 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
 - 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
 - 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence，不额外暴露端口。
+
+## License
+
+代码以 **GPL-3.0-or-later** 发布，全文见 [LICENSE](LICENSE)。
+
+Copyright (C) 2026 MagicCrazyMan
+
+`plugin/icon.webp` 由项目所有者提供；若该素材另有来源与授权，以原授权为准。

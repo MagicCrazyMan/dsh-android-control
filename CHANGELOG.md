@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- 许可证改为 GPL-3.0-or-later，新增 `LICENSE` 与仓库 topics。
+
 ## [0.2.0] - 2026-10-22
 
 首个纳入版本控制的版本：阶段一（adb 远程控制）+ 阶段二（Web 实时画面）。

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Control a physical Android phone over adb (USB or Wi-Fi): screenshots for vision models, taps, swipes, keys, text input and UI-tree dumps.",
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -35,5 +35,6 @@
         "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
-  }
+  },
+  "author": "MagicCrazyMan"
 }
