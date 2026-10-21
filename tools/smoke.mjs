@@ -1,0 +1,28 @@
+import { writeFile } from 'node:fs/promises'
+import { AndroidController } from '../plugin/lib/device.js'
+
+const controller = new AndroidController({
+  stateDir: new URL('./state-test', import.meta.url).pathname,
+  logger: console,
+})
+
+const status = JSON.parse(await controller.status())
+console.log('STATUS', JSON.stringify(status, null, 2))
+
+if (status.connected) {
+  await controller.exclusive(async () => {
+    const device = await controller.resolve()
+    console.log('RESOLVED', device.serial, device.transport)
+    await controller.ensureAwake(device.serial)
+    const shot = await controller.capture(device.serial)
+    await writeFile(new URL('./state-test/last.png', import.meta.url).pathname, shot.png)
+    console.log('SHOT', shot.width, 'x', shot.height, shot.png.length, 'bytes')
+    console.log('FOREGROUND', await controller.foreground(device.serial))
+    const dump = await controller.uiDump(device.serial)
+    console.log('UI', dump.nodes.length, 'nodes')
+    console.log(dump.text.split('\n').slice(0, 12).join('\n'))
+  })
+}
+
+console.log('INSPECT', JSON.stringify(await controller.inspect(), null, 2))
+process.exit(0)

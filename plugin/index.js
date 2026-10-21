@@ -1,0 +1,270 @@
+/**
+ * dsh-android-control: model-facing tools for driving a physical Android phone
+ * over adb (USB or Wi-Fi).
+ *
+ * The Host half owns one AndroidController (connection state + device
+ * primitives) and registers the `android_*` tools plus the `android-control`
+ * skill. It uses only public seams: `ctx.tools`, `ctx.systemPrompt`,
+ * `ctx.get('skills')`, `ctx.get('attachments')` and `ctx.get('llm')`.
+ * @module dsh-android-control
+ */
+
+import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { AndroidController } from './lib/device.js'
+import { MirrorHub } from './lib/live.js'
+import { createAndroidTools } from './lib/tools.js'
+
+export const name = 'android-control'
+export const inject = ['tools', 'systemPrompt']
+
+/** Prompt-section order: tool guidance lives in 100–199 (see system-prompt docs). */
+const SECTION_ORDER = 160
+
+/** Same-origin mirror stream consumed by `client.js`. */
+const MIRROR_PATH = '/android/live.mjpg'
+/** Same-origin tap endpoint used by the panel's optional control switch. */
+const TAP_PATH = '/android/tap'
+
+const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
+
+const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch and screen state.'
+
+/**
+ * Resolve the plugin state directory.
+ * @returns {string}
+ */
+function resolveStateDir() {
+  const home = process.env.DSH_HOME?.trim()
+  return join(home && home !== '' ? home : join(homedir(), '.dsh'), 'android-control')
+}
+
+/**
+ * @param {import('node:http').ServerResponse} res
+ * @param {number} status
+ * @param {unknown} payload
+ */
+function sendJson(res, status, payload) {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(payload))
+}
+
+/**
+ * Read and parse a small JSON request body.
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} [limit]
+ * @returns {Promise<Record<string, unknown>>}
+ */
+function readJsonBody(req, limit = 4096) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let size = 0
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      try {
+        const text = Buffer.concat(chunks).toString('utf8')
+        resolve(text === '' ? {} : JSON.parse(text))
+      } catch (error) {
+        reject(error)
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+/**
+ * Apply the Harness request-trust fence (Host/Origin + authenticated session).
+ * Fails closed when the connection service rejects or throws.
+ * @param {object} connection
+ * @param {import('node:http').IncomingMessage} req
+ * @param {import('node:http').ServerResponse} res
+ * @returns {boolean} whether the response was already written as a rejection.
+ */
+function rejected(connection, req, res) {
+  let status
+  try {
+    status = connection.requestRejection(req)
+  } catch {
+    status = 403
+  }
+  if (status === undefined) return false
+  res.statusCode = status
+  res.end()
+  return true
+}
+
+/**
+ * Install the Android tools, skill and prompt guidance.
+ * @param {import('@deepseek-ai/cordis').Context} ctx
+ */
+export function apply(ctx) {
+  const controller = new AndroidController({ stateDir: resolveStateDir(), logger: ctx.logger })
+
+  for (const definition of createAndroidTools(ctx, controller, {
+    visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
+  })) {
+    ctx.tools.register(definition)
+  }
+
+  // Self-healing: after a boot that disabled Wireless debugging, restore the
+  // wireless transport as soon as USB is back, without waiting for a tool call.
+  ctx.effect(() => {
+    void controller.maintain()
+    const timer = setInterval(() => { void controller.maintain() }, 30_000)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }, 'android-control.maintain')
+
+  // Phase 2: the in-browser mirror. Both routes live on the Harness web server,
+  // so they keep working through the operator's SSH tunnel; the browser's
+  // session cookie authorizes them and no extra port is exposed.
+  // Boot order can activate this plugin before `webServer`/`connection` exist,
+  // so registration rides a scoped inject instead of a one-shot get().
+  const installMirror = (scope) => {
+    const webServer = scope.webServer
+    const connection = scope.connection
+    const hub = new MirrorHub(controller, {
+      logger: ctx.logger,
+      onFrameMeta: meta => { void controller.recordMirrorState(meta) },
+    })
+    const register = (route, label) => scope.effect(() => {
+      try {
+        const dispose = webServer.register(route)
+        ctx.logger?.info?.(`[android-control] mirror route ready: ${route.path}`)
+        return dispose
+      } catch (error) {
+        ctx.logger?.warn?.(`[android-control] cannot register ${route.path}: ${String(error?.message ?? error)}`)
+        return () => {}
+      }
+    }, label)
+
+    register({
+      kind: 'exact',
+      path: MIRROR_PATH,
+      handler: (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        res.writeHead(200, {
+          'content-type': 'multipart/x-mixed-replace; boundary=frame',
+          'cache-control': 'no-store, no-cache, must-revalidate',
+          'pragma': 'no-cache',
+          'x-accel-buffering': 'no',
+          connection: 'keep-alive',
+        })
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        const write = (frame) => {
+          if (res.writableEnded || res.destroyed) return
+          res.write(`--frame\r\ncontent-type: ${frame.mediaType}\r\ncontent-length: ${frame.data.length}\r\n\r\n`)
+          res.write(frame.data)
+          res.write('\r\n')
+        }
+        const unsubscribe = hub.subscribe(write)
+        req.on('close', unsubscribe)
+        res.on('close', unsubscribe)
+      },
+    }, `android-control: GET ${MIRROR_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: TAP_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        let body
+        try {
+          body = await readJsonBody(req)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const x = Number(body.x)
+        const y = Number(body.y)
+        const frame = hub.lastFrame
+        if (!frame) {
+          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
+          return
+        }
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          sendJson(res, 400, { ok: false, message: 'x and y must be numbers' })
+          return
+        }
+        // The panel sends normalized 0..1 coordinates, which stay correct even
+        // when the stream's encoded size differs from the device resolution.
+        const normalized = body.normalized === true
+        const clamp = (value, max) => Math.min(max, Math.max(0, value))
+        const deviceX = normalized
+          ? Math.round(clamp(x, 1) * (frame.deviceWidth - 1))
+          : Math.round(clamp((x * frame.deviceWidth) / frame.width, frame.deviceWidth - 1))
+        const deviceY = normalized
+          ? Math.round(clamp(y, 1) * (frame.deviceHeight - 1))
+          : Math.round(clamp((y * frame.deviceHeight) / frame.height, frame.deviceHeight - 1))
+        try {
+          await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            await controller.ensureAwake(device.serial)
+            await controller.shell(device.serial, `input tap ${deviceX} ${deviceY}`)
+          })
+          sendJson(res, 200, { ok: true, x: deviceX, y: deviceY })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${TAP_PATH}`)
+  }
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['webServer', 'connection'], installMirror)
+  } else {
+    const webServer = ctx.get('webServer')
+    const connection = ctx.get('connection')
+    if (webServer && connection) {
+      installMirror({ webServer, connection, effect: (fn, label) => ctx.effect(fn, label) })
+    } else {
+      ctx.logger?.warn?.('[android-control] webServer or connection service unavailable: the live mirror stays disabled')
+    }
+  }
+
+  ctx.systemPrompt.section({
+    name: 'tool:android-control',
+    order: SECTION_ORDER,
+    text: GUIDANCE,
+  })
+
+  const skills = ctx.get('skills')
+  if (skills) {
+    let content = ''
+    try {
+      content = readFileSync(new URL('./lib/skill.md', import.meta.url), 'utf8')
+    } catch (error) {
+      ctx.logger?.warn?.(`[android-control] skill body unavailable: ${error?.message ?? error}`)
+    }
+    if (content !== '') {
+      ctx.effect(() => skills.register({
+        name: 'android-control',
+        description: SKILL_DESCRIPTION,
+        source: 'runtime',
+        content,
+      }), 'android-control.skill')
+    }
+  }
+}

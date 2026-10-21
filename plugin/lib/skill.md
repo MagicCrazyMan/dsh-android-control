@@ -1,0 +1,104 @@
+# Android phone control
+
+Drive a physical Android phone over adb (USB or Wi-Fi) with the `android_*` tools.
+Everything runs as the device shell user: no root, no on-device agent.
+
+## Observe → act → verify
+
+1. `android_screenshot` shows the current screen.
+2. Choose one action: `android_tap`, `android_swipe`, `android_key`, `android_text`, `android_app`.
+3. Take another screenshot (or `android_ui` dump) before the next decision.
+
+Never chain several blind taps from one screenshot. Apps animate, dialogs appear, and
+a wrong tap changes the state the rest of the plan depends on.
+
+If a call fails, run `android_status` and then `android_connect` with `action: "list"`
+before retrying.
+
+The human can also watch and tap the phone from the Harness live panel (bottom-right
+button). If the screen changes between your calls, take a fresh screenshot instead of
+assuming your last action was lost.
+
+## Coordinates
+
+- Screenshot coordinates are **image pixels of the last `android_screenshot`**, not the
+  physical display. The result states `imageWidth`/`imageHeight` and
+  `deviceWidth`/`deviceHeight`; the tools scale your point to the physical display.
+- Prefer `android_tap` with `element: "n3"` when `android_ui` gave you an id: element
+  centers are exact and do not depend on reading the image correctly.
+- Pass `device: true` only when you computed a point from the physical resolution
+  reported by `android_status`.
+- The Web panel's clicks are normalized and handled by the plugin; nothing in the
+  `android_*` tools changes because of it.
+- Swipes: 100–300 ms scrolls (lists, feeds), 600–1200 ms drags (sliders, cards).
+- The status/navigation bars are part of the image; a tap at y=0 will hit the status bar.
+
+## UI tree vs vision
+
+`android_ui` returns clickable/editable/scrollable nodes with text, bounds, center and an
+id. Call it when:
+- the screen is text-heavy (settings, forms, lists) and you need exact labels;
+- you must fill several fields;
+- the screenshot looks correct but a tap did nothing (the real hit target may differ).
+
+Vision (screenshot) is better for: images, canvas/game surfaces, checking visual state,
+and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is ~0.3–0.6 s.
+`uiautomator` can fail while an animation runs — retry after a short pause.
+
+## Text input
+
+- `android_text` types into the **currently focused field**: tap the field first.
+- Unicode (Chinese, emoji) works through the ADBKeyboard IME, which must be installed on
+  the device (the plugin reports `adbKeyboardInstalled` in `android_status`).
+- `\n` presses Enter between lines; in chat apps that sends the message.
+- `clear: true` replaces the field content instead of appending.
+- If nothing appears, the field is not focused or the screen is not editable: take a
+  screenshot and check for a keyboard or a focused cursor.
+
+## Screen state
+
+- Calls auto-wake the phone before acting. They also dismiss a non-secure keyguard and
+  clear the ColorOS charge animation / "USB used for" sheet, which otherwise cover the
+  screen right after a boot or a replug.
+- A secure PIN/password cannot be dismissed from adb. When the phone is still locked,
+  `android_screenshot` returns `locked: true` — ask the user to unlock it instead of
+  retrying blindly.
+- `android_screen` `headless` tries to keep the display composed at minimum brightness.
+  The result's `dimmed` field says whether this ROM honored it; ColorOS 14 usually
+  refuses, in which case the phone simply sleeps between calls and each call wakes it.
+- `android_screen` `sleep` really turns the display off; screenshots return a black frame
+  until something wakes the phone.
+
+## Apps and intents
+
+- `android_app` with `launch` takes a package name (`com.android.settings`). Find names
+  with `action: "list"`; `all: true` includes system apps.
+- `android_app` with `current` reports the foreground activity — use it to confirm that a
+  launch or a deep link actually landed.
+- `android_shell` is the escape hatch for intents, `settings get/put`, `dumpsys` and app
+  specific commands. Do not use it for taps or text when the dedicated tools fit: those
+  keep coordinate mapping and IME handling consistent.
+
+## Limits
+
+- Apps with `FLAG_SECURE` (banking, DRM video, some password managers) capture as a black
+  image; this cannot be bypassed without root.
+- Multi-touch (pinch zoom, two-finger rotate) is not available: `input` only sends
+  single-pointer gestures. Work around with double-tap zoom or in-app controls.
+- Screenshot and UI dumps see the current display only; split-screen and floating windows
+  may report elements outside the visible area.
+- Text fields in some WebViews ignore broadcast input; tap the field, wait for the cursor,
+  then retry. As a last resort use `android_shell` with `input text` (ASCII only).
+- `android_text` leaves the ADBKeyboard IME selected, so the phone has no soft keyboard
+  afterwards. The user can switch back manually in Settings; do not switch it for them
+  unless the task requires it.
+
+## Safety
+
+- Confirm with the user before payments, sending messages to real people, deleting data,
+  uninstalling apps, changing passwords, or disabling Developer options / USB debugging
+  (that would cut the agent's own connection).
+- Do not accept permission or privacy dialogs on the user's behalf unless the task
+  clearly requires it.
+- The device may be someone's daily phone: minimize side effects, close the apps you
+  opened when finished, and leave the screen state as you found it when practical.

@@ -1,0 +1,11 @@
+# Runtime and local artifacts
+node_modules/
+shots/
+state-*/
+*.log
+*.tmp
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

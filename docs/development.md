@@ -1,0 +1,99 @@
+# 开发与维护
+
+## 环境
+
+- Node 22.19+ / 24（与 DSH 一致）
+- `adb` 在 PATH 中；宿主用户能访问 USB 设备节点（见根 README 的 udev 规则）
+- DSH 以 `web` profile 运行，插件已安装（profile 的 `node_modules` 里是
+  `dsh-android-control -> 本仓库/plugin` 的符号链接）
+
+## 目录约定
+
+| 路径 | 说明 |
+|---|---|
+| `plugin/` | 运行时代码，改动会被下一次插件重载读取 |
+| `tools/` | 开发冒烟脚本，不属于运行时，不会被安装 |
+| `docs/` | 设计文档 |
+
+## 插件重载
+
+改完 `plugin/` 下任意文件后，不需要重启 dsh web：
+
+```
+plugin_manager action=set_plugin target=include:android-control enabled=false
+plugin_manager action=set_plugin target=include:android-control enabled=true
+```
+
+重载会重新 import 模块；Host 路由、工具、skill 都会重新注册。
+**Client 侧（`client.js`）改动需要浏览器强制刷新**（`Ctrl+F5`）才会生效。
+
+只有替换整个已安装包、或改动 profile 的 bundle 列表时才需要重启 dsh web。
+
+## 冒烟脚本
+
+脚本都从仓库根运行，通过 `ADB_SERVER_SOCKET` 复用宿主的 adb server
+（本会话的 bash 沙箱看不到 `/dev/bus/usb`，但能连宿主的 5037）：
+
+```bash
+export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
+
+node tools/smoke.mjs        # status + 截图 + UI dump
+node tools/validate.mjs     # 11 个工具的 schema/定义校验
+node tools/awake-test.mjs   # 锁屏 → ensureAwake → 截图
+node tools/boot-test.mjs    # 重启后计时到首张可用截图
+node tools/fallback-test.mjs# 无线 tcpip 兜底（需要 USB）
+node tools/wifi-test.mjs    # 强制走 Wi-Fi 的发现/重连
+node tools/mirror-test.mjs  # 镜像采集：帧尺寸、编码器、帧率
+```
+
+`mirror-test.mjs` 会打印 `encoder: sharp|ffmpeg|png`；如果不是 `sharp`，
+说明宿主进程没解析到 sharp（会退化为每帧一个 ffmpeg 进程）。
+
+## 验证镜像路由
+
+```bash
+# 未认证时：插件 handler 应返回 401（空 body）
+curl -s -i http://127.0.0.1:3081/android/live.mjpg | head -5
+
+# 方法不允许：应返回 405 + allow: GET, HEAD（证明 handler 生效）
+curl -s -i -X POST http://127.0.0.1:3081/android/live.mjpg | head -3
+
+# 404 说明路由没注册（常见于插件在 webServer 就绪前加载，检查 ctx.inject 分支）
+```
+
+## 诊断状态
+
+```bash
+cat ~/.dsh/android-control/state.json
+```
+
+- `endpoint`：最近一次无线端点
+- `wirelessFallback`：最近一次兜底尝试（`ok` / `reason`）
+- `mirror`：镜像首帧的 `encoder`、编码尺寸、设备尺寸
+
+## 手动回归清单
+
+1. `android_status`：USB + Wi-Fi 都在、`keyguardShowing=false`
+2. `android_screenshot`：画面正确、`locked=false`
+3. 锁屏（`android_screen sleep`）→ 再截图：自动唤醒并解锁
+4. 重启手机：USB ~70 s 恢复，无线 ~90 s（`tcpip` 兜底）恢复
+5. 面板：打开出画面、点击回控命中、收起后 Network 里请求 canceled
+6. 中文输入：聚焦输入框 → `android_text` → uiautomator 能看到文本
+
+## Git 约定
+
+- 主分支 `main`；功能开发用 `feat/<topic>`，修复用 `fix/<topic>`
+- 提交信息用 Conventional Commits：
+  `feat(mirror): ...`、`fix(tap): ...`、`docs: ...`、`chore: ...`
+- 版本号遵循 semver，改动同时更新：
+  - `plugin/package.json` 的 `version`
+  - `CHANGELOG.md`
+  - 打 tag：`git tag vX.Y.Z`
+- 提交前跑：`node tools/validate.mjs`，以及至少一次 `node tools/smoke.mjs`
+- 不提交：`node_modules/`、`shots/`、`state-*`、日志（见 `.gitignore`）
+
+## 发布到 profile
+
+仓库本身就是被 profile 链接的源目录，因此提交/切换分支后无需重新安装；
+重载插件即可（见上）。如果要安装到另一台机器的 profile，用
+`plugin_manager action=install_bundle target=<仓库绝对路径>/plugin`。

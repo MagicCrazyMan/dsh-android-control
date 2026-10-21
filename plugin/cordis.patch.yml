@@ -1,0 +1,5 @@
+# dsh-android-control bundle layer: activates the Android device control
+# plugin when this package is listed in the profile's dsh.profile.bundles.
+- insert:
+    - id: android-control
+      name: dsh-android-control

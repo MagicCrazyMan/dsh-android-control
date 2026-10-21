@@ -1,0 +1,454 @@
+/**
+ * Model-facing tool definitions for the Android controller.
+ *
+ * The tools are intentionally thin: each one resolves a usable adb serial,
+ * runs one shell-level operation, and returns compact JSON (or an image for
+ * screenshots). The observation/action guidance lives in the skill instead of
+ * being repeated in every description.
+ * @module dsh-android-control/tools
+ */
+
+const TEXT_OUTPUT = {
+  schema: {},
+  render: (_args, value) => [{
+    type: 'text',
+    text: typeof value === 'string' ? value : JSON.stringify(value, null, 2),
+  }],
+}
+
+/**
+ * @param {{ name: string, description: string, parameters: object, output?: object, timeoutMs?: number, execute: Function }} definition
+ * @returns {object} registry-ready tool definition.
+ */
+function tool(definition) {
+  return {
+    name: definition.name,
+    description: definition.description,
+    parameters: definition.parameters,
+    output: definition.output ?? TEXT_OUTPUT,
+    ...definition.timeoutMs === undefined ? {} : { timeoutMs: definition.timeoutMs },
+    execute: definition.execute,
+  }
+}
+
+/** @param {unknown} value @param {string} name @returns {number} */
+function requireNumber(value, name) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`${name} must be a finite number`)
+  return value
+}
+
+/** @param {unknown} value @param {string} name @returns {string} */
+function requireString(value, name) {
+  if (typeof value !== 'string' || value === '') throw new Error(`${name} must be a non-empty string`)
+  return value
+}
+
+/**
+ * Build every tool definition for one controller.
+ * @param {object} ctx Cordis plugin context (tools, attachments, llm, ...).
+ * @param {import('./device.js').AndroidController} controller
+ * @param {{ visionHint: string }} options
+ * @returns {object[]} tool definitions.
+ */
+export function createAndroidTools(ctx, controller, options) {
+  /** @param {any} exec */
+  const agentId = exec => exec?.agent?.id ?? 'default'
+
+  /**
+   * Convert a point in the last screenshot's image space to device pixels.
+   * @param {number} x @param {number} y @param {boolean} deviceSpace @param {string} agent
+   */
+  function toDevicePoint(x, y, deviceSpace, agent) {
+    const space = controller.shotSpaces.get(agent)
+    if (deviceSpace || !space) return { x: Math.round(x), y: Math.round(y) }
+    const scaleX = space.deviceWidth / space.imageWidth
+    const scaleY = space.deviceHeight / space.imageHeight
+    return { x: Math.round(x * scaleX), y: Math.round(y * scaleY) }
+  }
+
+  /** @param {any} exec @param {string} elementId */
+  function elementCenter(exec, elementId) {
+    const nodes = controller.uiNodes?.get(agentId(exec))
+    const node = nodes?.get(elementId)
+    if (!node) throw new Error(`unknown element id "${elementId}"; call android_ui first and use an id from its output`)
+    return node.center
+  }
+
+  return [
+    tool({
+      name: 'android_status',
+      description: 'Report the Android phone connection (USB/Wi-Fi), model, Android version, display size, foreground app, screen and battery state. Use it first when a call seems to target the wrong device or nothing responds.',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      timeoutMs: 60_000,
+      async execute(_args, exec) {
+        exec.signal?.throwIfAborted()
+        return JSON.parse(await controller.status())
+      },
+    }),
+
+    tool({
+      name: 'android_connect',
+      description: 'Inspect the phone transports adb can see (USB and discovered Wi-Fi endpoints) or force a wireless reconnect. Use "list" to diagnose a disconnected phone; use "reconnect" after the phone changed networks or rebooted.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'reconnect'],
+            description: 'list (default): show adb devices and mDNS endpoints. reconnect: try the remembered endpoint, then mDNS discovery.',
+          },
+        },
+      },
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (args.action === 'reconnect') {
+          return controller.exclusive(async () => {
+            const picked = await controller.connectWireless()
+            if (!picked) throw new Error('wireless reconnect failed: no endpoint accepted the connection (check that Wireless debugging is enabled on the phone)')
+            return { reconnected: true, serial: picked.serial, transport: picked.transport }
+          })
+        }
+        return controller.inspect()
+      },
+    }),
+
+    tool({
+      name: 'android_screenshot',
+      description: `Capture the phone screen as an image you can see, plus the foreground app and the exact image size. Tap/swipe coordinates are in this image's pixel space (not the physical display pixels unless stated). ${options.visionHint}`,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          saveCopy: {
+            type: 'boolean',
+            description: 'Also keep a PNG copy under the plugin state directory (useful when the model cannot accept images). Defaults to false.',
+          },
+        },
+      },
+      timeoutMs: 60_000,
+      output: {
+        schema: {},
+        render: (_args, value) => {
+          const { attachment, ...meta } = value
+          const blocks = [{ type: 'text', text: JSON.stringify(meta, null, 2) }]
+          if (attachment) blocks.push({ type: 'image', attachment })
+          return blocks
+        },
+      },
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          const { locked } = await controller.ensureAwake(device.serial)
+          const shot = await controller.capture(device.serial)
+          const foreground = await controller.foreground(device.serial).catch(() => '')
+          const agent = agentId(exec)
+          let imageWidth = shot.width
+          let imageHeight = shot.height
+          let attachment
+          let visionUnsupported = false
+          const attachments = ctx.get('attachments')
+          if (attachments) {
+            try {
+              const [ref] = await attachments.saveImages([{ data: shot.png, mediaType: 'image/png' }])
+              attachment = ref
+              const llm = ctx.get('llm')
+              const routed = exec.agent?.session?.requestHeader?.()?.config
+              const provider = routed?.provider ?? exec.agent?.options?.provider
+              const model = routed?.model ?? exec.agent?.options?.model
+              if (llm && provider !== undefined && model !== undefined) {
+                const info = await llm.resolveModelInfo(provider, model, exec.signal)
+                if (info.inputModalities?.includes('image')) {
+                  const target = llm.imageRequestTarget(provider, model, ref)
+                  const request = await attachments.readImageRequest(ref, target, exec.signal)
+                  imageWidth = request.width
+                  imageHeight = request.height
+                } else {
+                  visionUnsupported = true
+                }
+              }
+            } catch (error) {
+              controller.logger?.warn?.(`[android-control] attachment admission failed: ${error?.message ?? error}`)
+              attachment = undefined
+            }
+          }
+          controller.shotSpaces.set(agent, {
+            deviceWidth: shot.width,
+            deviceHeight: shot.height,
+            imageWidth,
+            imageHeight,
+          })
+          const result = {
+            capturedAt: new Date().toISOString(),
+            foreground,
+            deviceWidth: shot.width,
+            deviceHeight: shot.height,
+            imageWidth,
+            imageHeight,
+            coordinateSpace: 'image',
+            transport: device.transport,
+            deviceSerial: device.serial,
+            locked,
+            ...locked ? {
+              lockWarning: 'The phone is showing a secure lock screen that adb cannot dismiss (Smart Lock is not trusting this location). Ask the user to unlock it, then retry.',
+            } : {},
+            ...visionUnsupported ? {
+              visionWarning: 'The selected model does not declare image input, so no image block was attached. Switch to a vision model to see the screen.',
+            } : {},
+          }
+          if (!attachment) {
+            const { mkdir, writeFile } = await import('node:fs/promises')
+            const { join } = await import('node:path')
+            const dir = join(controller.stateDir, 'shots')
+            await mkdir(dir, { recursive: true })
+            const file = join(dir, `shot-${Date.now()}.png`)
+            await writeFile(file, shot.png)
+            return { ...result, savedCopy: file, note: 'No image attachment was produced; the PNG is saved at savedCopy.' }
+          }
+          if (args.saveCopy === true) {
+            const { mkdir, writeFile } = await import('node:fs/promises')
+            const { join } = await import('node:path')
+            const dir = join(controller.stateDir, 'shots')
+            await mkdir(dir, { recursive: true })
+            const file = join(dir, `shot-${Date.now()}.png`)
+            await writeFile(file, shot.png)
+            result.savedCopy = file
+          }
+          return { ...result, attachment }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_ui',
+      description: 'Dump the current screen as a compact UI tree: clickable, editable and scrollable elements with their text, bounds, center and an id usable with android_tap. Slower than a screenshot (1-3 s) but exact for forms, lists and text-heavy screens.',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+      timeoutMs: 90_000,
+      async execute(_args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          const dump = await controller.uiDump(device.serial)
+          const nodes = new Map(dump.nodes.map(node => [node.id, node]))
+          controller.uiNodes ??= new Map()
+          controller.uiNodes.set(agentId(exec), nodes)
+          // Keep the id → center map only in memory: the text already carries
+          // everything the model needs, and the node array would double the result.
+          return { foreground: dump.foreground, package: dump.package, text: dump.text, truncated: dump.truncated }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_tap',
+      description: 'Tap one point on the phone screen. Coordinates are in the last screenshot\'s image pixels; pass an element id from android_ui instead when the screen has readable elements. Set device true to pass physical display pixels.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          x: { type: 'number', description: 'Horizontal coordinate in the last screenshot image (0 = left edge).' },
+          y: { type: 'number', description: 'Vertical coordinate in the last screenshot image (0 = top edge).' },
+          element: { type: 'string', description: 'Element id from android_ui, e.g. "n3". Replaces x/y with that element\'s center.' },
+          device: { type: 'boolean', description: 'Treat x/y as physical display pixels instead of screenshot-image pixels. Defaults to false.' },
+        },
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          let x
+          let y
+          if (typeof args.element === 'string') {
+            ;[x, y] = elementCenter(exec, args.element)
+          } else {
+            x = requireNumber(args.x, 'x')
+            y = requireNumber(args.y, 'y')
+            ;({ x, y } = toDevicePoint(x, y, args.device === true, agentId(exec)))
+          }
+          await controller.shell(device.serial, `input tap ${x} ${y}`)
+          return { tapped: { x, y }, element: args.element ?? null, serial: device.serial }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_swipe',
+      description: 'Swipe, scroll or drag between two points. Coordinates use the last screenshot\'s image pixels; a short duration (100-300 ms) scrolls, a long one (600-1200 ms) drags.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          fromX: { type: 'number', description: 'Start x in the last screenshot image.' },
+          fromY: { type: 'number', description: 'Start y in the last screenshot image.' },
+          toX: { type: 'number', description: 'End x in the last screenshot image.' },
+          toY: { type: 'number', description: 'End y in the last screenshot image.' },
+          durationMs: { type: 'number', description: 'Gesture duration; default 300.' },
+          device: { type: 'boolean', description: 'Treat coordinates as physical display pixels. Defaults to false.' },
+        },
+        required: ['fromX', 'fromY', 'toX', 'toY'],
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          const agent = agentId(exec)
+          const from = toDevicePoint(requireNumber(args.fromX, 'fromX'), requireNumber(args.fromY, 'fromY'), args.device === true, agent)
+          const to = toDevicePoint(requireNumber(args.toX, 'toX'), requireNumber(args.toY, 'toY'), args.device === true, agent)
+          const duration = Math.max(1, Math.round(requireNumber(args.durationMs ?? 300, 'durationMs')))
+          await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${duration}`)
+          return { swiped: { from, to, duration }, serial: device.serial }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_key',
+      description: 'Press one Android key: back, home, recents, enter, delete, power, wakeup, sleep, notification, volume_up, volume_down, tab, escape, search, or a numeric keycode.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          key: { type: 'string', description: 'Key name (e.g. "back", "home", "enter") or a numeric keycode.' },
+          repeat: { type: 'number', description: 'How many times to press it; default 1.' },
+        },
+        required: ['key'],
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const name = requireString(args.key, 'key')
+          const { KEY_CODES } = await import('./device.js')
+          const code = /^\d+$/.test(name) ? Number(name) : KEY_CODES[name.toLowerCase()]
+          if (code === undefined) throw new Error(`unknown key "${name}"; known: ${Object.keys(KEY_CODES).join(', ')}`)
+          const repeat = Math.max(1, Math.min(20, Math.round(requireNumber(args.repeat ?? 1, 'repeat'))))
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          await controller.shell(device.serial, `input keyevent ${Array.from({ length: repeat }, () => code).join(' ')}`)
+          return { pressed: name, code, repeat }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_text',
+      description: 'Type text into the currently focused field. Unicode (Chinese, emoji) works through the ADBKeyboard IME installed on the device; use \\n to press Enter between lines. Set clear true to replace the field content first.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          text: { type: 'string', description: 'Text to type. Embed \\n for Enter between segments.' },
+          clear: { type: 'boolean', description: 'Clear the focused field before typing. Defaults to false.' },
+        },
+        required: ['text'],
+      },
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const text = typeof args.text === 'string' ? args.text : ''
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          return controller.inputText(device.serial, text, { clear: args.clear === true })
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_app',
+      description: 'Launch or force-stop an app by package name, list installed packages, or report the foreground activity.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: { type: 'string', enum: ['launch', 'stop', 'list', 'current'], description: 'What to do; defaults to current.' },
+          package: { type: 'string', description: 'Package name for launch/stop, e.g. "com.android.settings".' },
+          query: { type: 'string', description: 'Case-insensitive filter for list.' },
+          all: { type: 'boolean', description: 'For list: include system packages. Defaults to false (third-party apps only).' },
+        },
+      },
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const action = typeof args.action === 'string' ? args.action : 'current'
+          const device = await controller.resolve()
+          if (action === 'list') {
+            const flags = args.all === true ? '' : ' -3'
+            const output = await controller.shell(device.serial, `pm list packages${flags}`)
+            let packages = output.split('\n').map(line => line.trim().replace(/^package:/, '')).filter(Boolean).sort()
+            if (typeof args.query === 'string' && args.query !== '') {
+              const query = args.query.toLowerCase()
+              packages = packages.filter(name => name.toLowerCase().includes(query))
+            }
+            return { packages, count: packages.length }
+          }
+          if (action === 'current') return { foreground: await controller.foreground(device.serial) }
+          const packageName = requireString(args.package, 'package')
+          return { result: await controller.appControl(device.serial, action, packageName) }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_screen',
+      description: 'Control the phone display: wake, sleep, unlock (dismiss a non-secure keyguard), keep the screen awake while charging, set brightness, or enter headless mode where the display stays composed for screenshots while the panel is nearly dark.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['wake', 'sleep', 'unlock', 'stay-awake', 'brightness', 'headless', 'restore'],
+            description: 'stay-awake on/off is chosen by value (1/0). brightness uses value 0-100 (percent). restore puts back the display settings that headless changed.',
+          },
+          value: { type: 'number', description: 'For stay-awake: 1 on, 0 off. For brightness: 0-100 percent. Defaults to 0.' },
+        },
+        required: ['action'],
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const action = requireString(args.action, 'action')
+          const device = await controller.resolve()
+          const result = await controller.screenControl(device.serial, action, { value: typeof args.value === 'number' ? args.value : undefined })
+          return { action, result }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_shell',
+      description: 'Run a raw adb shell command on the phone. Escape hatch for intents, settings and app-specific tooling; prefer the dedicated tools for taps, text and screenshots so the observation stays consistent.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          command: { type: 'string', description: 'Shell command executed on the device as the shell user.' },
+          timeoutMs: { type: 'number', description: 'Timeout in milliseconds; default 25000.' },
+        },
+        required: ['command'],
+      },
+      timeoutMs: 120_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (controller.config.allowShell !== true) throw new Error('android_shell is disabled by configuration (allowShell: false)')
+        const command = requireString(args.command, 'command')
+        const timeout = Math.max(1_000, Math.min(110_000, Math.round(requireNumber(args.timeoutMs ?? 25_000, 'timeoutMs'))))
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          const output = await controller.shell(device.serial, command, { timeoutMs: timeout })
+          return { command, output, serial: device.serial }
+        })
+      },
+    }),
+  ]
+}

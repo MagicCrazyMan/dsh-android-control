@@ -1,0 +1,195 @@
+# dsh-android-control
+
+用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
+
+- 无需 root，手机上不常驻任何 agent 进程
+- 11 个 `android_*` 工具 + 内置 `android-control` skill
+- 首次配对后自动重连：USB 优先、Wi-Fi 兜底（含重启后自动恢复无线）
+- 右下角悬浮面板可实时看画面、点击回控
+- 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
+
+```
+agent ──tools──▶ Host 插件（连接管理 + adb + 镜像流）──▶ adb server ──▶ 手机
+                        │
+                        └── client.js：Web 面板（实时画面 / 点击回控）
+```
+
+## 仓库结构
+
+```
+plugin/                 可安装的 DSH bundle（profile 以符号链接指向本目录）
+  index.js              apply()：注册工具、skill、镜像路由、自愈定时器
+  client.js             Web 面板（shell.overlay 槽，图标内联为 data URL）
+  icon.webp             插件与按钮图标
+  cordis.patch.yml      bundle 入口
+  lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
+  lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
+  lib/tools.js          11 个模型工具的 schema 与实现
+  lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
+  lib/skill.md          模型侧技能说明（按需加载）
+  locale/{en,zh}.json   插件显示名与描述
+  README.md             插件安装、配置、限制（英文）
+docs/
+  architecture.md       连接、镜像、鉴权、坐标的设计细节
+  development.md        本地开发、重载、冒烟脚本、Git 工作流
+tools/                  开发用冒烟脚本（不参与运行时）
+README.md               本文件
+CHANGELOG.md
+```
+
+## 快速开始
+
+### 1. 安装插件
+
+```bash
+# 在 DSH 会话里让 agent 执行：
+#   plugin_manager action=install_bundle target=<本目录>/plugin
+# 或者已安装后重载：
+#   plugin_manager action=set_plugin target=include:android-control enabled=false
+#   plugin_manager action=set_plugin target=include:android-control enabled=true
+```
+
+插件装载到 `web` profile 的 `dsh.profile.bundles`，Host 与 Client 两半会一起加载。
+
+### 2. 一次性准备（换电脑时重做）
+
+1. **udev 规则**（普通用户访问 USB；本机 `90-eveusb.rules` 会把所有 USB 节点给 `dcv`）：
+
+   ```bash
+   sudo tee /etc/udev/rules.d/99-android-oneplus.rules >/dev/null <<'EOF'
+   SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="22d9", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+   EOF
+   sudo udevadm control --reload-rules && sudo udevadm trigger --action=change --subsystem-match=usb
+   ```
+
+   其他品牌把 `22d9` 换成对应 vendor id（`lsusb` 查看）。
+
+2. **手机**：开发者选项 → USB 调试；首次连接在手机上勾选“始终允许”。
+   USB 模式（仅充电 / 传输文件）不影响 adb，弹窗可以直接返回。
+
+3. **无线调试**（可选）：打开“无线调试”，用配对码配对一次：
+
+   ```bash
+   adb pair 192.168.5.9:<配对端口> <6位码>
+   adb connect 192.168.5.9:<连接端口>
+   ```
+
+4. **中文输入**（可选）：安装 `ADBKeyboard.apk`，然后
+   `adb shell ime enable com.android.adbkeyboard/.AdbIME`。
+   插件检测到当前输入法不是 ADBKeyboard 会自动切换；用完后可在设置里切回拼音。
+
+## 工具
+
+| 工具 | 作用 |
+|---|---|
+| `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
+| `android_connect` | 列出 USB / mDNS 无线端点；强制无线重连 |
+| `android_screenshot` | 截图并以图像块交给视觉模型，返回图像尺寸、前台应用、`locked` |
+| `android_ui` | UI 树：可点击/可输入/可滚动元素 + 文本 + bounds + 元素 id |
+| `android_tap` | 按截图坐标或元素 id 点击 |
+| `android_swipe` | 滚动 / 拖拽 |
+| `android_key` | back / home / recents / enter / delete / power / wakeup / … |
+| `android_text` | 向焦点输入框输入文本，支持中文与 emoji，可 `clear` |
+| `android_app` | 启动 / 停止 / 列出应用、查询前台 Activity |
+| `android_screen` | wake / sleep / unlock / stay-awake / brightness / headless / restore |
+| `android_shell` | 原始 adb shell 逃生舱（可在配置中关闭） |
+
+## 实时画面面板
+
+Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打开后：
+
+- **实时画面**：约 2–3 fps 的 540×1200 JPEG，`multipart/x-mixed-replace`
+- **点击回控**：开启后点击画面即发送 `tap`；坐标以归一化 0..1 传给 Host
+- **刷新 / 收起**：收起时用 `AbortController` 中断请求，Host 采集循环随即停止
+
+实现细节见 [docs/architecture.md](docs/architecture.md)。
+
+## Skill
+
+模型侧的 `android-control` skill 内置在 [plugin/lib/skill.md](plugin/lib/skill.md)，由插件通过 `ctx.skills.register` 注册，按需加载。它覆盖：
+
+- 观察 → 行动 → 复验循环，禁止盲点连击
+- 截图坐标、元素 id、物理像素三种坐标的取舍
+- UI 树与视觉的适用场景
+- 中文输入与 ADBKeyboard 的行为
+- 锁屏 / `locked: true` / 息屏 / headless 的处理
+- 应用与 intent 操作，`android_shell` 的边界
+- FLAG_SECURE、多点触控等限制
+- 安全边界（支付、发消息、卸载、关闭开发者选项前必须确认）
+
+## 配置
+
+`${DSH_HOME}/android-control/config.json`（可选，缺省即默认值）：
+
+```json
+{
+  "adbPath": "adb",
+  "serial": "",
+  "transport": "auto",
+  "autoConnect": true,
+  "ensureAwake": true,
+  "dismissKeyguard": true,
+  "allowShell": true,
+  "maxNodes": 120,
+  "wifiEndpoint": "",
+  "wirelessFallback": "tcpip",
+  "tcpipPort": 5555
+}
+```
+
+环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
+
+运行状态（最近端点、无线兜底结果、镜像首帧编码信息）保存在
+`${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。
+
+## 实测数据（OnePlus 8T / ColorOS 14）
+
+| 操作 | 耗时 |
+|---|---|
+| USB / Wi-Fi 截图 1080×2400 | 0.29–0.37 s |
+| `input tap` | ≈0.1 s |
+| `uiautomator dump` | 2.3 s |
+| 无线掉线 → mDNS → 重连 → 首帧 | 1.2 s |
+| 重启 → USB 恢复 → 无线恢复（`tcpip` 兜底） | 68 s / 87 s，全程无人工 |
+| 镜像帧 | 540×1200 JPEG，约 30–100 KB，2–3 fps |
+
+## 已知限制
+
+- **息屏期间无法截图**：屏幕休眠时 `screencap` 返回全黑，工具会在每次操作前自动唤醒。
+  本机 ColorOS 14 拒绝 shell 修改亮度（`settings put` 被权限拦截、`cmd display set-brightness` 无效），
+  所以纯 adb 做不到“面板熄灭但画面继续渲染”；真关屏采集需要 scrcpy server 的 display power-off。
+- **ColorOS 重启后关闭无线调试**（`adb_wifi_enabled=0`）：插件用 `wirelessFallback: "tcpip"`
+  兜底（USB 恢复后自动 `adb tcpip 5555` + 连接手机 LAN 地址）。端口为明文 + 密钥认证，
+  只在可信网络启用；不需要时设为 `"off"`。
+- **FLAG_SECURE**（银行、DRM 视频）截图必黑，非 root 无解。
+- **多点触控**（双指缩放）不支持，`input` 只能单指。
+- **安全锁屏**（PIN/密码）无法用 adb 解锁；无密码的滑动锁屏可以 `wm dismiss-keyguard`。
+  ColorOS 强制 72 小时重输密码，长期自动化建议直接去掉锁屏密码。
+- 首次解锁前（有密码时）`screencap` 返回 0 字节、`/sdcard` 不可访问，必须人工解锁一次。
+
+## 故障排查
+
+| 现象 | 处理 |
+|---|---|
+| 工具列表里没有 `android_*` | 插件未加载：检查 profile bundle 是否启用；用 `plugin_manager` 对 `include:android-control` 禁用再启用可重载 |
+| `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / mDNS 端点；确认手机无线调试仍开启 |
+| 面板「画面断开」 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3081/android/live.mjpg`：401/405 说明路由在，404 说明路由丢了（重载插件） |
+| 截图全黑 | 屏幕休眠或 FLAG_SECURE；`android_screen action=wake` |
+| 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
+| 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
+| 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
+
+## 开发
+
+见 [docs/development.md](docs/development.md)：本地冒烟脚本、插件重载、路由验证、状态诊断、版本约定。
+
+## 版本
+
+当前 `0.2.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 安全
+
+- 工具以手机 shell 用户身份执行，具备安装/卸载应用、修改设置的能力；`android_shell` 默认开启，可配置关闭。
+- skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
+- 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
+- 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence，不额外暴露端口。

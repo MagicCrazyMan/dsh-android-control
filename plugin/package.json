@@ -1,0 +1,39 @@
+{
+  "name": "dsh-android-control",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Control a physical Android phone over adb (USB or Wi-Fi): screenshots for vision models, taps, swipes, keys, text input and UI-tree dumps.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.webp",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "locale",
+    "cordis.patch.yml",
+    "README.md",
+    "icon.webp"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
+    }
+  }
+}
