@@ -268,12 +268,13 @@ window.__ModuleLoader__.load({
         }
       }, [hevcSupported, codec])
 
-      // Low-latency path: parse the scrcpy packet stream and decode H.264 with
-      // WebCodecs into a canvas. Any failure falls back to the MJPEG mirror.
+      // Low-latency path: the host pushes WebSocket messages (one meta text frame
+      // followed by binary video packets). A WebSocket avoids fetch-body
+      // buffering, which could hold back the tail of a large key frame.
       React.useEffect(() => {
         if (!open || mode !== 'h264' || !WEB_CODECS) return undefined
-        const controller = new AbortController()
         let cancelled = false
+        let socket = null
         let decoder = null
         let configBytes = null
         let prependConfig = true
@@ -283,14 +284,15 @@ window.__ModuleLoader__.load({
         let ready = false
         let fpsTimer = null
         let watchdog = null
-        let chunkCount = 0
-        let bytesTotal = 0
+        let messages = 0
 
         const fail = (message) => {
           if (cancelled) return
           reportDiag({ event: 'h264-fail', message })
           cancelled = true
-          controller.abort()
+          if (socket !== null) {
+            try { socket.close() } catch { /* already closed */ }
+          }
           if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
           if (codec === 'h265') {
             if (h265RetriesRef.current < 1) {
@@ -341,28 +343,7 @@ window.__ModuleLoader__.load({
           frames += 1
         }
 
-        setStatus('连接高清流…')
-        setFailed(false)
-        reportDiag({ event: 'h264-open', codec, mode, reload })
-
-        const run = async () => {
-          const response = await fetch(`${H264_URL}?codec=${codec}&t=${Date.now()}`, { signal: controller.signal, cache: 'no-store' })
-          if (response.ok === false) throw new Error(`HTTP ${response.status}`)
-          setStatus('已连接，等待视频头…')
-          const reader = response.body.getReader()
-          let buffer = new Uint8Array(0)
-
-          // First line is JSON metadata from the host.
-          let meta = null
-          while (meta === null) {
-            const { value, done } = await reader.read()
-            if (done || cancelled) return
-            buffer = concatBytes(buffer, value)
-            const newline = buffer.indexOf(10)
-            if (newline < 0) continue
-            meta = JSON.parse(new TextDecoder().decode(buffer.subarray(0, newline)))
-            buffer = buffer.subarray(newline + 1)
-          }
+        const onMeta = (meta) => {
           reportDiag({ event: 'h264-meta', codec: meta.codec, description: Boolean(meta.description), width: meta.width, height: meta.height })
           const canvas = canvasRef.current
           if (canvas !== null) {
@@ -371,10 +352,7 @@ window.__ModuleLoader__.load({
           }
           decoder = new VideoDecoder({
             output: (frame) => {
-              if (cancelled) {
-                frame.close()
-                return
-              }
+              if (cancelled) { frame.close(); return }
               drawFrame(frame)
               frame.close()
             },
@@ -385,95 +363,98 @@ window.__ModuleLoader__.load({
           })
           const isHevc = meta.codec.startsWith('hvc1.') || meta.codec.startsWith('hev1.')
           const description = meta.description ? base64ToBytes(meta.description) : null
-          // With avcC/hvcC the decoder expects length-prefixed chunks and gets
-          // its parameter sets out of band; that path works with hardware
-          // decoders that reject in-band parameter sets.
           const avcc = description !== null && !avcNoDescriptionRef.current
           avcCRefUsed.current = avcc
           if (avcc) {
             decoder.configure({ codec: meta.codec, description, optimizeForLatency: true })
           } else if (isHevc) {
-            // Annex-B fallback: in-band parameter sets live in the bitstream.
             decoder.configure({ codec: meta.codec.replace(/^hvc1\./, 'hev1.'), optimizeForLatency: true })
           } else {
             decoder.configure({ codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
           }
           reportDiag({ event: 'h264-configured', codec: meta.codec, avcc, isHevc })
           setStatus(`等待关键帧…（${isHevc ? 'H.265' : 'H.264'}）`)
-          // Never sit on a blank panel forever: if no frame arrives, retry.
           watchdog = setTimeout(() => {
             if (!ready && !cancelled) fail('等待关键帧超时')
           }, 6000)
           fpsTimer = setInterval(() => { setFps(frames); frames = 0 }, 1000)
-
-          const heartbeat = setInterval(() => {
-            if (cancelled || ready) return
-            reportDiag({ event: 'h264-wait', chunks: chunkCount, bytes: bytesTotal, buffered: buffer.length })
-          }, 1000)
-          for (;;) {
-            const { value, done } = await reader.read()
-            if (done || cancelled) break
-            chunkCount += 1
-            bytesTotal += value.length
-            if (chunkCount <= 8) {
-              reportDiag({ event: 'h264-chunk', n: chunkCount, len: value.length, buffered: buffer.length })
-            }
-            buffer = concatBytes(buffer, value)
-            if (buffer.length > 16 * 1024 * 1024) buffer = new Uint8Array(0)
-            for (;;) {
-              if (buffer.length < 12) break
-              if ((buffer[0] & 0x80) !== 0) {
-                buffer = buffer.subarray(12)
-                continue
-              }
-              const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-              const size = view.getUint32(8)
-              if (buffer.length < 12 + size) break
-              const isConfig = (buffer[0] & 0x40) !== 0
-              const isKey = (buffer[0] & 0x20) !== 0
-              const payload = buffer.subarray(12, 12 + size)
-              let pts = Number(view.getBigUint64(0) & ((1n << 61n) - 1n))
-              buffer = buffer.subarray(12 + size)
-              if (isConfig) {
-                configBytes = payload
-                prependConfig = true
-                continue
-              }
-              if (decoder === null) continue
-              // In Annex-B mode the parameter sets must precede the first key
-              // frame; in AVCC mode they are already in the description.
-              if (!avcc && configBytes === null) continue
-              // WebCodecs requires a key frame after configure()/flush().
-              if (awaitingKey && !isKey) continue
-              if (isKey) {
-                awaitingKey = false
-                reportDiag({ event: 'h264-key', pts: Number(pts), bytes: size })
-              }
-              if (pts <= lastPts) pts = lastPts + 1
-              lastPts = pts
-              const data = avcc
-                ? annexbToAvcc(payload)
-                : isKey && prependConfig && configBytes !== null
-                  ? concatBytes(configBytes, payload)
-                  : payload
-              if (isKey) prependConfig = false
-              decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: pts, data }))
-            }
-          }
-          if (!cancelled) fail('视频流结束')
         }
 
-        run().catch((error) => {
-          if (cancelled || error.name === 'AbortError') return
-          fail(error.message)
-        })
+        const onPacket = (buffer) => {
+          if (decoder === null) return
+          if (buffer.length < 12) return
+          const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+          const size = view.getUint32(8)
+          if (buffer.length < 12 + size) return
+          const isConfig = (buffer[0] & 0x40) !== 0
+          const isKey = (buffer[0] & 0x20) !== 0
+          const payload = buffer.subarray(12, 12 + size)
+          let pts = Number(view.getBigUint64(0) & ((1n << 61n) - 1n))
+          if (isConfig) {
+            configBytes = payload
+            prependConfig = true
+            return
+          }
+          const avcc = avcCRefUsed.current
+          if (!avcc && configBytes === null) return
+          if (awaitingKey && !isKey) return
+          if (isKey) {
+            awaitingKey = false
+            reportDiag({ event: 'h264-key', pts, bytes: size })
+          }
+          if (pts <= lastPts) pts = lastPts + 1
+          lastPts = pts
+          const data = avcc
+            ? annexbToAvcc(payload)
+            : isKey && prependConfig && configBytes !== null
+              ? concatBytes(configBytes, payload)
+              : payload
+          if (isKey) prependConfig = false
+          try {
+            decoder.decode(new EncodedVideoChunk({ type: isKey ? 'key' : 'delta', timestamp: pts, data }))
+          } catch (error) {
+            fail(error?.message ?? '解码失败')
+          }
+        }
+
+        setStatus('连接高清流…')
+        setFailed(false)
+        reportDiag({ event: 'h264-open', codec, mode, reload })
+        const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+        try {
+          socket = new WebSocket(`${scheme}//${window.location.host}/android/live.ws?codec=${codec}`)
+        } catch (error) {
+          fail(error?.message ?? '无法建立视频连接')
+          return undefined
+        }
+        socket.binaryType = 'arraybuffer'
+        socket.onopen = () => {
+          if (!cancelled) setStatus('已连接，等待视频头…')
+        }
+        socket.onmessage = (event) => {
+          if (cancelled) return
+          messages += 1
+          if (messages <= 6) reportDiag({ event: 'h264-message', n: messages, type: typeof event.data, bytes: event.data?.byteLength ?? event.data?.length ?? 0 })
+          try {
+            if (typeof event.data === 'string') {
+              onMeta(JSON.parse(event.data))
+              return
+            }
+            onPacket(new Uint8Array(event.data))
+          } catch (error) {
+            fail(error?.message ?? '处理视频数据失败')
+          }
+        }
+        socket.onerror = () => { if (!cancelled) fail('连接失败') }
+        socket.onclose = (event) => { if (!cancelled) fail(`连接关闭（${event.code}）`) }
 
         return () => {
           cancelled = true
-          controller.abort()
+          if (socket !== null) {
+            try { socket.close() } catch { /* already closed */ }
+          }
           if (fpsTimer !== null) clearInterval(fpsTimer)
           if (watchdog !== null) clearTimeout(watchdog)
-          if (typeof heartbeat !== 'undefined' && heartbeat !== null) clearInterval(heartbeat)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
       }, [open, mode, reload, codec])

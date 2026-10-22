@@ -10,6 +10,7 @@
  */
 
 import { appendFileSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AndroidController } from './lib/device.js'
@@ -33,6 +34,33 @@ const SWIPE_PATH = '/android/swipe'
 const H264_PATH = '/android/live.h264'
 /** Same-origin client diagnostics sink (appends to stream.log). */
 const DIAG_PATH = '/android/diag'
+/** WebSocket video stream (frame-based, avoids fetch-body buffering). */
+const WS_PATH = '/android/live.ws'
+
+/** Compute the Sec-WebSocket-Accept value for a client key. */
+function websocketAccept(key) {
+  return createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+}
+
+/** Encode one unmasked server-to-client WebSocket frame. */
+function websocketFrame(opcode, payload) {
+  const length = payload.length
+  let header
+  if (length < 126) {
+    header = Buffer.from([0x80 | opcode, length])
+  } else if (length < 65536) {
+    header = Buffer.alloc(4)
+    header[0] = 0x80 | opcode
+    header[1] = 126
+    header.writeUInt16BE(length, 2)
+  } else {
+    header = Buffer.alloc(10)
+    header[0] = 0x80 | opcode
+    header[1] = 127
+    header.writeBigUInt64BE(BigInt(length), 2)
+  }
+  return Buffer.concat([header, payload])
+}
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
 
@@ -184,6 +212,17 @@ export function apply(ctx) {
       }
     }, label)
 
+    const registerUpgradeRoute = (route, label) => scope.effect(() => {
+      try {
+        const dispose = webServer.registerUpgrade(route)
+        ctx.logger?.info?.(`[android-control] upgrade route ready: ${route.path}`)
+        return dispose
+      } catch (error) {
+        ctx.logger?.warn?.(`[android-control] cannot register ${route.path}: ${String(error?.message ?? error)}`)
+        return () => {}
+      }
+    }, label)
+
     register({
       kind: 'exact',
       path: MIRROR_PATH,
@@ -269,6 +308,72 @@ export function apply(ctx) {
         }
       },
     }, `android-control: POST ${TAP_PATH}`)
+
+    registerUpgradeRoute({
+      path: WS_PATH,
+      handler: (req, socket) => {
+        const rejection = connection.requestRejection(req)
+        if (rejection !== undefined) {
+          socket.end(`HTTP/1.1 ${rejection === 401 ? '401 Unauthorized' : '403 Forbidden'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
+          return
+        }
+        const key = req.headers['sec-websocket-key']
+        if (typeof key !== 'string') {
+          socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+          return
+        }
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\n'
+          + 'Upgrade: websocket\r\n'
+          + 'Connection: Upgrade\r\n'
+          + `Sec-WebSocket-Accept: ${websocketAccept(key)}\r\n\r\n`,
+        )
+        socket.setNoDelay(true)
+        const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
+        const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
+        const diag = (record) => {
+          try {
+            appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} ws ${JSON.stringify(record)}\n`)
+          } catch {
+            // Diagnostics only.
+          }
+        }
+        diag({ event: 'ws-open', requestedCodec })
+        const unsubscribe = scrcpy.subscribe((event) => {
+          if (socket.destroyed) return
+          if (event.type === 'error') {
+            diag({ event: 'ws-stream-error', message: event.message })
+            socket.destroy()
+            return
+          }
+          if (event.type === 'meta') {
+            diag({ event: 'ws-meta', codec: event.codec, description: event.description !== null && event.description !== undefined })
+            socket.write(websocketFrame(0x1, Buffer.from(JSON.stringify({
+              v: 1,
+              codec: event.codec,
+              width: event.width,
+              height: event.height,
+              description: event.description ? Buffer.from(event.description).toString('base64') : null,
+            }))))
+            return
+          }
+          if (event.type === 'packet') {
+            if (!event.config) diag({ event: 'ws-first-packet', key: event.key, bytes: event.payload.length })
+            socket.write(websocketFrame(0x2, Buffer.concat([event.header, event.payload])))
+          }
+        }, requestedCodec)
+        const cleanup = () => {
+          diag({ event: 'ws-close' })
+          unsubscribe()
+        }
+        socket.on('close', cleanup)
+        socket.on('error', cleanup)
+        // A client close frame is enough to tear the stream down.
+        socket.on('data', (chunk) => {
+          if (chunk.length > 0 && (chunk[0] & 0x0f) === 0x8) socket.destroy()
+        })
+      },
+    }, `android-control: WS ${WS_PATH}`)
 
     register({
       kind: 'exact',
