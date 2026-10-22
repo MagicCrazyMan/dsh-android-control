@@ -12,7 +12,8 @@
  */
 
 import { spawn, execFile } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { appendFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import net from 'node:net'
 
 /** Version of the bundled server jar; must match the asset file name. */
@@ -279,6 +280,7 @@ export class ScrcpyStream {
    */
   subscribe(listener, codec = this.codec) {
     const requested = codec === 'h265' ? 'h265' : 'h264'
+    this.#diag({ event: 'subscribe', requested, state: this.state, codec: this.codec, viewers: this.viewers.size + 1 })
     const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true, helloDone: false }
     this.viewers.add(viewer)
 
@@ -330,6 +332,7 @@ export class ScrcpyStream {
         viewer.awaitingKey = false
       }
       viewer.helloDone = true
+      this.#diag({ event: 'hello', codec: this.meta.codec, description: this.meta.description !== null && this.meta.description !== undefined, gop: gop?.length ?? 0, awaitingKey: viewer.awaitingKey })
     } catch {
       this.viewers.delete(viewer)
     }
@@ -430,7 +433,8 @@ export class ScrcpyStream {
       gop: null,
       gopBytes: 0,
       mediaFrames: 0,
-      nudgeTimer: null,
+      keySeen: false,
+      nudgeTimers: [],
     }
     this.session = session
     try {
@@ -480,17 +484,22 @@ export class ScrcpyStream {
       timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
       if (this.session !== session) throw new Error('stream superseded')
 
-      // Some encoders only emit their first frame after the display changes.
-      // If nothing arrives shortly after the handshake, nudge the screen with a
-      // tiny swipe so the capture pipeline produces a frame.
-      session.nudgeTimer = setTimeout(() => {
-        if (this.session !== session || session.mediaFrames > 0) return
-        this.logger?.info?.('[android-control] no frames yet, nudging the display')
-        void exec(adbPath, ['-s', serial, 'shell', 'input swipe 540 1320 540 1248 60'], env, 10_000)
-      }, 1500)
-      session.nudgeTimer.unref?.()
+      // Some encoders (or their first frame after a restart) only produce a key
+      // frame once the display changes. If no key frame has arrived shortly
+      // after the handshake, nudge the screen with a tiny swipe, up to twice.
+      for (const delay of [1500, 4000]) {
+        const timer = setTimeout(() => {
+          if (this.session !== session || session.keySeen) return
+          this.logger?.info?.(`[android-control] no key frame after ${delay}ms, nudging the display`)
+          this.#diag({ event: 'nudge', delay })
+          void exec(adbPath, ['-s', serial, 'shell', 'input swipe 540 1320 540 1248 60'], env, 10_000)
+        }, delay)
+        timer.unref?.()
+        session.nudgeTimers.push(timer)
+      }
       this.meta = session.meta
       this.state = 'streaming'
+      this.#diag({ event: 'ready', codec: this.codec, timings, viewers: this.viewers.size })
       this.logger?.info?.(`[android-control] scrcpy stream ready in ${Date.now() - startedAt}ms ${JSON.stringify(timings)} (${session.meta?.codec} ${session.meta?.width}x${session.meta?.height})`)
       for (const viewer of [...this.viewers]) this.#hello(viewer)
     } catch (error) {
@@ -563,6 +572,20 @@ export class ScrcpyStream {
     }
   }
 
+  /**
+   * Append one diagnostic line to `${stateDir}/stream.log` (best effort).
+   * @param {object} record
+   */
+  #diag(record) {
+    try {
+      const stateDir = this.controller.stateDir
+      if (typeof stateDir !== 'string') return
+      appendFileSync(join(stateDir, 'stream.log'), `${new Date().toISOString()} ${JSON.stringify(record)}\n`)
+    } catch {
+      // Diagnostics must never affect the stream.
+    }
+  }
+
   /** @param {object} session @param {Buffer} chunk */
   #onData(session, chunk) {
     session.buffer = session.buffer.length === 0 ? chunk : Buffer.concat([session.buffer, chunk])
@@ -613,6 +636,7 @@ export class ScrcpyStream {
       }
       if (!event.config) {
         session.mediaFrames += 1
+        if (event.key) session.keySeen = true
         if (event.key) {
           session.gop = []
           session.gopBytes = 0
@@ -659,6 +683,7 @@ export class ScrcpyStream {
       if (viewer.awaitingKey) {
         if (!event.key) continue
         viewer.awaitingKey = false
+        this.#diag({ event: 'first-key', viewers: this.viewers.size })
       }
       try {
         viewer.listener(event)
@@ -690,10 +715,8 @@ export class ScrcpyStream {
 
   /** @param {object} session */
   async #closeSession(session) {
-    if (session.nudgeTimer !== null) {
-      clearTimeout(session.nudgeTimer)
-      session.nudgeTimer = null
-    }
+    for (const timer of session.nudgeTimers ?? []) clearTimeout(timer)
+    session.nudgeTimers = []
     const adbPath = this.controller.config.adbPath
     const serial = session.serial ?? this.controller.state.serial
     if (session.socket !== null) {

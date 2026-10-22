@@ -9,7 +9,7 @@
  * @module dsh-android-control
  */
 
-import { readFileSync } from 'node:fs'
+import { appendFileSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AndroidController } from './lib/device.js'
@@ -283,7 +283,17 @@ export function apply(ctx) {
         }
         const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
         const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
+        const diag = (record) => {
+          try {
+            appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} route ${JSON.stringify(record)}\n`)
+          } catch {
+            // Diagnostics must never break the stream.
+          }
+        }
+        diag({ event: 'route-open' })
         let started = false
+        let sentPackets = 0
+        let sentKey = false
         const pending = []
         const unsubscribe = scrcpy.subscribe((event) => {
           if (res.writableEnded || res.destroyed) return
@@ -297,6 +307,7 @@ export function apply(ctx) {
               return
             }
             started = true
+            diag({ event: 'route-meta', codec: event.codec, description: event.description !== null && event.description !== undefined })
             res.writeHead(200, {
               'content-type': 'application/octet-stream',
               'cache-control': 'no-store',
