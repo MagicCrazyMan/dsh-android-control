@@ -609,6 +609,16 @@ export class AndroidController {
   }
 
   /**
+   * Physical display size, cached per serial. Used by the mirror's normalized
+   * tap/swipe mapping, which must not depend on a captured frame existing.
+   * @param {string} serial
+   * @returns {Promise<{ width: number, height: number }>}
+   */
+  async deviceSize(serial) {
+    return this.#displaySize(serial)
+  }
+
+  /**
    * Physical display size, cached per serial.
    * @param {string} serial
    * @returns {Promise<{ width: number, height: number }>}

@@ -232,22 +232,33 @@ export function apply(ctx) {
         }
         const x = Number(body.x)
         const y = Number(body.y)
-        const frame = hub.lastFrame
-        if (!frame) {
-          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
-          return
-        }
         if (!Number.isFinite(x) || !Number.isFinite(y)) {
           sendJson(res, 400, { ok: false, message: 'x and y must be numbers' })
           return
         }
-        // The panel sends normalized 0..1 coordinates, which stay correct even
-        // when the stream's encoded size differs from the device resolution.
-        const point = devicePoint(frame, x, y, body.normalized === true)
+        // The panel sends normalized 0..1 coordinates; the video is a scaled
+        // capture of the whole display, so only the device size is needed.
+        // (The H.264 stream does not populate the MJPEG hub, hence no frame.)
+        const normalized = body.normalized === true
+        const frame = hub.lastFrame
+        if (!normalized && !frame) {
+          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
+          return
+        }
         try {
+          let point = null
           await controller.exclusive(async () => {
             const device = await controller.resolve()
             await controller.ensureAwake(device.serial)
+            if (normalized) {
+              const size = await controller.deviceSize(device.serial)
+              point = {
+                x: Math.round(Math.min(1, Math.max(0, x)) * (size.width - 1)),
+                y: Math.round(Math.min(1, Math.max(0, y)) * (size.height - 1)),
+              }
+            } else {
+              point = devicePoint(frame, x, y, false)
+            }
             await controller.shell(device.serial, `input tap ${point.x} ${point.y}`)
           })
           sendJson(res, 200, { ok: true, x: point.x, y: point.y })
@@ -325,11 +336,6 @@ export function apply(ctx) {
           sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
           return
         }
-        const frame = hub.lastFrame
-        if (!frame) {
-          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
-          return
-        }
         const values = [body.fromX, body.fromY, body.toX, body.toY].map(Number)
         if (values.some(value => !Number.isFinite(value))) {
           sendJson(res, 400, { ok: false, message: 'fromX, fromY, toX and toY must be numbers' })
@@ -337,12 +343,29 @@ export function apply(ctx) {
         }
         const durationMs = Math.round(Math.min(2_000, Math.max(50, Number(body.durationMs) || 300)))
         const normalized = body.normalized === true
-        const from = devicePoint(frame, values[0], values[1], normalized)
-        const to = devicePoint(frame, values[2], values[3], normalized)
+        const frame = hub.lastFrame
+        if (!normalized && !frame) {
+          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
+          return
+        }
         try {
+          let from = null
+          let to = null
           await controller.exclusive(async () => {
             const device = await controller.resolve()
             await controller.ensureAwake(device.serial)
+            if (normalized) {
+              const size = await controller.deviceSize(device.serial)
+              const map = (px, py) => ({
+                x: Math.round(Math.min(1, Math.max(0, px)) * (size.width - 1)),
+                y: Math.round(Math.min(1, Math.max(0, py)) * (size.height - 1)),
+              })
+              from = map(values[0], values[1])
+              to = map(values[2], values[3])
+            } else {
+              from = devicePoint(frame, values[0], values[1], false)
+              to = devicePoint(frame, values[2], values[3], false)
+            }
             await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`)
           })
           sendJson(res, 200, { ok: true, from, to, durationMs })
