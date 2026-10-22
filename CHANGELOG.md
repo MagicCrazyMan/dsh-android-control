@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.10.0] - 2026-10-23
+
+### Added
+
+- 设备列表：`GET /android/devices` 与 `POST /android/select`。同一台手机的 USB 与
+  Wi-Fi 按 `ro.serialno` 归到一组，可随时切换；选择写入 `state.json`，面板回控与
+  `android_*` 工具共用同一个活动设备。
+- 顶部设备按钮（纯色手机 SVG）：按设备分组展开，直接选择该设备的 USB / Wi-Fi。
+- 打开面板的完整流程：加载圈 → 拉取设备列表 → 依据 localStorage 记忆决定进入
+  选择列表或直接出画面；未选择设备时不启动视频/图片流。
+
+### Changed
+
+- 面板统一为 `loading / select / ready` 状态机；详细信息只展示当前设备，设备切换
+  全部收敛到顶部按钮。
+
+### Fixed
+
+- 选设备界面不再残留「已连接，等待视频头…」等连接状态。
+- AGENTS.md 增加提交前检查当前分支的提醒。
+
 ## [0.9.1] - 2026-10-23
 
 ### Added
