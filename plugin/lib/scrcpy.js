@@ -125,11 +125,18 @@ export function hevcCodecString(payload) {
   return null
 }
 
-/** One shared scrcpy video stream. */
+/**
+ * One shared scrcpy video stream.
+ *
+ * Lifecycle is serialized through `#enqueue` so that stopping a stream and
+ * starting the next one never interleave: `adb forward`, the socket and the
+ * server process all belong to a per-run `session` object, and a late cleanup
+ * can only touch its own session.
+ */
 export class ScrcpyStream {
   /**
    * @param {import('./device.js').AndroidController} controller
-   * @param {{ jarPath: string, logger?: object, maxSize?: number, bitRate?: number, maxFps?: number, serialOverride?: string }} options
+   * @param {{ jarPath: string, logger?: object, maxSize?: number, bitRate?: number, maxFps?: number, codec?: 'h264'|'h265' }} options
    */
   constructor(controller, options) {
     this.controller = controller
@@ -144,15 +151,12 @@ export class ScrcpyStream {
     this.state = 'idle'
     /** @type {{ codec: string, width: number, height: number, config: Buffer|null }|null} */
     this.meta = null
-    /** @type {Set<{ listener: Function, metaSent: boolean, configSent: boolean }>} */
+    /** @type {Set<{ listener: Function, metaSent: boolean, configSent: boolean, awaitingKey: boolean }>} */
     this.viewers = new Set()
     this.starting = null
-    this.socket = null
-    this.server = null
-    this.port = null
-    this.scid = null
-    this.buffer = Buffer.alloc(0)
-    this.stage = 'dummy'
+    /** @type {null|object} resources of the current run */
+    this.session = null
+    this.lifecycle = Promise.resolve()
     this.lastError = null
   }
 
@@ -175,29 +179,31 @@ export class ScrcpyStream {
    * Add one viewer; starts the stream when the first one arrives.
    * The listener receives `{ type: 'meta', codec, width, height }` once and
    * then `{ type: 'packet', header, payload }` for every video packet
-   * (the cached config packet is replayed to late viewers).
+   * (the cached config packet is replayed to late viewers, and media packets
+   * only start at the next key frame).
    * @param {(event: object) => void} listener
+   * @param {'h264'|'h265'} [codec] desired codec; a single viewer may restart the stream
    * @returns {() => void} unsubscribe
    */
   subscribe(listener, codec = this.codec) {
     const requested = codec === 'h265' ? 'h265' : 'h264'
     const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true }
     this.viewers.add(viewer)
+
     if (this.state === 'idle' || this.state === 'error') {
       this.codec = requested
       void this.#start()
-    } else if (this.codec !== requested && this.viewers.size === 1) {
-      // The single viewer asked for the other codec: restart instead of serving
+    } else if (this.state === 'streaming' && this.codec !== requested && this.viewers.size === 1) {
+      // A single viewer asked for the other codec: restart instead of serving
       // a stream it cannot decode.
       this.codec = requested
-      void (async () => {
-        await this.#cleanup()
-        this.state = 'idle'
-        if (this.viewers.size > 0) await this.#start()
-      })()
+      void this.#start()
     } else if (this.state === 'streaming' && this.meta !== null) {
       this.#hello(viewer)
+    } else if (this.state === 'starting' && this.codec !== requested && this.viewers.size === 1) {
+      this.codec = requested
     }
+
     return () => {
       this.viewers.delete(viewer)
       if (this.viewers.size === 0) void this.#stop()
@@ -223,12 +229,26 @@ export class ScrcpyStream {
     }
   }
 
-  async #start() {
+  /**
+   * Serialize lifecycle work (stop/start) so resources never overlap.
+   * @param {() => Promise<void>} task
+   */
+  #enqueue(task) {
+    const run = this.lifecycle.then(task, task)
+    this.lifecycle = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  #start() {
     if (this.starting !== null) return this.starting
     this.state = 'starting'
     this.lastError = null
-    this.starting = this.#run()
-      .catch(async (error) => {
+    const run = this.#enqueue(async () => {
+      await this.#stopSession()
+      await this.#runSession()
+    })
+    this.starting = run
+      .catch((error) => {
         this.lastError = String(error?.message ?? error)
         this.state = 'error'
         this.logger?.warn?.(`[android-control] scrcpy stream failed: ${this.lastError}`)
@@ -236,10 +256,9 @@ export class ScrcpyStream {
           try {
             viewer.listener({ type: 'error', message: this.lastError })
           } catch {
-            // The viewer's transport already failed.
+            this.viewers.delete(viewer)
           }
         }
-        await this.#cleanup()
       })
       .finally(() => {
         this.starting = null
@@ -247,55 +266,109 @@ export class ScrcpyStream {
     return this.starting
   }
 
-  async #run() {
+  #stop() {
+    this.state = 'idle'
+    void this.#enqueue(async () => {
+      await this.#stopSession()
+    })
+  }
+
+  /** Close the current session (if any) and reset the published state. */
+  async #stopSession() {
+    const session = this.session
+    this.session = null
+    this.meta = null
+    this.state = 'idle'
+    if (session === null) return
+    await this.#closeSession(session)
+  }
+
+  async #runSession() {
     const adbPath = this.controller.config.adbPath
     const env = process.env
     const device = await this.controller.resolve()
     const serial = device.serial
+    this.state = 'starting'
     try {
       await this.controller.ensureAwake(serial)
     } catch {
       // A locked or dozing device still streams; the panel just shows it.
     }
     await this.#pushJar(adbPath, env, serial)
+
     // The server parses `scid` as hexadecimal and names the abstract socket
     // `scrcpy_%08x`, so the option value must already be hex text.
-    this.scid = Math.floor(Math.random() * 0x7fffffff).toString(16)
-    const socketName = `scrcpy_${this.scid.padStart(8, '0')}`
-    this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${this.scid})`)
-    this.server = spawn(adbPath, [
-      '-s', serial, 'shell',
-      `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
-      + `scid=${this.scid} log_level=info audio=false control=false video_codec=${this.codec} `
-      + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
-      + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true`,
-    ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
-    this.server.stdout.on('data', chunk => this.logger?.debug?.(`[scrcpy] ${chunk.toString().trim()}`))
-    this.server.stderr.on('data', chunk => this.logger?.debug?.(`[scrcpy] ${chunk.toString().trim()}`))
-    this.server.on('exit', () => { this.server = null })
+    const scid = Math.floor(Math.random() * 0x7fffffff).toString(16)
+    const socketName = `scrcpy_${scid.padStart(8, '0')}`
+    const session = {
+      serial,
+      scid,
+      socketName,
+      socket: null,
+      server: null,
+      port: null,
+      buffer: Buffer.alloc(0),
+      stage: 'dummy',
+      meta: null,
+      deviceName: null,
+    }
+    this.session = session
+    try {
+      this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${scid}, ${this.codec})`)
+      session.server = spawn(adbPath, [
+        '-s', serial, 'shell',
+        `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
+        + `scid=${scid} log_level=info audio=false control=false video_codec=${this.codec} `
+        + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
+        // A short I-frame interval bounds how long a late viewer (or a client
+        // that just reconnected) can wait for a decodable key frame.
+        + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true `
+        + `video_codec_options=i-frame-interval=1`,
+      ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      session.server.stdout.on('data', (chunk) => {
+        const text = chunk.toString().trim()
+        if (text !== '') this.logger?.debug?.(`[scrcpy] ${text}`)
+      })
+      session.server.stderr.on('data', (chunk) => {
+        const text = chunk.toString().trim()
+        if (text !== '') this.logger?.debug?.(`[scrcpy] ${text}`)
+      })
 
-    // Wait until the server has actually bound its abstract socket: adb forward
-    // accepts the TCP connection immediately and closes it when the target does
-    // not exist yet, which looks like a silent stream.
-    let bound = false
-    for (let attempt = 0; attempt < 60 && !bound; attempt += 1) {
-      const probe = await exec(adbPath, ['-s', serial, 'shell', `cat /proc/net/unix | grep -c '@${socketName}'`], env, 5_000)
-      bound = Number(probe.stdout.trim()) > 0
-      if (!bound) await sleep(100)
+      // Wait until the server has actually bound its abstract socket: adb
+      // forward accepts the TCP connection immediately and closes it when the
+      // target does not exist yet, which looks like a silent stream.
+      let bound = false
+      for (let attempt = 0; attempt < 60 && !bound; attempt += 1) {
+        if (this.session !== session) throw new Error('stream superseded')
+        const probe = await exec(adbPath, ['-s', serial, 'shell', `cat /proc/net/unix | grep -c '@${socketName}'`], env, 5_000)
+        bound = Number(probe.stdout.trim()) > 0
+        if (!bound) await sleep(100)
+      }
+      if (!bound) throw new Error(`scrcpy server did not bind @${socketName}`)
+
+      const forward = await exec(adbPath, ['-s', serial, 'forward', 'tcp:0', `localabstract:${socketName}`], env)
+      const port = Number(forward.stdout.trim())
+      if (!Number.isInteger(port) || port <= 0) {
+        throw new Error(`adb forward failed: ${forward.stderr || forward.stdout}`)
+      }
+      session.port = port
+      this.logger?.info?.(`[android-control] connecting to forward port ${port}`)
+      await this.#connect(session, port)
+      await this.#handshake(session)
+      if (this.session !== session) throw new Error('stream superseded')
+
+      this.meta = session.meta
+      this.state = 'streaming'
+      this.logger?.info?.(`[android-control] scrcpy stream ready: ${session.meta?.codec} ${session.meta?.width}x${session.meta?.height}`)
+      for (const viewer of [...this.viewers]) this.#hello(viewer)
+    } catch (error) {
+      if (this.session === session) {
+        this.session = null
+        this.meta = null
+      }
+      await this.#closeSession(session)
+      throw error
     }
-    if (!bound) throw new Error(`scrcpy server did not bind @${socketName}`)
-    const forward = await exec(adbPath, ['-s', serial, 'forward', 'tcp:0', `localabstract:${socketName}`], env)
-    const port = Number(forward.stdout.trim())
-    if (!Number.isInteger(port) || port <= 0) {
-      throw new Error(`adb forward failed: ${forward.stderr || forward.stdout}`)
-    }
-    this.port = port
-    this.logger?.info?.(`[android-control] connecting to forward port ${port}`)
-    await this.#connect(port)
-    await this.#handshake()
-    this.state = 'streaming'
-    this.logger?.info?.(`[android-control] scrcpy stream ready: ${this.meta?.codec} ${this.meta?.width}x${this.meta?.height}`)
-    for (const viewer of [...this.viewers]) this.#hello(viewer)
   }
 
   async #pushJar(adbPath, env, serial) {
@@ -310,7 +383,7 @@ export class ScrcpyStream {
     if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
   }
 
-  async #connect(port) {
+  async #connect(session, port) {
     let lastError = null
     for (let attempt = 0; attempt < 50; attempt += 1) {
       try {
@@ -320,9 +393,14 @@ export class ScrcpyStream {
           socket.once('error', onError)
           socket.once('connect', () => {
             socket.off('error', onError)
-            this.socket = socket
-            socket.on('data', chunk => this.#onData(chunk))
-            socket.on('close', () => this.#onClose())
+            socket.setNoDelay(true)
+            session.socket = socket
+            socket.on('data', (chunk) => {
+              if (this.session === session) this.#onData(session, chunk)
+            })
+            socket.on('close', () => {
+              if (this.session === session) this.#onClose(session)
+            })
             socket.on('error', error => this.logger?.warn?.(`[android-control] scrcpy socket: ${String(error?.message ?? error)}`))
             resolve()
           })
@@ -336,78 +414,77 @@ export class ScrcpyStream {
     throw new Error(`cannot connect to scrcpy server: ${String(lastError?.message ?? lastError)}`)
   }
 
-  async #handshake() {
-    // The handshake bytes arrive asynchronously; wait until meta is known.
+  async #handshake(session) {
     const deadline = Date.now() + 10_000
-    while (this.meta === null || this.meta.width <= 0 || this.meta.config === null) {
+    while (session.meta === null || session.meta.width <= 0 || session.meta.config === null) {
       if (Date.now() > deadline) throw new Error('timed out waiting for the scrcpy video header')
-      if (this.state === 'error') throw new Error(this.lastError ?? 'scrcpy handshake failed')
+      if (this.session !== session) throw new Error('stream superseded')
       await sleep(50)
     }
   }
 
-  /** @param {Buffer} chunk */
-  #onData(chunk) {
-    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
+  /** @param {object} session @param {Buffer} chunk */
+  #onData(session, chunk) {
+    session.buffer = session.buffer.length === 0 ? chunk : Buffer.concat([session.buffer, chunk])
     for (;;) {
-      if (this.stage === 'dummy') {
-        if (this.buffer.length < 1) return
-        this.buffer = this.buffer.subarray(1)
-        this.stage = 'name'
+      if (session.stage === 'dummy') {
+        if (session.buffer.length < 1) return
+        session.buffer = session.buffer.subarray(1)
+        session.stage = 'name'
         continue
       }
-      if (this.stage === 'name') {
-        if (this.buffer.length < DEVICE_NAME_LENGTH) return
-        this.deviceName = this.buffer.subarray(0, DEVICE_NAME_LENGTH).toString('utf8').replace(/\0+$/, '')
-        this.buffer = this.buffer.subarray(DEVICE_NAME_LENGTH)
-        this.stage = 'codec'
+      if (session.stage === 'name') {
+        if (session.buffer.length < DEVICE_NAME_LENGTH) return
+        session.deviceName = session.buffer.subarray(0, DEVICE_NAME_LENGTH).toString('utf8').replace(/\0+$/, '')
+        session.buffer = session.buffer.subarray(DEVICE_NAME_LENGTH)
+        session.stage = 'codec'
         continue
       }
-      if (this.stage === 'codec') {
-        if (this.buffer.length < 4) return
-        this.codecId = this.buffer.readUInt32BE(0)
-        this.buffer = this.buffer.subarray(4)
-        this.stage = 'headers'
+      if (session.stage === 'codec') {
+        if (session.buffer.length < 4) return
+        session.buffer = session.buffer.subarray(4)
+        session.stage = 'headers'
         continue
       }
-      if (this.buffer.length < 12) return
-      const header = this.buffer.subarray(0, 12)
+      if (session.buffer.length < 12) return
+      const header = session.buffer.subarray(0, 12)
       if ((header[0] & 0x80) !== 0) {
         const width = header.readUInt32BE(4)
         const height = header.readUInt32BE(8)
-        this.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width, height, config: null }
-        this.meta.width = width
-        this.meta.height = height
-        this.buffer = this.buffer.subarray(12)
+        session.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width, height, config: null }
+        session.meta.width = width
+        session.meta.height = height
+        session.buffer = session.buffer.subarray(12)
         continue
       }
       const size = header.readUInt32BE(8)
-      if (this.buffer.length < 12 + size) return
-      const payload = this.buffer.subarray(12, 12 + size)
+      if (session.buffer.length < 12 + size) return
+      const payload = session.buffer.subarray(12, 12 + size)
       const headerCopy = Buffer.from(header)
-      this.buffer = this.buffer.subarray(12 + size)
+      session.buffer = session.buffer.subarray(12 + size)
       const flags = headerCopy.readBigUInt64BE(0)
       if ((flags & PACKET_FLAG_CONFIG) !== 0n) {
-        this.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
-        this.meta.config = Buffer.from(payload)
+        session.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
+        session.meta.config = Buffer.from(payload)
         if (this.codec === 'h265') {
           const codec = hevcCodecString(payload)
-          if (codec !== null) this.meta.codec = codec
+          if (codec !== null) session.meta.codec = codec
         } else {
           const parsed = codecStringFromConfig(payload)
-          if (parsed !== null) this.meta.codec = parsed.codec
+          if (parsed !== null) session.meta.codec = parsed.codec
         }
-        this.stage = 'headers'
       }
-      this.#publish(headerCopy, payload)
+      this.#publish(session, headerCopy, payload)
     }
   }
 
   /**
+   * @param {object} session
    * @param {Buffer} header 12-byte scrcpy header.
    * @param {Buffer} payload encoded frame.
    */
-  #publish(header, payload) {
+  #publish(session, header, payload) {
+    if (this.session !== session) return
     const flags = header.readBigUInt64BE(0)
     const event = {
       type: 'packet',
@@ -433,49 +510,45 @@ export class ScrcpyStream {
     }
   }
 
-  #onClose() {
-    if (this.state === 'streaming') {
-      this.logger?.warn?.('[android-control] scrcpy stream closed')
-      this.state = 'error'
-      for (const viewer of [...this.viewers]) {
-        try {
-          viewer.listener({ type: 'error', message: 'scrcpy stream closed' })
-        } catch {
-          // Ignore broken viewers.
-        }
-      }
-    }
-    void this.#cleanup()
-  }
-
-  async #stop() {
-    this.state = 'idle'
-    await this.#cleanup()
-  }
-
-  async #cleanup() {
-    const serial = this.controller.state.serial
-    if (this.socket !== null) {
-      this.socket.removeAllListeners('data')
-      this.socket.destroy()
-      this.socket = null
-    }
-    if (this.port !== null) {
-      if (serial) await exec(this.controller.config.adbPath, ['-s', serial, 'forward', '--remove', `tcp:${this.port}`], process.env, 10_000)
-      this.port = null
-    }
-    if (this.server !== null) {
-      this.server.kill('SIGKILL')
-      this.server = null
-      // The remote process dies with the adb shell; force it anyway.
-      if (serial) {
-        await exec(this.controller.config.adbPath, ['-s', serial, 'shell', 'pkill -f com.genymobile.scrcpy.Server 2>/dev/null || true'], process.env, 10_000)
-      }
-    }
+  /** @param {object} session */
+  #onClose(session) {
+    if (this.session !== session) return
+    this.logger?.warn?.('[android-control] scrcpy stream closed')
+    this.session = null
     this.meta = null
-    this.buffer = Buffer.alloc(0)
-    this.stage = 'dummy'
-    this.deviceName = null
-    this.codecId = null
+    this.state = 'error'
+    for (const viewer of [...this.viewers]) {
+      try {
+        viewer.listener({ type: 'error', message: 'scrcpy stream closed' })
+      } catch {
+        this.viewers.delete(viewer)
+      }
+    }
+    void this.#closeSession(session)
+  }
+
+  /** @param {object} session */
+  async #closeSession(session) {
+    const adbPath = this.controller.config.adbPath
+    const serial = session.serial ?? this.controller.state.serial
+    if (session.socket !== null) {
+      session.socket.removeAllListeners('data')
+      session.socket.removeAllListeners('close')
+      session.socket.destroy()
+      session.socket = null
+    }
+    if (session.port !== null) {
+      if (serial) await exec(adbPath, ['-s', serial, 'forward', '--remove', `tcp:${session.port}`], process.env, 10_000)
+      session.port = null
+    }
+    if (session.server !== null) {
+      session.server.kill('SIGKILL')
+      session.server = null
+      // The remote process exits when the video socket closes; target this
+      // run's scid only so a successor stream is never killed.
+      if (serial) {
+        await exec(adbPath, ['-s', serial, 'shell', `pkill -f 'scid=${session.scid}' 2>/dev/null || true`], process.env, 10_000)
+      }
+    }
   }
 }

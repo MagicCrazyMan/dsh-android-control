@@ -154,6 +154,17 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 - 浏览器是否支持 HEVC 由 `VideoDecoder.isConfigSupported({codec:'hev1.1.6.L93.B0'})`
   探测；面板据此启用/禁用开关，不支持的平台继续用 H.264。
 
+### 生命周期与关键帧
+
+- 一次流的所有资源（socket、`adb forward`、服务端进程、解析状态）放在一个
+  `session` 对象里；start/stop 走同一条串行队列，新旧流不会并发。
+  早期版本里旧 `#cleanup` 会重置新流的解析状态并误杀新服务端，表现为
+  「有数据但黑屏」。
+- 服务端参数加 `video_codec_options=i-frame-interval=1`：每个查看者只从下一个
+  关键帧开始转发（WebCodecs 要求 configure 后先喂 key frame），1 秒的间隔把
+  等待上限压到 1 秒；否则默认 10 秒内不开新 GOP。
+- 清理服务端时用 `pkill -f 'scid=<该流的 scid>'`，避免误杀刚启动的新流。
+
 ### 三个坑
 
 - **`scid` 是十六进制**：`Options.java` 用 `Integer.parseInt(value, 0x10)` 解析，

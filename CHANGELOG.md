@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.1] - 2026-10-22
+
+### Fixed
+
+- 收起面板后重新打开、或切换 H.264/H.265 时长期黑屏：
+  旧的 `#cleanup` 会并发重置新流的解析状态（`stage`/`buffer`/`meta`），并用
+  无差别 `pkill -f scrcpy.Server` 杀掉新启动的服务端，导致字节流被错误解析、
+  画面黑屏但 HTTP 仍在传输。现在 start/stop 通过串行队列执行，每个流持有独立
+  `session`（socket / forward / server / 解析状态），清理只作用于自己的 session，
+  `pkill` 也按 `scid` 精确匹配。
+- 服务端 I-frame 间隔从默认 10s 改为 1s（`video_codec_options=i-frame-interval=1`），
+  晚加入或重连的查看者最多等 1 秒即可拿到关键帧。
+
 ## [0.5.0] - 2026-10-22
 
 ### Added
