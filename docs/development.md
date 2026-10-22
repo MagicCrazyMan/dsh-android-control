@@ -82,13 +82,47 @@ cat ~/.dsh/android-control/state.json
 
 ## Git 约定
 
-- 主分支 `main`；功能开发用 `feat/<topic>`，修复用 `fix/<topic>`
-- 提交信息用 Conventional Commits：
-  `feat(mirror): ...`、`fix(tap): ...`、`docs: ...`、`chore: ...`
-- 版本号遵循 semver，改动同时更新：
-  - `plugin/package.json` 的 `version`
-  - `CHANGELOG.md`
-  - 打 tag：`git tag vX.Y.Z`
+### 分支
+
+- 每个功能/修复单独开分支：`feat/<topic>`、`fix/<topic>`、`docs/<topic>`
+- 分支内**可以随意多次 commit**（Conventional Commits：`feat(mirror): ...`、
+  `fix(tap): ...`、`docs: ...`、`chore: ...`），用于记录过程；
+- **分支内不要改版本号、不要写 CHANGELOG**：版本与变更是"发布"动作，统一在合并时做，
+  避免版本号和更新日志散落在多个提交里。
+
+### 合并（squash merge）
+
+功能完成后：
+
+1. 先整理这个分支实际做了什么（`git log main..HEAD --oneline` + diff 过一遍）；
+2. `git switch main && git merge --squash feat/<topic>`；
+3. 用一条汇总提交把整个分支压成一个 commit（信息写清功能、影响面、验证方式）；
+4. 需要发布时，再加一个发布提交：更新 `plugin/package.json` 的 `version`、
+   在 `CHANGELOG.md` 写一节 `[X.Y.Z] - YYYY-MM-DD`，然后
+   `git tag -a vX.Y.Z -m "..."`；
+5. 删除功能分支（本地与远端）。
+
+示例：
+
+```bash
+git switch -c feat/panel-drag
+# ... 多次提交 ...
+git switch main
+git merge --squash feat/panel-drag
+git commit -m "feat(panel): draggable mirror panel"
+# 发布
+$EDITOR plugin/package.json CHANGELOG.md
+git commit -am "chore(release): v0.7.0"
+git tag -a v0.7.0 -m "dsh-android-control 0.7.0"
+git push origin main --follow-tags
+git branch -d feat/panel-drag
+```
+
+- 纯文档/杂务合并可以只做 squash，不发布版本；只有用户可见的功能或修复才打 tag。
+- 版本号 semver：新增能力 MINOR，修复 PATCH，不兼容变更 MAJOR（0.x 阶段用 MINOR 表示功能）。
+
+### 校验与提交范围
+
 - 提交前跑：`node tools/validate.mjs`，以及至少一次 `node tools/smoke.mjs`
 - 不提交：`node_modules/`、`shots/`、`state-*`、日志（见 `.gitignore`）
 
