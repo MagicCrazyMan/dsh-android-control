@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.11.0] - 2026-10-23
+
+### Added
+
+- 面板**长按**：按住画面约 0.55 s 触发 `POST /android/tap`（`holdMs`），经 scrcpy
+  控制通道注入按住手势；无控制流时回退 `input swipe` 同点按压。
+- 面板**长按拖拽**：长按后继续移动即进入实时拖拽（`/android/hold` → `/android/move`
+  → `/android/release`），可直接拖动桌面图标、列表项等；图片流模式回退
+  `input draganddrop`。
+
+### Fixed
+
+- 控制通道在会话结束/通道销毁时若仍处于按住状态，会自动补发 UP，避免手机上留下
+  卡住的手指。
+
 ## [0.10.0] - 2026-10-23
 
 ### Added
