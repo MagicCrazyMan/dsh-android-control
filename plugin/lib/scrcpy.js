@@ -17,8 +17,10 @@ import net from 'node:net'
 
 /** Version of the bundled server jar; must match the asset file name. */
 export const SCRCPY_VERSION = '5.0.1'
-/** Where the jar lives on the device. */
+/** Symlink used as CLASSPATH for one run (the server unlinks it on start). */
 const DEVICE_JAR = '/data/local/tmp/dsh-android-control-scrcpy.jar'
+/** Stable copy the symlink points at, so every run does not re-push 700 KB. */
+const DEVICE_JAR_CACHE = '/data/local/tmp/dsh-android-control-scrcpy-cache.jar'
 /** 1 dummy byte + 64-byte device name + 4-byte codec id. */
 const DEVICE_NAME_LENGTH = 64
 const PACKET_FLAG_CONFIG = 1n << 62n
@@ -274,8 +276,10 @@ export class ScrcpyStream {
   }
 
   #stop() {
-    this.state = 'idle'
     void this.#enqueue(async () => {
+      // A viewer may have re-subscribed while this stop was queued.
+      if (this.viewers.size > 0) return
+      this.state = 'idle'
       await this.#stopSession()
     })
   }
@@ -293,15 +297,20 @@ export class ScrcpyStream {
   async #runSession() {
     const adbPath = this.controller.config.adbPath
     const env = process.env
+    const startedAt = Date.now()
+    const phase = () => Date.now() - startedAt
     const device = await this.controller.resolve()
     const serial = device.serial
+    const timings = { resolve: phase() }
     this.state = 'starting'
     try {
       await this.controller.ensureAwake(serial)
     } catch {
       // A locked or dozing device still streams; the panel just shows it.
     }
+    timings.wake = phase() - timings.resolve
     await this.#pushJar(adbPath, env, serial)
+    timings.push = phase() - timings.resolve - timings.wake
 
     // The server parses `scid` as hexadecimal and names the abstract socket
     // `scrcpy_%08x`, so the option value must already be hex text.
@@ -337,6 +346,7 @@ export class ScrcpyStream {
         + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true `
         + `video_codec_options=i-frame-interval=1`,
       ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+      timings.spawn = phase()
       session.server.stdout.on('data', (chunk) => {
         const text = chunk.toString().trim()
         if (text !== '') this.logger?.debug?.(`[scrcpy] ${text}`)
@@ -357,6 +367,7 @@ export class ScrcpyStream {
         if (!bound) await sleep(100)
       }
       if (!bound) throw new Error(`scrcpy server did not bind @${socketName}`)
+      timings.bind = phase() - timings.spawn
 
       const forward = await exec(adbPath, ['-s', serial, 'forward', 'tcp:0', `localabstract:${socketName}`], env)
       const port = Number(forward.stdout.trim())
@@ -364,14 +375,15 @@ export class ScrcpyStream {
         throw new Error(`adb forward failed: ${forward.stderr || forward.stdout}`)
       }
       session.port = port
-      this.logger?.info?.(`[android-control] connecting to forward port ${port}`)
       await this.#connect(session, port)
+      timings.connect = phase() - timings.spawn - timings.bind
       await this.#handshake(session)
+      timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
       if (this.session !== session) throw new Error('stream superseded')
 
       this.meta = session.meta
       this.state = 'streaming'
-      this.logger?.info?.(`[android-control] scrcpy stream ready: ${session.meta?.codec} ${session.meta?.width}x${session.meta?.height}`)
+      this.logger?.info?.(`[android-control] scrcpy stream ready in ${Date.now() - startedAt}ms ${JSON.stringify(timings)} (${session.meta?.codec} ${session.meta?.width}x${session.meta?.height})`)
       for (const viewer of [...this.viewers]) this.#hello(viewer)
     } catch (error) {
       if (this.session === session) {
@@ -384,15 +396,23 @@ export class ScrcpyStream {
   }
 
   async #pushJar(adbPath, env, serial) {
+    let localSize = 0
     try {
-      statSync(this.jarPath)
+      localSize = statSync(this.jarPath).size
     } catch {
       throw new Error(`scrcpy server jar not found at ${this.jarPath}`)
     }
-    // scrcpy-server unlinks its own jar on start (a CleanUp child process does
-    // it by design), so every start needs a fresh copy.
-    const push = await exec(adbPath, ['-s', serial, 'push', this.jarPath, DEVICE_JAR], env, 120_000)
-    if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
+    // scrcpy-server unlinks its CLASSPATH entry on start, so keep a pristine
+    // copy and hand each run a symlink: deleting the link leaves the copy.
+    const stat = await exec(adbPath, ['-s', serial, 'shell', `stat -c %s ${DEVICE_JAR_CACHE} 2>/dev/null || echo 0`], env)
+    const remoteSize = Number(stat.stdout.trim()) || 0
+    if (remoteSize !== localSize) {
+      this.logger?.info?.('[android-control] pushing scrcpy-server jar')
+      const push = await exec(adbPath, ['-s', serial, 'push', this.jarPath, DEVICE_JAR_CACHE], env, 120_000)
+      if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
+    }
+    const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${DEVICE_JAR}`], env)
+    if (link.code !== 0) throw new Error(`could not link scrcpy jar: ${link.stderr || link.stdout}`)
   }
 
   async #connect(session, port) {
@@ -538,15 +558,16 @@ export class ScrcpyStream {
     this.logger?.warn?.('[android-control] scrcpy stream closed')
     this.session = null
     this.meta = null
-    this.state = 'error'
-    for (const viewer of [...this.viewers]) {
-      try {
-        viewer.listener({ type: 'error', message: 'scrcpy stream closed' })
-      } catch {
-        this.viewers.delete(viewer)
-      }
-    }
     void this.#closeSession(session)
+    if (this.viewers.size > 0) {
+      // The server died while somebody was watching: restart instead of
+      // leaving the panel on a dead stream.
+      this.state = 'idle'
+      this.logger?.info?.('[android-control] restarting scrcpy stream for connected viewers')
+      void this.#start()
+      return
+    }
+    this.state = 'error'
   }
 
   /** @param {object} session */

@@ -165,6 +165,10 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   回放它，立刻就能解码到当前画面。实测该机在静态画面下 GOP 长达约 19 秒，
   仅靠 `i-frame-interval` 参数不生效。
 - 清理服务端时用 `pkill -f 'scid=<该流的 scid>'`，避免误杀刚启动的新流。
+- scrcpy-server 启动时会 unlink 它的 CLASSPATH 文件，因此设备上保留
+  `dsh-android-control-scrcpy-cache.jar`，每次运行用 `ln -sf` 生成一次性链接；
+  否则每次打开面板都要重新 push 734 KB。
+- 排队中的 stop 执行前会复查 `viewers.size`；流意外断开且仍有查看者时自动重启。
 
 ### 三个坑
 

@@ -172,6 +172,7 @@ window.__ModuleLoader__.load({
       const [hevcSupported, setHevcSupported] = React.useState(null)
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
+      const h264RetriesRef = React.useRef(0)
       const retryRef = React.useRef(null)
 
       // WebCodecs may not expose an HEVC decoder (platform dependent); probe once
@@ -199,14 +200,22 @@ window.__ModuleLoader__.load({
         let frames = 0
         let ready = false
         let fpsTimer = null
+        let watchdog = null
 
         const fail = (message) => {
           if (cancelled) return
           cancelled = true
           controller.abort()
+          if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
           if (codec === 'h265') {
             setStatus(`H.265 解码失败（${message}），已切回 H.264`)
             setCodec('h264')
+            return
+          }
+          if (h264RetriesRef.current < 2) {
+            h264RetriesRef.current += 1
+            setStatus(`画面未就绪（${message}），正在重试…`)
+            setReload(value => value + 1)
             return
           }
           setStatus(`高清流不可用（${message}），已切回静态画面`)
@@ -224,6 +233,8 @@ window.__ModuleLoader__.load({
           if (context !== null) context.drawImage(frame, 0, 0)
           if (!ready) {
             ready = true
+            h264RetriesRef.current = 0
+            if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
             setStatus('')
           }
           frames += 1
@@ -235,6 +246,7 @@ window.__ModuleLoader__.load({
         const run = async () => {
           const response = await fetch(`${H264_URL}?codec=${codec}&t=${Date.now()}`, { signal: controller.signal, cache: 'no-store' })
           if (response.ok === false) throw new Error(`HTTP ${response.status}`)
+          setStatus('已连接，等待视频头…')
           const reader = response.body.getReader()
           let buffer = new Uint8Array(0)
 
@@ -269,6 +281,11 @@ window.__ModuleLoader__.load({
           decoder.configure(isHevc
             ? { codec: meta.codec, optimizeForLatency: true }
             : { codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
+          setStatus(`等待关键帧…（${isHevc ? 'H.265' : 'H.264'}）`)
+          // Never sit on a blank panel forever: if no frame arrives, retry.
+          watchdog = setTimeout(() => {
+            if (!ready && !cancelled) fail('等待关键帧超时')
+          }, 6000)
           fpsTimer = setInterval(() => { setFps(frames); frames = 0 }, 1000)
 
           for (;;) {
@@ -320,6 +337,7 @@ window.__ModuleLoader__.load({
           cancelled = true
           controller.abort()
           if (fpsTimer !== null) clearInterval(fpsTimer)
+          if (watchdog !== null) clearTimeout(watchdog)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
       }, [open, mode, reload, codec])
