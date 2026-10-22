@@ -113,7 +113,7 @@ MJPEG 的手感瓶颈是 `screencap`（约 330 ms/帧），编码再快也没用
 scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 
 ```
-浏览器 canvas ◀ VideoDecoder ◀ GET /android/live.h264 ◀ ScrcpyStream
+浏览器 canvas ◀ VideoDecoder ◀ WS /android/live.ws ◀ ScrcpyStream
                                                         │
         adb forward tcp:0 ◀ localabstract @scrcpy_<id> ◀ scrcpy-server（app_process）
 ```
@@ -182,7 +182,11 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 
 ### 客户端
 
-- 先读一行 JSON 元数据（`{v, codec, width, height}`），再按 12 字节包头切包；
+- 视频走 WebSocket：一个 JSON 文本帧（codec/宽高/avcC/hvcC），随后每个视频包
+  一个二进制帧（12 字节包头 + 负载）。早期用 fetch 读响应体，浏览器会在约
+  160 KB 处停止读取，导致大关键帧的尾部永远到不了（表现为「等待关键帧」黑屏），
+  WebSocket 的原子消息避免了这个问题。
+- 收到元数据后配置解码器（优先 description + AVCC/hvcc，失败退回 Annex-B）；
 - 把 config 包拼到下一个关键帧前面，作为 `type: 'key'` 的 `EncodedVideoChunk` 送入；
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
 - 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
