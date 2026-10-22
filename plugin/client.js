@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({
     const PANEL_WIDTH = 288
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
     const ZOOM_KEY = 'dsh-android-control-zoom'
+    /** Last device picked in the panel (adb serial / Wi-Fi endpoint). */
+    const DEVICE_KEY = 'dsh-android-control-device'
     const ZOOM_MIN = 0.5
     const ZOOM_MAX = 2
     const ZOOM_STEP = 0.1
@@ -37,6 +39,19 @@ window.__ModuleLoader__.load({
     function storeZoom(value) {
       try { window.localStorage.setItem(ZOOM_KEY, String(value)) } catch { /* private mode */ }
     }
+
+    function readStoredDevice() {
+      try {
+        const value = window.localStorage.getItem(DEVICE_KEY)
+        return value === null || value === '' ? null : value
+      } catch {
+        return null
+      }
+    }
+
+    function storeDevice(serial) {
+      try { window.localStorage.setItem(DEVICE_KEY, String(serial)) } catch { /* private mode */ }
+    }
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
@@ -44,6 +59,8 @@ window.__ModuleLoader__.load({
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
     const VIEW_LABEL = Object.freeze({ video: '视频流', image: '图片流' })
+    /** Panel lifecycle: fetch devices → pick one → stream. */
+    const MODE = Object.freeze({ loading: 'loading', select: 'select', ready: 'ready' })
     /** Persisted codec preference, so a reconnect keeps H.265. */
     const CODEC_STORAGE_KEY = 'dsh-android-control-codec'
     function readStoredCodec() {
@@ -350,6 +367,9 @@ window.__ModuleLoader__.load({
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
+      const [devices, setDevices] = React.useState([])
+      const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
+      const [mode, setMode] = React.useState(MODE.loading)
       const [zoom, setZoom] = React.useState(readStoredZoom)
       const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
         x: window.innerWidth - 52 - 20,
@@ -408,20 +428,90 @@ window.__ModuleLoader__.load({
         return () => { cancelled = true }
       }, [])
 
+      const refreshInfo = React.useCallback(async () => {
+        try {
+          const response = await fetch('/android/info', { cache: 'no-store' })
+          if (!response.ok) return
+          const data = await response.json()
+          if (!data) return
+          diagnosticsEnabled = data.debug === true
+          setDebugOn(data.debug === true)
+          setInfo(data)
+        } catch {
+          // Details stay at their previous values.
+        }
+      }, [])
+
+      const refreshDevices = React.useCallback(async () => {
+        try {
+          const response = await fetch('/android/devices', { cache: 'no-store' })
+          if (!response.ok) return null
+          const data = await response.json()
+          if (!Array.isArray(data?.devices)) return null
+          setDevices(data.devices)
+          return data.devices
+        } catch {
+          // The picker keeps the last known list.
+          return null
+        }
+      }, [])
+
+      const selectDevice = React.useCallback(async (serial, options = {}) => {
+        const silent = options.silent === true
+        if (!silent) setStatus(`切换设备 → ${serial}…`)
+        try {
+          const response = await fetch('/android/select', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ serial }),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          if (!silent) setStatus(`已切换到 ${serial}`)
+          storeDevice(serial)
+          setMode(MODE.ready)
+          setDeviceSwitcherOpen(false)
+          setFrame(null)
+          setFailed(false)
+          setReload(value => value + 1)
+          await refreshDevices()
+          await refreshInfo()
+        } catch (error) {
+          if (!silent) setStatus(`切换失败：${error.message}`)
+        }
+      }, [refreshDevices, refreshInfo])
+
+      const resolveDeviceGate = React.useCallback(async () => {
+        setMode(MODE.loading)
+        const groups = await refreshDevices()
+        if (groups === null) {
+          // The list is unknown: let the user retry from the selection screen.
+          setMode(MODE.select)
+          return
+        }
+        const transports = groups.flatMap(group => group.transports)
+        const stored = readStoredDevice()
+        const rememberedOnline = stored !== null
+          && transports.some(transport => transport.serial === stored && transport.state === 'device')
+        if (!rememberedOnline) {
+          // No usable remembered device: ask before showing a screen.
+          setStatus('')
+          setFailed(false)
+          setFrame(null)
+          setMode(MODE.select)
+          return
+        }
+        setMode(MODE.ready)
+        const active = transports.find(transport => transport.active === true)
+        if (active === undefined || active.serial !== stored) void selectDevice(stored, { silent: true })
+      }, [refreshDevices, selectDevice])
+
       React.useEffect(() => {
         if (!open) return undefined
-        let cancelled = false
-        fetch('/android/info', { cache: 'no-store' })
-          .then(response => (response.ok ? response.json() : null))
-          .then((data) => {
-            if (cancelled || !data) return
-            diagnosticsEnabled = data.debug === true
-            setDebugOn(data.debug === true)
-            setInfo(data)
-          })
-          .catch(() => {})
-        return () => { cancelled = true }
-      }, [open])
+        void refreshInfo()
+        void resolveDeviceGate()
+        return undefined
+      }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
 
       React.useEffect(() => {
         if (hevcSupported === false && codec === 'h265') {
@@ -434,7 +524,7 @@ window.__ModuleLoader__.load({
       // followed by binary video packets). A WebSocket avoids fetch-body
       // buffering, which could hold back the tail of a large key frame.
       React.useEffect(() => {
-        if (!open || view !== VIEW.video || !WEB_CODECS) return undefined
+        if (!open || mode !== MODE.ready || view !== VIEW.video || !WEB_CODECS) return undefined
         let cancelled = false
         let socket = null
         let decoder = null
@@ -628,10 +718,10 @@ window.__ModuleLoader__.load({
           if (watchdog !== null) clearTimeout(watchdog)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
-      }, [open, view, reload, codec])
+      }, [open, mode, view, reload, codec])
 
       React.useEffect(() => {
-        if (!open || view !== VIEW.image) return undefined
+        if (!open || mode !== MODE.ready || view !== VIEW.image) return undefined
         const controller = new AbortController()
         let cancelled = false
         let currentUrl = null
@@ -705,7 +795,7 @@ window.__ModuleLoader__.load({
           }
           if (currentUrl !== null) URL.revokeObjectURL(currentUrl)
         }
-      }, [open, view, reload])
+      }, [open, mode, view, reload])
 
       React.useEffect(() => () => {
         if (retryRef.current !== null) clearTimeout(retryRef.current)
@@ -1046,7 +1136,59 @@ window.__ModuleLoader__.load({
       }
 
       const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
+      const activeGroup = devices.find(group => group.transports.some(transport => transport.active === true)) ?? null
+      const activeTransport = activeGroup === null
+        ? undefined
+        : (activeGroup.transports.find(transport => transport.active === true)
+          ?? activeGroup.transports.find(transport => transport.state === 'device'))
+      const activeDevice = activeGroup === null || activeTransport === undefined
+        ? null
+        : { ...activeTransport, model: activeGroup.model }
+      const deviceLabel = activeDevice === null
+        ? '未连接'
+        : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
+      const renderDeviceOptions = (titleText) => h('div', {
+        style: { display: 'flex', flexDirection: 'column', gap: 6 },
+      },
+        titleText === null || titleText === ''
+          ? null
+          : h('div', { style: { font: '11px system-ui, sans-serif', opacity: 0.7 } }, titleText),
+        devices.map(group => h('div', {
+          key: group.id,
+          style: { display: 'flex', flexDirection: 'column', gap: 4 },
+        },
+          h('div', { style: { font: '11px system-ui, sans-serif', opacity: 0.55 } },
+            `${group.model || 'Android 设备'}${group.id ? ` · ${group.id}` : ''}`),
+          group.transports.map(transport => h('button', {
+            key: transport.serial,
+            type: 'button',
+            title: transport.state === 'device' ? `切换到 ${transport.serial}` : `设备状态：${transport.state}`,
+            onClick: () => { if (transport.state === 'device') void selectDevice(transport.serial) },
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 8px',
+              borderRadius: 6,
+              border: `1px solid ${transport.active ? 'rgba(96,165,250,0.6)' : 'rgba(255,255,255,0.16)'}`,
+              background: transport.active ? 'rgba(96,165,250,0.18)' : 'rgba(255,255,255,0.04)',
+              color: transport.state === 'device' ? (transport.active ? '#bfdbfe' : '#d8d8d8') : '#8a8a8a',
+              font: '11px system-ui, sans-serif',
+              textAlign: 'left',
+              cursor: transport.state === 'device' ? 'pointer' : 'default',
+            },
+          },
+            h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : 'Wi-Fi'),
+            h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, transport.serial),
+            transport.state === 'device'
+              ? (transport.active ? h('span', { style: { flex: 'none', opacity: 0.7 } }, '使用中') : null)
+              : h('span', { style: { flex: 'none', opacity: 0.6 } }, transport.state),
+          )),
+        )),
+      )
+
       const detailsRows = [
+        ['设备', deviceLabel],
         ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
         ['手机名称', info && info.name ? info.name : '—'],
         ['分辨率', info ? `${info.deviceWidth}×${info.deviceHeight}` : '—'],
@@ -1086,15 +1228,11 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
           h('button', {
             type: 'button',
-            title: inputOpen ? '关闭输入' : '输入文本到手机焦点',
-            'aria-label': '输入文本',
+            title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',
+            'aria-label': '切换设备',
             onClick: () => {
-              if (inputOpen) {
-                closeInputBar()
-                return
-              }
-              openInputBar(false)
-              void refreshIme()
+              setDeviceSwitcherOpen(open => !open)
+              void refreshDevices()
             },
             style: {
               width: 24,
@@ -1102,12 +1240,54 @@ window.__ModuleLoader__.load({
               padding: 0,
               borderRadius: 6,
               border: 'none',
-              background: inputOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
-              color: inputOpen ? '#bfdbfe' : '#c8c8c8',
-              font: '13px/24px system-ui, sans-serif',
+              background: deviceSwitcherOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
+              color: deviceSwitcherOpen ? '#bfdbfe' : '#c8c8c8',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
               cursor: 'pointer',
             },
-          }, '⌨'),
+          },
+          h('svg', {
+            width: 13,
+            height: 13,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': true,
+          },
+            h('rect', { x: 6, y: 2, width: 12, height: 20, rx: 2.5 }),
+            h('line', { x1: 10, y1: 18, x2: 14, y2: 18 }),
+          )),
+          mode === MODE.ready
+            ? h('button', {
+              type: 'button',
+              title: inputOpen ? '关闭输入' : '输入文本到手机焦点',
+              'aria-label': '输入文本',
+              onClick: () => {
+                if (inputOpen) {
+                  closeInputBar()
+                  return
+                }
+                openInputBar(false)
+                void refreshIme()
+              },
+              style: {
+                width: 24,
+                height: 24,
+                padding: 0,
+                borderRadius: 6,
+                border: 'none',
+                background: inputOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
+                color: inputOpen ? '#bfdbfe' : '#c8c8c8',
+                font: '13px/24px system-ui, sans-serif',
+                cursor: 'pointer',
+              },
+            }, '⌨')
+            : null,
           h('button', {
             type: 'button',
             title: '收起',
@@ -1126,10 +1306,43 @@ window.__ModuleLoader__.load({
             },
           }, '✕'),
         ),
-        h('div', {
-          style: {
-            position: 'relative',
-            marginTop: 8,
+        deviceSwitcherOpen
+          ? h('div', { style: { marginTop: 8 } }, renderDeviceOptions('切换设备'))
+          : null,
+        mode === MODE.loading
+          ? h('div', { style: { marginTop: 8, minHeight: 120, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 } },
+            h('svg', { width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },
+              h('circle', {
+                cx: 12,
+                cy: 12,
+                r: 9,
+                fill: 'none',
+                stroke: '#60a5fa',
+                strokeWidth: 3,
+                strokeLinecap: 'round',
+                strokeDasharray: '42 16',
+              }, h('animateTransform', {
+                attributeName: 'transform',
+                type: 'rotate',
+                from: '0 12 12',
+                to: '360 12 12',
+                dur: '0.9s',
+                repeatCount: 'indefinite',
+              }))),
+            h('span', { style: { opacity: 0.7, font: '11px system-ui, sans-serif' } }, '正在获取设备…'))
+          : mode === MODE.select
+          ? h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 } },
+            renderDeviceOptions(devices.length === 0 ? '没有已连接的设备' : '选择要控制的设备'),
+            h(ToolButton, {
+              label: '刷新设备列表',
+              style: { alignSelf: 'flex-start', marginTop: 2 },
+              onClick: () => { void resolveDeviceGate() },
+            }),
+          )
+          : h('div', {
+            style: {
+              position: 'relative',
+              marginTop: 8,
             borderRadius: 10,
             overflow: 'hidden',
             background: '#000',
@@ -1205,11 +1418,11 @@ window.__ModuleLoader__.load({
             },
           }),
         ),
-        status !== '' || failed
+        (status !== '' || failed) && mode === MODE.ready
           ? h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
             failed ? '画面断开，重连中…' : status)
           : null,
-        details
+        details && mode === MODE.ready
           ? h('div', {
             style: {
               marginTop: 8,
@@ -1326,63 +1539,9 @@ window.__ModuleLoader__.load({
             )),
           )
           : null,
-        inputOpen
-          ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
-            h('input', {
-              type: 'text',
-              value: inputValue,
-              autoFocus: true,
-              spellCheck: false,
-              placeholder: imeState !== null && imeState.editable === true
-                ? '输入框已就绪，键入即同步…'
-                : '输入后点确认发送到手机…',
-              onChange: (event) => {
-                const next = event.target.value
-                setInputValue(next)
-                if (!compositionRef.current) scheduleSync(next)
-              },
-              onCompositionStart: () => { compositionRef.current = true },
-              onCompositionEnd: (event) => {
-                compositionRef.current = false
-                const next = event.currentTarget.value
-                setInputValue(next)
-                scheduleSync(next)
-              },
-              onKeyDown: (event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  submitInput()
-                } else if (event.key === 'Escape') {
-                  closeInputBar()
-                }
-              },
-              style: {
-                flex: 1,
-                minWidth: 0,
-                padding: '4px 8px',
-                borderRadius: 6,
-                border: '1px solid rgba(255,255,255,0.22)',
-                background: '#121212',
-                color: '#e6e6e6',
-                font: '11px/1.6 system-ui, sans-serif',
-                outline: 'none',
-              },
-            }),
-            h(ToolButton, {
-              label: '确认',
-              title: '发送到手机并回车',
-              style: { padding: '4px 8px' },
-              onClick: submitInput,
-            }),
-            h(ToolButton, {
-              label: '×',
-              title: '关闭输入',
-              style: { padding: '4px 7px' },
-              onClick: closeInputBar,
-            }),
-          )
-          : null,
-        h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
+        mode !== MODE.ready
+          ? null
+          : h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
           h(ToolButton, {
             label: '回控',
             active: control,

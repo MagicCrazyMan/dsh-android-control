@@ -41,6 +41,10 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Device list grouped by physical phone (USB + Wi-Fi transports). */
+const DEVICES_PATH = '/android/devices'
+/** Switches the active transport. */
+const SELECT_PATH = '/android/select'
 /** Focused-editor state (IME visibility + editor info) for the panel input bar. */
 const IME_PATH = '/android/ime'
 /** Panel text input: append text, delete N characters, or press Enter. */
@@ -479,6 +483,59 @@ export function apply(ctx) {
       imeCache = { at: Date.now(), data }
       return data
     }
+
+    register({
+      kind: 'exact',
+      path: DEVICES_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        try {
+          const devices = await controller.listDeviceGroups()
+          sendJson(res, 200, { devices })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET ${DEVICES_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: SELECT_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        let body
+        try {
+          body = await readJsonBody(req, 8 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const serial = typeof body.serial === 'string' ? body.serial : ''
+        if (serial === '') {
+          sendJson(res, 400, { ok: false, message: 'serial is required' })
+          return
+        }
+        try {
+          const device = await controller.selectDevice(serial)
+          ctx.logger?.info?.(`[android-control] active device → ${serial} (${device.transport})`)
+          sendJson(res, 200, { ok: true, serial: device.serial, transport: device.transport })
+        } catch (error) {
+          sendJson(res, 409, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${SELECT_PATH}`)
 
     register({
       kind: 'exact',

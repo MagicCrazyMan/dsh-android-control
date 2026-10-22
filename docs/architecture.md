@@ -191,6 +191,14 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
 - 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
 
+## 设备选择
+
+`adb devices -l` 把 USB（如 `4c1c522a`）与 Wi-Fi（`192.168.5.9:5555`）当作两个设备。
+`AndroidController.listDeviceGroups()` 对每台可用设备执行 `getprop ro.serialno`，用同一
+物理机的构建序列号把两种传输归到一组（探测失败则退化为按 adb 序列号分组）。选择结果
+写入 `state.json` 的 `serial`，`pick()` 优先使用它，所以面板回控、截图、工具全部跟着
+切换；Wi-Fi 选择同时记录 `endpoint` 便于之后重连。
+
 ## 控制通道（scrcpy control）
 
 面板的人操作走 scrcpy 的控制 socket，Agent 工具仍走 `adb shell input`（工具必须在

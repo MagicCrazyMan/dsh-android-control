@@ -57,6 +57,9 @@ plugin_manager set_plugin include:android-control enabled=true
   连接，见 `plugin/lib/control.js`）。服务端接受视频 socket 后会阻塞等待控制 socket，
   **控制连接必须在视频握手之前建立**，否则视频头永远不来；没有流时路由回退 adb
   `input`。Agent 侧的 `android_*` 工具仍用 adb，不要改。
+- 设备选择：`adb devices` 里 USB 序列号与 Wi-Fi `ip:port` 是**两个独立条目**，
+  列表按手机的 `ro.serialno` 归组；选中结果写入 `state.json` 的 `serial`，面板与
+  `android_*` 工具共用同一个活动设备（`GET /android/devices`、`POST /android/select`）。
 - scrcpy 的 `scid` 参数按**十六进制**解析，抽象 socket 名为 `scrcpy_%08x`。
 - 息屏时 `screencap` 返回黑图；工具调用前会自动唤醒。真关屏采集尚未实现。
 - ADBKeyboard 是默认输入法（`android_text` 依赖它）。
@@ -65,6 +68,8 @@ plugin_manager set_plugin include:android-control enabled=true
 ## Git 规范（重要）
 
 - 每个功能/修复单独开分支：`feat/<topic>`、`fix/<topic>`、`docs/<topic>`；
+  **提交前先 `git branch --show-current` 确认不在 `main` 上**（在 main 上 commit
+  会破坏"分支 → squash → 发布"的流程）；
 - 分支内可以随意多次 commit（Conventional Commits），但**不要改版本号、不要写
   CHANGELOG**——版本与变更是"发布"动作；
 - 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →

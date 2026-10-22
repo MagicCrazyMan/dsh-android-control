@@ -213,6 +213,8 @@ export class AndroidController {
     this.adb = new Adb({ adbPath: this.config.adbPath, logger: this.logger })
     /** @type {{ endpoint?: string, serial?: string, updatedAt?: string }} */
     this.state = {}
+    /** @type {Map<string, { at: number, value: string }>} */
+    this.identityCache = new Map()
     /** Last screenshot coordinate spaces, keyed by agent id. */
     this.shotSpaces = new Map()
     this.queue = Promise.resolve()
@@ -280,6 +282,76 @@ export class AndroidController {
     }
   }
 
+  /**
+   * The phone's own build serial, used to group its USB and Wi-Fi transports.
+   * Falls back to the adb serial when the probe fails or the device is offline.
+   * @param {string} serial
+   * @returns {Promise<string>}
+   */
+  async #deviceIdentity(serial) {
+    const cached = this.identityCache.get(serial)
+    if (cached !== undefined && Date.now() - cached.at < 60_000) return cached.value
+    const probe = await this.tryShell(serial, 'getprop ro.serialno')
+    const value = probe.ok && probe.output.trim() !== '' ? probe.output.trim() : serial
+    this.identityCache.set(serial, { at: Date.now(), value })
+    return value
+  }
+
+  /**
+   * One entry per physical device, each carrying its USB / Wi-Fi transports.
+   * @returns {Promise<Array<{ id: string, model: string, active: string|null, transports: Array<{ serial: string, transport: 'usb'|'wifi', state: string, model: string, product: string, active: boolean }> }>>}
+   */
+  async listDeviceGroups() {
+    const devices = await this.adb.devices()
+    const picked = this.pick(devices)
+    const activeSerial = this.state.serial !== undefined && this.state.serial !== null
+      && devices.some(device => device.serial === this.state.serial && device.state === 'device')
+      ? this.state.serial
+      : (picked?.serial ?? null)
+    /** @type {Map<string, any>} */
+    const groups = new Map()
+    for (const device of devices) {
+      const identity = device.state === 'device' ? await this.#deviceIdentity(device.serial) : device.serial
+      const detail = device.detail ?? {}
+      let group = groups.get(identity)
+      if (group === undefined) {
+        group = { id: identity, model: '', active: null, transports: [] }
+        groups.set(identity, group)
+      }
+      group.transports.push({
+        serial: device.serial,
+        transport: device.transport,
+        state: device.state,
+        model: detail.model ?? '',
+        product: detail.product ?? '',
+        active: device.serial === activeSerial,
+      })
+      if (group.model === '' && detail.model) group.model = detail.model
+      if (device.serial === activeSerial) group.active = device.serial
+    }
+    for (const group of groups.values()) {
+      group.transports.sort((left, right) => (left.transport === right.transport ? 0 : left.transport === 'usb' ? -1 : 1))
+      if (group.active === null) group.active = group.transports.find(entry => entry.state === 'device')?.serial ?? null
+    }
+    return [...groups.values()]
+  }
+
+  /**
+   * Pin one transport as the active device.
+   * @param {string} serial
+   */
+  async selectDevice(serial) {
+    const devices = await this.adb.devices()
+    const target = devices.find(device => device.serial === serial)
+    if (target === undefined) throw new Error(`设备 ${serial} 当前未连接`)
+    if (target.state !== 'device') throw new Error(`设备 ${serial} 状态为 ${target.state}，无法使用`)
+    this.state.serial = serial
+    if (target.transport === 'wifi') this.state.endpoint = serial
+    this.identityCache.delete(serial)
+    await this.#saveState()
+    return target
+  }
+
   /** @returns {Promise<Array<{ serial: string, state: string, transport: 'usb'|'wifi', detail: Record<string,string> }>>} */
   listDevices() {
     return this.adb.devices()
@@ -299,10 +371,17 @@ export class AndroidController {
       : this.config.transport === 'wifi' ? wifi : [...usb, ...wifi]
     if (preferred.length === 0) return undefined
     const configured = this.config.serial.trim()
-    if (configured === '') return preferred[0]
-    // The same phone exposes two serials (USB serial and ip:port); the
-    // remembered endpoint identifies its wireless transport.
-    return preferred.find(device => device.serial === configured || device.serial === this.state.endpoint) ?? preferred[0]
+    if (configured !== '') {
+      const exact = preferred.find(device => device.serial === configured)
+      if (exact) return exact
+    }
+    // The last selected transport wins (USB serial or ip:port both work).
+    const remembered = this.state.serial
+    if (remembered) {
+      const match = preferred.find(device => device.serial === remembered)
+      if (match) return match
+    }
+    return preferred[0]
   }
 
   /**
