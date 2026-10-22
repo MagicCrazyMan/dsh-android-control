@@ -102,6 +102,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 - **高清画面（默认）**：scrcpy-server 采集 + H.264 编码，浏览器用 WebCodecs
   解码到 canvas，最高 60 fps、静止画面约 10 fps；面板左下角显示实时帧率
+- **H.265（可选）**：点面板上的「H.265」按钮改用 HEVC 编码（同画质码率更低）；
+  浏览器不支持 HEVC 时按钮置灰，解码失败会自动退回 H.264
 - **省流回退**：按钮「省流」切到原来的 MJPEG（2–3 fps，Chromium 之外或
   WebCodecs 不可用时自动回退）
 - **点击回控**：开启后点击画面发送 `tap`，拖动画面发送 `swipe`
@@ -176,6 +178,9 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - **安全锁屏**（PIN/密码）无法用 adb 解锁；无密码的滑动锁屏可以 `wm dismiss-keyguard`。
   ColorOS 强制 72 小时重输密码，长期自动化建议直接去掉锁屏密码。
 - 首次解锁前（有密码时）`screencap` 返回 0 字节、`/sdcard` 不可访问，必须人工解锁一次。
+- **H.265 取决于浏览器平台解码器**：Chrome/Edge 在 Windows、macOS、Android 上
+  通常可用；Linux 版 Chromium 多数构建没有 HEVC 解码器（需硬件/VA-API 支持），
+  面板会显示「当前浏览器不支持 HEVC 解码」并停留在 H.264。
 - **高清流依赖 scrcpy-server**：jar 随插件分发（734 KB，Apache-2.0），首次使用时
   push 到 `/data/local/tmp` 并由 `app_process` 启动；服务端启动后会删除自己的 jar，
   所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则自动回退 MJPEG。
@@ -202,7 +207,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 ## 版本
 
-当前 `0.4.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.5.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 

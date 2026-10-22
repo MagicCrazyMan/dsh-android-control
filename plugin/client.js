@@ -168,9 +168,22 @@ window.__ModuleLoader__.load({
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
       const [mode, setMode] = React.useState(WEB_CODECS ? 'h264' : 'mjpeg')
+      const [codec, setCodec] = React.useState('h264')
+      const [hevcSupported, setHevcSupported] = React.useState(null)
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
       const retryRef = React.useRef(null)
+
+      // WebCodecs may not expose an HEVC decoder (platform dependent); probe once
+      // so the H.265 toggle only appears when it can work.
+      React.useEffect(() => {
+        if (!WEB_CODECS) return undefined
+        let cancelled = false
+        VideoDecoder.isConfigSupported({ codec: 'hev1.1.6.L93.B0' })
+          .then((result) => { if (!cancelled) setHevcSupported(result.supported === true) })
+          .catch(() => { if (!cancelled) setHevcSupported(false) })
+        return () => { cancelled = true }
+      }, [])
 
       // Low-latency path: parse the scrcpy packet stream and decode H.264 with
       // WebCodecs into a canvas. Any failure falls back to the MJPEG mirror.
@@ -190,6 +203,11 @@ window.__ModuleLoader__.load({
           if (cancelled) return
           cancelled = true
           controller.abort()
+          if (codec === 'h265') {
+            setStatus(`H.265 解码失败（${message}），已切回 H.264`)
+            setCodec('h264')
+            return
+          }
           setStatus(`高清流不可用（${message}），已切回静态画面`)
           setMode('mjpeg')
         }
@@ -214,7 +232,7 @@ window.__ModuleLoader__.load({
         setFailed(false)
 
         const run = async () => {
-          const response = await fetch(`${H264_URL}?t=${Date.now()}`, { signal: controller.signal, cache: 'no-store' })
+          const response = await fetch(`${H264_URL}?codec=${codec}&t=${Date.now()}`, { signal: controller.signal, cache: 'no-store' })
           if (response.ok === false) throw new Error(`HTTP ${response.status}`)
           const reader = response.body.getReader()
           let buffer = new Uint8Array(0)
@@ -246,7 +264,10 @@ window.__ModuleLoader__.load({
             },
             error: (error) => fail(error?.message ?? '解码失败'),
           })
-          decoder.configure({ codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
+          const isHevc = meta.codec.startsWith('hvc1.') || meta.codec.startsWith('hev1.')
+          decoder.configure(isHevc
+            ? { codec: meta.codec, optimizeForLatency: true }
+            : { codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
           fpsTimer = setInterval(() => { setFps(frames); frames = 0 }, 1000)
 
           for (;;) {
@@ -297,7 +318,7 @@ window.__ModuleLoader__.load({
           if (fpsTimer !== null) clearInterval(fpsTimer)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
-      }, [open, mode, reload])
+      }, [open, mode, reload, codec])
 
       React.useEffect(() => {
         if (!open || mode !== 'mjpeg') return undefined
@@ -489,6 +510,19 @@ window.__ModuleLoader__.load({
             onClick: () => setControl(value => !value),
           }),
           h(ToolButton, {
+            label: 'H.265',
+            active: codec === 'h265',
+            title: hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '使用 H.265 编码（码率更低，同画质更清晰）',
+            onClick: () => {
+              if (hevcSupported !== true) {
+                setStatus(hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '正在检测 HEVC 支持…')
+                return
+              }
+              setStatus('')
+              setCodec(codec === 'h265' ? 'h264' : 'h265')
+            },
+          }),
+          h(ToolButton, {
             label: mode === 'h264' ? '省流' : '高清',
             title: '切换高清（H.264）与省流（MJPEG）',
             onClick: () => {
@@ -585,7 +619,7 @@ window.__ModuleLoader__.load({
           }),
         ),
         h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75 } },
-          failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `H.264 ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
+          failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `${codec === 'h265' ? 'H.265' : 'H.264'} ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
       )
     }
 

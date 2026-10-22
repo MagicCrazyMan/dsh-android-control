@@ -281,6 +281,8 @@ export function apply(ctx) {
           res.writeHead(200, { 'content-type': 'application/octet-stream' }).end()
           return
         }
+        const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
+        const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
         let started = false
         const pending = []
         const unsubscribe = scrcpy.subscribe((event) => {
@@ -314,7 +316,7 @@ export function apply(ctx) {
             res.write(event.header)
             res.write(event.payload)
           }
-        })
+        }, requestedCodec)
         req.on('close', unsubscribe)
         res.on('close', unsubscribe)
       },

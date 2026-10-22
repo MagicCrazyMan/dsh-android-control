@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.5.0] - 2026-10-22
+
+### Added
+
+- H.265/HEVC 编码支持：面板新增「H.265」开关，客户端先
+  `VideoDecoder.isConfigSupported` 探测，支持时请求 `GET /android/live.h264?codec=h265`；
+  服务端以 `video_codec=h265` 启动 scrcpy。
+- HEVC 解码走 WebCodecs 的 Annex-B 路径（不传 `description`），codec 字符串由
+  SPS 的 profile_tier_level 生成（如 `hev1.1.6.L120.B0`）。
+- 回退链：H.265 解码失败 → 自动切回 H.264；H.264 也失败 → 切回 MJPEG。
+
+### Fixed
+
+- SPS 解析前先去除防竞争字节（`00 00 03` → `00 00`），否则 profile/level
+  会整体错位。
+
 ## [0.4.0] - 2026-10-22
 
 ### Added

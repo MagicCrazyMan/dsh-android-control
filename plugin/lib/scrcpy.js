@@ -68,6 +68,63 @@ export function codecStringFromConfig(payload) {
   return null
 }
 
+/**
+ * Remove H.264/H.265 emulation prevention bytes (`00 00 03` -> `00 00`).
+ * @param {Uint8Array} bytes
+ * @returns {Uint8Array}
+ */
+export function unescapeRbsp(bytes) {
+  const output = new Uint8Array(bytes.length)
+  let length = 0
+  let zeros = 0
+  for (let index = 0; index < bytes.length; index += 1) {
+    const byte = bytes[index]
+    if (zeros >= 2 && byte === 3) {
+      zeros = 0
+      continue
+    }
+    output[length] = byte
+    length += 1
+    zeros = byte === 0 ? zeros + 1 : 0
+  }
+  return output.subarray(0, length)
+}
+
+/**
+ * Build the ISO 14496-15 HEVC codec string (`hev1.PPCCLL...`) from the SPS in
+ * an Annex-B config packet. WebCodecs uses it to select a decoder.
+ * @param {Buffer} payload
+ * @returns {string|null}
+ */
+export function hevcCodecString(payload) {
+  for (let index = 0; index + 8 < payload.length; index += 1) {
+    const longStart = payload[index] === 0 && payload[index + 1] === 0 && payload[index + 2] === 0 && payload[index + 3] === 1
+    const shortStart = payload[index] === 0 && payload[index + 1] === 0 && payload[index + 2] === 1
+    const headerAt = longStart ? index + 4 : shortStart ? index + 3 : -1
+    if (headerAt < 0 || headerAt + 2 >= payload.length) continue
+    const type = (payload[headerAt] >> 1) & 0x3f
+    if (type !== 33) continue // SPS_NUT
+    // Unescape before reading: the profile_tier_level may contain `00 00 03`.
+    const body = unescapeRbsp(payload.subarray(headerAt + 2, Math.min(payload.length, headerAt + 2 + 64)))
+    if (body.length < 13) continue
+    const profileByte = body[1]
+    const profileSpace = ['', 'A', 'B', 'C'][(profileByte >> 6) & 0x03]
+    const tier = ((profileByte >> 5) & 0x01) === 1 ? 'H' : 'L'
+    const profileIdc = profileByte & 0x1f
+    const compatibility = (body[2] << 24 | body[3] << 16 | body[4] << 8 | body[5]) >>> 0
+    const levelIdc = body[12]
+    const constraints = body.subarray(6, 12)
+    let lastByte = constraints.length - 1
+    while (lastByte >= 0 && constraints[lastByte] === 0) lastByte -= 1
+    const constraintHex = lastByte < 0
+      ? ''
+      : Array.from(constraints.subarray(0, lastByte + 1), value => value.toString(16).padStart(2, '0')).join('').toUpperCase()
+    const compatibilityHex = compatibility.toString(16).toUpperCase().replace(/0+$/, '') || '0'
+    return `hev1.${profileSpace}${profileIdc}.${compatibilityHex}.${tier}${levelIdc}${constraintHex === '' ? '' : `.${constraintHex}`}`
+  }
+  return null
+}
+
 /** One shared scrcpy video stream. */
 export class ScrcpyStream {
   /**
@@ -81,6 +138,8 @@ export class ScrcpyStream {
     this.maxSize = options.maxSize ?? 1080
     this.bitRate = options.bitRate ?? 8_000_000
     this.maxFps = options.maxFps ?? 60
+    /** @type {'h264'|'h265'} */
+    this.codec = options.codec === 'h265' ? 'h265' : 'h264'
     /** @type {'idle'|'starting'|'streaming'|'error'} */
     this.state = 'idle'
     /** @type {{ codec: string, width: number, height: number, config: Buffer|null }|null} */
@@ -120,7 +179,8 @@ export class ScrcpyStream {
    * @param {(event: object) => void} listener
    * @returns {() => void} unsubscribe
    */
-  subscribe(listener) {
+  subscribe(listener, codec = this.codec) {
+    if (this.state === 'idle' || this.state === 'error') this.codec = codec === 'h265' ? 'h265' : 'h264'
     const viewer = { listener, metaSent: false, configSent: false }
     this.viewers.add(viewer)
     if (this.state === 'streaming' && this.meta !== null) this.#hello(viewer)
@@ -193,7 +253,7 @@ export class ScrcpyStream {
     this.server = spawn(adbPath, [
       '-s', serial, 'shell',
       `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
-      + `scid=${this.scid} log_level=info audio=false control=false video_codec=h264 `
+      + `scid=${this.scid} log_level=info audio=false control=false video_codec=${this.codec} `
       + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
       + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true`,
     ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -302,7 +362,7 @@ export class ScrcpyStream {
       if ((header[0] & 0x80) !== 0) {
         const width = header.readUInt32BE(4)
         const height = header.readUInt32BE(8)
-        this.meta ??= { codec: 'avc1.42E01E', width, height, config: null }
+        this.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width, height, config: null }
         this.meta.width = width
         this.meta.height = height
         this.buffer = this.buffer.subarray(12)
@@ -315,10 +375,15 @@ export class ScrcpyStream {
       this.buffer = this.buffer.subarray(12 + size)
       const flags = headerCopy.readBigUInt64BE(0)
       if ((flags & PACKET_FLAG_CONFIG) !== 0n) {
-        this.meta ??= { codec: 'avc1.42E01E', width: 0, height: 0, config: null }
+        this.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
         this.meta.config = Buffer.from(payload)
-        const parsed = codecStringFromConfig(payload)
-        if (parsed !== null) this.meta.codec = parsed.codec
+        if (this.codec === 'h265') {
+          const codec = hevcCodecString(payload)
+          if (codec !== null) this.meta.codec = codec
+        } else {
+          const parsed = codecStringFromConfig(payload)
+          if (parsed !== null) this.meta.codec = parsed.codec
+        }
         this.stage = 'headers'
       }
       this.#publish(headerCopy, payload)
@@ -365,8 +430,8 @@ export class ScrcpyStream {
   }
 
   async #stop() {
-    await this.#cleanup()
     this.state = 'idle'
+    await this.#cleanup()
   }
 
   async #cleanup() {

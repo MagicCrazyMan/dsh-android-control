@@ -143,6 +143,17 @@ scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个字节生成
 `avc1.PPCCLL` 交给 `VideoDecoder.configure({ avc: { format: 'annexb' } })`。
 
+### H.265/HEVC
+
+- 服务端参数 `video_codec=h265`，codec id 为 `0x68323635`，数据仍是 Annex-B。
+- WebCodecs 的 HEVC 注册（W3C）：**不传 `description` 时按 Annex-B 处理**，所以
+  客户端与 H.264 一样把 config 包拼到关键帧前即可，不需要构造 hvcC。
+- codec 字符串从 SPS 的 profile_tier_level（12 字节）生成：
+  `hev1.<space><profile>.<compat>.<L|H><level>.<constraints>`，例如
+  `hev1.1.6.L120.B0`；解析前必须去除防竞争字节，否则字段整体错位。
+- 浏览器是否支持 HEVC 由 `VideoDecoder.isConfigSupported({codec:'hev1.1.6.L93.B0'})`
+  探测；面板据此启用/禁用开关，不支持的平台继续用 H.264。
+
 ### 三个坑
 
 - **`scid` 是十六进制**：`Options.java` 用 `Integer.parseInt(value, 0x10)` 解析，
