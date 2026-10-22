@@ -359,7 +359,7 @@ export function apply(ctx) {
             sentBytes += 12 + event.payload.length
             if (!event.config && event.key && !sentKey) {
               sentKey = true
-              diag({ event: 'route-key', sentPackets })
+              diag({ event: 'route-key', sentPackets, bytes: event.payload.length })
             }
           }
         }, requestedCodec)

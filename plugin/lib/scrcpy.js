@@ -450,14 +450,14 @@ export class ScrcpyStream {
         + `video_codec_options=i-frame-interval=1`,
       ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
       timings.spawn = phase()
-      session.server.stdout.on('data', (chunk) => {
-        const text = chunk.toString().trim()
-        if (text !== '') this.logger?.debug?.(`[scrcpy] ${text}`)
-      })
-      session.server.stderr.on('data', (chunk) => {
-        const text = chunk.toString().trim()
-        if (text !== '') this.logger?.debug?.(`[scrcpy] ${text}`)
-      })
+      for (const stream of [session.server.stdout, session.server.stderr]) {
+        stream.on('data', (chunk) => {
+          const text = chunk.toString().trim()
+          if (text === '') return
+          this.logger?.debug?.(`[scrcpy] ${text}`)
+          this.#diag({ event: 'server-log', text: text.slice(0, 300) })
+        })
+      }
 
       // Wait until the server has actually bound its abstract socket: adb
       // forward accepts the TCP connection immediately and closes it when the
@@ -683,7 +683,7 @@ export class ScrcpyStream {
       if (viewer.awaitingKey) {
         if (!event.key) continue
         viewer.awaitingKey = false
-        this.#diag({ event: 'first-key', viewers: this.viewers.size })
+        this.#diag({ event: 'first-key', viewers: this.viewers.size, bytes: event.payload.length })
       }
       try {
         viewer.listener(event)
