@@ -55,6 +55,14 @@ window.__ModuleLoader__.load({
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
+    const HOLD_URL = '/android/hold'
+    const MOVE_URL = '/android/move'
+    const RELEASE_URL = '/android/release'
+    const DRAG_URL = '/android/drag'
+    /** Hold this long without moving to trigger a long press. */
+    const LONG_PRESS_TRIGGER_MS = 550
+    /** How long the finger stays down for the injected long press. */
+    const LONG_PRESS_HOLD_MS = 650
     const H264_URL = '/android/live.h264'
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
@@ -906,6 +914,88 @@ window.__ModuleLoader__.load({
         })
       }, [scheduleImeCheck])
 
+      const postControl = (url, payload) => fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then(async (response) => {
+        const body = await response.json().catch(() => ({}))
+        if (!response.ok) {
+          const error = new Error(body.message ?? `HTTP ${response.status}`)
+          error.status = response.status
+          throw error
+        }
+        return body
+      })
+
+      const beginLiveDrag = React.useCallback((normalizedX, normalizedY, localX, localY) => {
+        setMarker({ x: localX, y: localY })
+        setStatus('长按中…')
+        const state = {
+          active: true,
+          fallback: false,
+          moved: false,
+          lastX: normalizedX,
+          lastY: normalizedY,
+          lastSentAt: 0,
+          chain: Promise.resolve(),
+        }
+        liveDragRef.current = state
+        state.chain = state.chain
+          .then(() => postControl(HOLD_URL, { normalized: true, x: normalizedX, y: normalizedY }))
+          .catch((error) => {
+            if (error.status === 409) {
+              // No control session (image mode): fall back to `input draganddrop`.
+              state.fallback = true
+              return
+            }
+            setStatus(`长按失败：${error.message}`)
+          })
+      }, [])
+
+      const moveLiveDrag = React.useCallback((normalizedX, normalizedY) => {
+        const state = liveDragRef.current
+        if (state === null || state.active !== true) return
+        state.lastX = normalizedX
+        state.lastY = normalizedY
+        if (state.fallback) return
+        const now = Date.now()
+        if (now - state.lastSentAt < 28) return
+        state.lastSentAt = now
+        state.moved = true
+        setStatus('拖动中…')
+        state.chain = state.chain
+          .then(() => postControl(MOVE_URL, { normalized: true, x: normalizedX, y: normalizedY }))
+          .catch((error) => { setStatus(`拖动失败：${error.message}`) })
+      }, [])
+
+      const endLiveDrag = React.useCallback((normalizedX, normalizedY, startX, startY, durationMs) => {
+        const state = liveDragRef.current
+        liveDragRef.current = null
+        if (state === null) return
+        if (state.fallback) {
+          setStatus('拖放中…')
+          postControl(DRAG_URL, {
+            normalized: true,
+            fromX: startX,
+            fromY: startY,
+            toX: normalizedX,
+            toY: normalizedY,
+            durationMs: Math.max(800, Math.min(2000, durationMs)),
+          })
+            .then((body) => {
+              const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+              setStatus(`已拖放${timing}`)
+            })
+            .catch((error) => setStatus(`拖放失败：${error.message}`))
+          return
+        }
+        state.chain = state.chain
+          .then(() => postControl(RELEASE_URL, { normalized: true, x: normalizedX, y: normalizedY }))
+          .then(() => setStatus(state.moved ? '已拖动' : '已长按'))
+          .catch((error) => setStatus(`释放失败：${error.message}`))
+      }, [])
+
       const sendSwipe = React.useCallback((from, to, durationMs) => {
         setStatus('发送滑动…')
         fetch(SWIPE_URL, {
@@ -925,6 +1015,7 @@ window.__ModuleLoader__.load({
       }, [])
 
       const gestureRef = React.useRef(null)
+      const liveDragRef = React.useRef(null)
 
       const onPointerDown = React.useCallback((event) => {
         if (!control) return
@@ -942,8 +1033,16 @@ window.__ModuleLoader__.load({
         surface.setPointerCapture?.(event.pointerId)
         setMarker(null)
         setGesture({ startX: point.localX, startY: point.localY, x: point.localX, y: point.localY })
+        const pending = gestureRef.current
+        pending.longPressTimer = setTimeout(() => {
+          const current = gestureRef.current
+          if (current === null || current.pointerId !== event.pointerId) return
+          if (current.moved || current.longPressSent) return
+          current.longPressSent = true
+          beginLiveDrag(current.startNormX, current.startNormY, current.startX, current.startY)
+        }, LONG_PRESS_TRIGGER_MS)
         event.preventDefault()
-      }, [control])
+      }, [beginLiveDrag, control])
 
       const onPointerMove = React.useCallback((event) => {
         const gesture = gestureRef.current
@@ -951,20 +1050,38 @@ window.__ModuleLoader__.load({
         const point = elementPoint(event, event.currentTarget)
         if (!gesture.moved && Math.hypot(point.localX - gesture.startX, point.localY - gesture.startY) > 8) {
           gesture.moved = true
+          if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
+            clearTimeout(gesture.longPressTimer)
+            gesture.longPressTimer = null
+          }
         }
         if (gesture.moved) setGesture({ startX: gesture.startX, startY: gesture.startY, x: point.localX, y: point.localY })
+        const live = liveDragRef.current
+        if (live !== null && live.active === true) {
+          moveLiveDrag(Math.min(1, Math.max(0, point.x / point.width)), Math.min(1, Math.max(0, point.y / point.height)))
+        }
         event.preventDefault()
-      }, [])
+      }, [moveLiveDrag])
 
       const onPointerUp = React.useCallback((event) => {
         const gesture = gestureRef.current
         gestureRef.current = null
         setGesture(null)
         if (gesture === null || gesture.pointerId !== event.pointerId) return
+        if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
+          clearTimeout(gesture.longPressTimer)
+          gesture.longPressTimer = null
+        }
         const surface = event.currentTarget
         const point = elementPoint(event, surface)
         const endX = Math.min(1, Math.max(0, point.x / point.width))
         const endY = Math.min(1, Math.max(0, point.y / point.height))
+        if (gesture.longPressSent === true) {
+          // The finger went down early: lift it at the release point.
+          endLiveDrag(endX, endY, gesture.startNormX, gesture.startNormY, Math.max(200, Date.now() - gesture.time))
+          event.preventDefault()
+          return
+        }
         if (!gesture.moved) {
           sendTap(endX, endY, point.localX, point.localY)
         } else {
@@ -972,12 +1089,18 @@ window.__ModuleLoader__.load({
           sendSwipe({ x: gesture.startNormX, y: gesture.startNormY }, { x: endX, y: endY }, durationMs)
         }
         event.preventDefault()
-      }, [sendSwipe, sendTap])
+      }, [endLiveDrag, sendSwipe, sendTap])
 
       const onPointerCancel = React.useCallback(() => {
+        const gesture = gestureRef.current
+        if (gesture !== null && gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
+          clearTimeout(gesture.longPressTimer)
+        }
         gestureRef.current = null
         setGesture(null)
-      }, [])
+        const live = liveDragRef.current
+        if (live !== null && live.active === true) endLiveDrag(live.lastX, live.lastY, live.lastX, live.lastY, 800)
+      }, [endLiveDrag])
 
       // Drag support: press and move to reposition, release without moving to
       // activate. Positions are clamped to the viewport and persisted.

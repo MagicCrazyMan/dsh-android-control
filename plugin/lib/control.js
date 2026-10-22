@@ -156,6 +156,9 @@ export class ScrcpyControl {
     /** Serializes gestures so move streams never interleave. */
     this.queue = Promise.resolve()
     this.lastGestureAt = 0
+    /** A finger is currently down (long-press → drag mode). */
+    this.holding = false
+    this.holdPoint = { x: 0, y: 0 }
   }
 
   /** @param {import('node:net').Socket} socket @param {{ width: number, height: number }} screen */
@@ -173,6 +176,14 @@ export class ScrcpyControl {
   }
 
   detach() {
+    if (this.holding) {
+      try {
+        this.socket?.write(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, this.holdPoint.x, this.holdPoint.y, this.screen.width, this.screen.height, 0))
+      } catch {
+        // The socket is going away anyway.
+      }
+      this.holding = false
+    }
     if (this.socket !== null) {
       this.socket.removeAllListeners('data')
       this.socket.destroy()
@@ -211,6 +222,7 @@ export class ScrcpyControl {
    * @param {number} x @param {number} y
    */
   tap(x, y) {
+    if (this.holding) return Promise.reject(new Error('a hold is active'))
     return this.#enqueue(async () => {
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
@@ -218,6 +230,103 @@ export class ScrcpyControl {
       this.#send(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 0))
       this.diag({ event: 'control-tap', x: point.x, y: point.y })
     })
+  }
+
+  /**
+   * Press and hold at one point (Android long-press gesture).
+   * @param {number} x @param {number} y video-frame coordinates
+   * @param {number} holdMs how long the finger stays down
+   */
+  longPress(x, y, holdMs = 650) {
+    return this.#enqueue(async () => {
+      const point = this.#point(x, y)
+      const hold = clamp(Math.round(holdMs), 250, 5000)
+      this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
+      await sleep(hold)
+      this.#send(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 0))
+      this.diag({ event: 'control-long-press', x: point.x, y: point.y, hold })
+    })
+  }
+
+  /**
+   * Normalized (0..1) long press, the form the panel sends.
+   * @param {number} normalizedX @param {number} normalizedY
+   * @param {number} holdMs
+   */
+  longPressNormalized(normalizedX, normalizedY, holdMs) {
+    return this.longPress(
+      clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+      clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+      holdMs,
+    )
+  }
+
+  /**
+   * Put a finger down and keep it there (long press). A following series of
+   * {@link moveTo} calls drags whatever the app started dragging.
+   * @param {number} x @param {number} y video-frame coordinates
+   */
+  hold(x, y) {
+    return this.#enqueue(async () => {
+      if (this.holding) return
+      const point = this.#point(x, y)
+      this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
+      this.holding = true
+      this.holdPoint = point
+      this.diag({ event: 'control-hold', x: point.x, y: point.y })
+    })
+  }
+
+  /** @param {number} normalizedX @param {number} normalizedY */
+  holdNormalized(normalizedX, normalizedY) {
+    return this.hold(
+      clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+      clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+    )
+  }
+
+  /**
+   * Move the held finger. No-op when no hold is active.
+   * @param {number} x @param {number} y
+   */
+  moveTo(x, y) {
+    return this.#enqueue(async () => {
+      if (!this.holding) return
+      const point = this.#point(x, y)
+      this.#send(encodeTouch(ACTION_MOVE, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
+      this.holdPoint = point
+    })
+  }
+
+  /** @param {number} normalizedX @param {number} normalizedY */
+  moveToNormalized(normalizedX, normalizedY) {
+    return this.moveTo(
+      clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+      clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+    )
+  }
+
+  /**
+   * Lift the held finger.
+   * @param {number} [x] @param {number} [y] final position (defaults to the last move)
+   */
+  release(x, y) {
+    return this.#enqueue(async () => {
+      if (!this.holding) return
+      const point = x === undefined || y === undefined ? this.holdPoint : this.#point(x, y)
+      this.#send(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 0))
+      this.holding = false
+      this.diag({ event: 'control-release', x: point.x, y: point.y })
+    })
+  }
+
+  /** @param {number} [normalizedX] @param {number} [normalizedY] */
+  releaseNormalized(normalizedX, normalizedY) {
+    if (normalizedX === undefined || normalizedY === undefined) return this.release()
+    return this.release(
+      clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+      clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+    )
   }
 
   /**

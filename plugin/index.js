@@ -41,6 +41,12 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Long-press → drag: finger down, move, lift (control channel only). */
+const HOLD_PATH = '/android/hold'
+const MOVE_PATH = '/android/move'
+const RELEASE_PATH = '/android/release'
+/** adb fallback for long-press drag when no control session exists. */
+const DRAG_PATH = '/android/drag'
 /** Device list grouped by physical phone (USB + Wi-Fi transports). */
 const DEVICES_PATH = '/android/devices'
 /** Switches the active transport. */
@@ -302,11 +308,19 @@ export function apply(ctx) {
           return
         }
         const requestStartedAt = Date.now()
+        const holdMs = Math.max(0, Math.min(5000, Number(body.holdMs) || 0))
+        const longPress = holdMs >= 250
         const control = scrcpy.control
         if (normalized && control !== null && control.ready) {
           try {
-            await control.tapNormalized(x, y)
-            sendJson(res, 200, { ok: true, via: 'scrcpy', latencyMs: Date.now() - requestStartedAt })
+            if (longPress) await control.longPressNormalized(x, y, holdMs)
+            else await control.tapNormalized(x, y)
+            sendJson(res, 200, {
+              ok: true,
+              via: 'scrcpy',
+              ...(longPress ? { holdMs } : {}),
+              latencyMs: Date.now() - requestStartedAt,
+            })
             return
           } catch (error) {
             ctx.logger?.warn?.(`[android-control] scrcpy tap failed, falling back to adb: ${String(error?.message ?? error)}`)
@@ -326,9 +340,22 @@ export function apply(ctx) {
             } else {
               point = devicePoint(frame, x, y, false)
             }
-            await controller.shell(device.serial, `input tap ${point.x} ${point.y}`)
+            // `input swipe x y x y <ms>` is the standard adb long-press.
+            await controller.shell(
+              device.serial,
+              longPress
+                ? `input swipe ${point.x} ${point.y} ${point.x} ${point.y} ${holdMs}`
+                : `input tap ${point.x} ${point.y}`,
+            )
           })
-          sendJson(res, 200, { ok: true, via: 'adb', x: point.x, y: point.y, latencyMs: Date.now() - requestStartedAt })
+          sendJson(res, 200, {
+            ok: true,
+            via: 'adb',
+            x: point.x,
+            y: point.y,
+            ...(longPress ? { holdMs } : {}),
+            latencyMs: Date.now() - requestStartedAt,
+          })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
@@ -483,6 +510,133 @@ export function apply(ctx) {
       imeCache = { at: Date.now(), data }
       return data
     }
+
+    const readControlPoint = async (req) => {
+      const body = await readJsonBody(req, 8 * 1024)
+      return {
+        x: Math.min(1, Math.max(0, Number(body.x) || 0)),
+        y: Math.min(1, Math.max(0, Number(body.y) || 0)),
+      }
+    }
+
+    register({
+      kind: 'exact',
+      path: HOLD_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        const control = scrcpy.control
+        if (control === null || control.ready !== true) {
+          sendJson(res, 409, { ok: false, message: 'control channel not ready' })
+          return
+        }
+        try {
+          const point = await readControlPoint(req)
+          await control.holdNormalized(point.x, point.y)
+          sendJson(res, 200, { ok: true, via: 'scrcpy' })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${HOLD_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: MOVE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        const control = scrcpy.control
+        if (control === null || control.ready !== true) {
+          sendJson(res, 409, { ok: false, message: 'control channel not ready' })
+          return
+        }
+        try {
+          const point = await readControlPoint(req)
+          await control.moveToNormalized(point.x, point.y)
+          sendJson(res, 200, { ok: true, via: 'scrcpy' })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${MOVE_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: RELEASE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        const control = scrcpy.control
+        if (control === null || control.ready !== true) {
+          sendJson(res, 200, { ok: true, via: 'none' })
+          return
+        }
+        try {
+          const point = await readControlPoint(req).catch(() => ({ x: undefined, y: undefined }))
+          if (point.x === undefined || point.y === undefined) await control.release()
+          else await control.releaseNormalized(point.x, point.y)
+          sendJson(res, 200, { ok: true, via: 'scrcpy' })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${RELEASE_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: DRAG_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        let body
+        try {
+          body = await readJsonBody(req, 8 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const fromX = Math.min(1, Math.max(0, Number(body.fromX) || 0))
+        const fromY = Math.min(1, Math.max(0, Number(body.fromY) || 0))
+        const toX = Math.min(1, Math.max(0, Number(body.toX) || 0))
+        const toY = Math.min(1, Math.max(0, Number(body.toY) || 0))
+        const durationMs = Math.max(600, Math.min(5000, Number(body.durationMs) || 1000))
+        const startedAt = Date.now()
+        try {
+          let points = null
+          await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            await controller.ensureAwake(device.serial)
+            const size = await controller.deviceSize(device.serial)
+            const toDevice = (nx, ny) => ({
+              x: Math.round(nx * (size.width - 1)),
+              y: Math.round(ny * (size.height - 1)),
+            })
+            points = { from: toDevice(fromX, fromY), to: toDevice(toX, toY) }
+            // `input draganddrop` performs Android's own long-press drag gesture.
+            await controller.shell(
+              device.serial,
+              `input draganddrop ${points.from.x} ${points.from.y} ${points.to.x} ${points.to.y} ${durationMs}`,
+            )
+          })
+          sendJson(res, 200, { ok: true, via: 'adb', from: points?.from, to: points?.to, durationMs, latencyMs: Date.now() - startedAt })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${DRAG_PATH}`)
 
     register({
       kind: 'exact',

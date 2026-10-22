@@ -216,8 +216,12 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   | TEXT | 5+N B | type, length u32, UTF-8（单条 ≤ 300 B） |
 - **坐标**：`screenW/H` 传视频帧尺寸，服务端用 `PositionMapper` 映射到设备显示
   （含缩放/旋转），面板只需把归一化坐标乘以帧尺寸。
-- **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后 UP
-  （压力 1→0），指针 id 用 `-3`（scrcpy 的 virtual finger）。手势在宿主串行化。
+- **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后
+  UP（压力 1→0），指针 id 用 `-3`（scrcpy 的 virtual finger）。手势在宿主串行化。
+- **长按拖拽**：`/android/hold` 建立按住（只发 DOWN 并保持）、`/android/move` 实时
+  转发 MOVE、`/android/release` 在落点 UP；面板在按住 0.55 s 后进入该模式，直到抬手
+  或指针取消（会话关闭时 `detach()` 会补发 UP，避免手指卡住）。没有控制通道时回退
+  `input draganddrop x1 y1 x2 y2 <ms>`。
 - **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`。
 - **文本输入**：面板输入条对焦输入框后，把内容与已发送内容的公共前缀做增量
   （KEYCODE_DEL × N + `TEXT` 追加），因此删除/追加都能同步；`POST /android/text`
