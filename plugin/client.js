@@ -194,6 +194,7 @@ window.__ModuleLoader__.load({
         let decoder = null
         let configBytes = null
         let prependConfig = true
+        let awaitingKey = true
         let lastPts = -1
         let frames = 0
         let ready = false
@@ -295,6 +296,9 @@ window.__ModuleLoader__.load({
                 continue
               }
               if (decoder === null) continue
+              // WebCodecs requires a key frame after configure()/flush().
+              if (awaitingKey && !isKey) continue
+              if (isKey) awaitingKey = false
               if (pts <= lastPts) pts = lastPts + 1
               lastPts = pts
               const data = isKey && prependConfig && configBytes !== null

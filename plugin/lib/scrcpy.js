@@ -180,11 +180,24 @@ export class ScrcpyStream {
    * @returns {() => void} unsubscribe
    */
   subscribe(listener, codec = this.codec) {
-    if (this.state === 'idle' || this.state === 'error') this.codec = codec === 'h265' ? 'h265' : 'h264'
-    const viewer = { listener, metaSent: false, configSent: false }
+    const requested = codec === 'h265' ? 'h265' : 'h264'
+    const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true }
     this.viewers.add(viewer)
-    if (this.state === 'streaming' && this.meta !== null) this.#hello(viewer)
-    else if (this.state === 'idle' || this.state === 'error') void this.#start()
+    if (this.state === 'idle' || this.state === 'error') {
+      this.codec = requested
+      void this.#start()
+    } else if (this.codec !== requested && this.viewers.size === 1) {
+      // The single viewer asked for the other codec: restart instead of serving
+      // a stream it cannot decode.
+      this.codec = requested
+      void (async () => {
+        await this.#cleanup()
+        this.state = 'idle'
+        if (this.viewers.size > 0) await this.#start()
+      })()
+    } else if (this.state === 'streaming' && this.meta !== null) {
+      this.#hello(viewer)
+    }
     return () => {
       this.viewers.delete(viewer)
       if (this.viewers.size === 0) void this.#stop()
@@ -405,6 +418,12 @@ export class ScrcpyStream {
       pts: flags & PTS_MASK,
     }
     for (const viewer of [...this.viewers]) {
+      // A decoder configured from a cached SPS/PPS still needs a key frame
+      // before any delta: drop everything until the next IDR.
+      if (viewer.awaitingKey) {
+        if (!event.key) continue
+        viewer.awaitingKey = false
+      }
       try {
         viewer.listener(event)
         if (event.config) viewer.configSent = true
