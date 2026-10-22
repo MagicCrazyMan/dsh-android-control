@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.11.1] - 2026-10-23
+
+### Added
+
+- 受保护内容提示：详情端口解析焦点窗口的 `FLAG_SECURE` 标志（`GET /android/secure`），
+  面板在受保护页面覆盖「受保护内容」说明，点击/滑动/按键仍然有效。
+- `android_screenshot` 返回新增 `secure` / `secureWarning`，避免把系统屏蔽的黑屏
+  误判为设备异常或画面故障。
+
 ## [0.11.0] - 2026-10-23
 
 ### Added
