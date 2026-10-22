@@ -17,6 +17,26 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_WIDTH = 288
+    /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
+    const ZOOM_KEY = 'dsh-android-control-zoom'
+    const ZOOM_MIN = 0.5
+    const ZOOM_MAX = 2
+    const ZOOM_STEP = 0.1
+
+    /** Clamp and read the persisted zoom factor (default 100%). */
+    function readStoredZoom() {
+      try {
+        const value = Number(window.localStorage.getItem(ZOOM_KEY))
+        if (!Number.isFinite(value) || value === 0) return 1
+        return Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10
+      } catch {
+        return 1
+      }
+    }
+
+    function storeZoom(value) {
+      try { window.localStorage.setItem(ZOOM_KEY, String(value)) } catch { /* private mode */ }
+    }
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
@@ -269,7 +289,6 @@ window.__ModuleLoader__.load({
       position: 'fixed',
       right: 20,
       bottom: 112,
-      width: PANEL_WIDTH,
       zIndex: 70,
       borderRadius: 14,
       border: '1px solid rgba(255,255,255,0.14)',
@@ -331,11 +350,18 @@ window.__ModuleLoader__.load({
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
+      const [zoom, setZoom] = React.useState(readStoredZoom)
       const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
         x: window.innerWidth - 52 - 20,
         y: window.innerHeight - 52 - 112,
       })
       const [panelPosition, setPanelPosition] = React.useState(null)
+      const panelWidth = Math.min(Math.round(PANEL_WIDTH * zoom), Math.max(200, window.innerWidth - 16))
+      const applyZoom = React.useCallback((next) => {
+        const clamped = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)) * 10) / 10
+        storeZoom(clamped)
+        setZoom(clamped)
+      }, [])
       const anchorRef = React.useRef(anchor)
       React.useEffect(() => { anchorRef.current = anchor }, [anchor])
       const buttonRef = React.useRef(null)
@@ -958,9 +984,9 @@ window.__ModuleLoader__.load({
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
-        const position = panelRectForAnchor(anchor, rect.width || PANEL_WIDTH, rect.height || 240)
+        const position = panelRectForAnchor(anchor, rect.width || panelWidth, rect.height || 240)
         setPanelPosition({ x: position.left, y: position.top })
-      }, [open, anchor])
+      }, [open, anchor, panelWidth])
 
       // The panel's height changes when the first video canvas or image frame
       // appears: re-place it so the larger panel is never clipped.
@@ -1032,12 +1058,13 @@ window.__ModuleLoader__.load({
             : '—',
         ],
         ['编码', view === VIEW.video ? codecLabel : 'JPEG'],
+        ['画面缩放', `${Math.round(zoom * 100)}%`],
         ['调试日志', debugOn ? '开' : '关'],
       ]
 
       return h('div', {
         ref: panelRef,
-        style: { ...panelStyle, ...floatingPosition(panelPosition, PANEL_WIDTH, 220) },
+        style: { ...panelStyle, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
         onPointerDown: onPanelPointerDown,
         onPointerMove: onPanelPointerMove,
         onPointerUp: onPanelPointerUp,
@@ -1198,7 +1225,57 @@ window.__ModuleLoader__.load({
               style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
             },
               h('span', { style: { width: 52, flex: 'none', opacity: 0.55 } }, label),
-              label === '调试日志'
+              label === '画面缩放'
+                ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
+                  h('button', {
+                    type: 'button',
+                    title: '缩小画面（最小 50%）',
+                    onClick: () => applyZoom(zoom - ZOOM_STEP),
+                    style: {
+                      width: 20,
+                      height: 20,
+                      padding: 0,
+                      borderRadius: 5,
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      background: 'rgba(255,255,255,0.06)',
+                      color: '#e0e0e0',
+                      font: '12px/18px system-ui, sans-serif',
+                      cursor: 'pointer',
+                    },
+                  }, '−'),
+                  h('button', {
+                    type: 'button',
+                    title: '点击恢复 100%',
+                    onClick: () => applyZoom(1),
+                    style: {
+                      minWidth: 42,
+                      height: 20,
+                      padding: 0,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#9ecbff',
+                      font: '11px system-ui, sans-serif',
+                      fontVariantNumeric: 'tabular-nums',
+                      cursor: 'pointer',
+                    },
+                  }, `${Math.round(zoom * 100)}%`),
+                  h('button', {
+                    type: 'button',
+                    title: '放大画面（最大 200%）',
+                    onClick: () => applyZoom(zoom + ZOOM_STEP),
+                    style: {
+                      width: 20,
+                      height: 20,
+                      padding: 0,
+                      borderRadius: 5,
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      background: 'rgba(255,255,255,0.06)',
+                      color: '#e0e0e0',
+                      font: '12px/18px system-ui, sans-serif',
+                      cursor: 'pointer',
+                    },
+                  }, '+'))
+                : label === '调试日志'
                 ? h('button', {
                   type: 'button',
                   title: '调试日志（stream.log 与客户端阶段上报）',
