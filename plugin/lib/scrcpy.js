@@ -179,6 +179,11 @@ export class ScrcpyStream {
     const env = process.env
     const device = await this.controller.resolve()
     const serial = device.serial
+    try {
+      await this.controller.ensureAwake(serial)
+    } catch {
+      // A locked or dozing device still streams; the panel just shows it.
+    }
     await this.#pushJar(adbPath, env, serial)
     // The server parses `scid` as hexadecimal and names the abstract socket
     // `scrcpy_%08x`, so the option value must already be hex text.
@@ -190,7 +195,7 @@ export class ScrcpyStream {
       `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
       + `scid=${this.scid} log_level=info audio=false control=false video_codec=h264 `
       + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
-      + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true`,
+      + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true`,
     ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
     this.server.stdout.on('data', chunk => this.logger?.debug?.(`[scrcpy] ${chunk.toString().trim()}`))
     this.server.stderr.on('data', chunk => this.logger?.debug?.(`[scrcpy] ${chunk.toString().trim()}`))
