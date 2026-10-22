@@ -58,6 +58,83 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // Single source of truth: the floating button anchor. The panel is placed
+    // relative to it and, on collapse, the anchor is derived from the panel.
+    const ANCHOR_POS_KEY = 'dsh-android-control-button-pos'
+
+    /** Read a persisted {x, y} window position. */
+    function readPosition(key) {
+      try {
+        const raw = window.localStorage.getItem(key)
+        if (raw === null) return null
+        const parsed = JSON.parse(raw)
+        return Number.isFinite(parsed?.x) && Number.isFinite(parsed?.y) ? { x: parsed.x, y: parsed.y } : null
+      } catch {
+        return null
+      }
+    }
+
+    /** Persist a dragged position. */
+    function storePosition(key, position) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(position))
+      } catch {
+        // Private mode: the position simply does not survive a reload.
+      }
+    }
+
+    /** Keep a floating element fully inside the viewport. */
+    function clampPosition(x, y, width, height) {
+      const margin = 8
+      const maxX = Math.max(margin, window.innerWidth - width - margin)
+      const maxY = Math.max(margin, window.innerHeight - height - margin)
+      return {
+        x: Math.min(Math.max(margin, x), maxX),
+        y: Math.min(Math.max(margin, y), maxY),
+      }
+    }
+
+    /**
+     * Place the panel next to the floating button: horizontal edge follows the
+     * button's screen half, vertical side prefers the roomier side.
+     * @returns {{ left: number, top: number }}
+     */
+    function panelRectForAnchor(anchor, width, height) {
+      const margin = 8
+      const gap = 10
+      const size = 52
+      const viewportWidth = window.innerWidth
+      const viewportHeight = window.innerHeight
+      const horizontal = anchor.x + size / 2 <= viewportWidth / 2 ? 'left' : 'right'
+      const rawLeft = horizontal === 'left' ? anchor.x : anchor.x + size - width
+      const left = Math.min(Math.max(margin, rawLeft), Math.max(margin, viewportWidth - width - margin))
+      const spaceBelow = viewportHeight - (anchor.y + size) - gap - margin
+      const spaceAbove = anchor.y - gap - margin
+      const below = spaceBelow >= height || spaceBelow >= spaceAbove
+      const rawTop = below ? anchor.y + size + gap : anchor.y - gap - height
+      const top = Math.min(Math.max(margin, rawTop), Math.max(margin, viewportHeight - height - margin))
+      return { left, top }
+    }
+
+    /** Where the floating button lands when the panel collapses. */
+    function anchorFromPanel(rect, previousAnchor) {
+      const margin = 8
+      const gap = 10
+      const size = 52
+      const horizontal = rect.left + rect.width / 2 <= window.innerWidth / 2 ? 'left' : 'right'
+      const x = horizontal === 'left' ? rect.left : rect.right - size
+      const above = rect.top + rect.height / 2 < previousAnchor.y + size / 2
+      const y = above ? rect.bottom + gap : rect.top - gap - size
+      return clampPosition(x, y, size, size)
+    }
+
+    /** Fixed-position overrides for a dragged element ({} keeps the CSS default). */
+    function floatingPosition(position, width, height) {
+      if (position === null) return {}
+      const next = clampPosition(position.x, position.y, width, height)
+      return { left: next.x, top: next.y, right: 'auto', bottom: 'auto' }
+    }
+
     /** Decode a base64 string into bytes (used for the avcC description). */
     function base64ToBytes(text) {
       const binary = atob(text)
@@ -198,6 +275,8 @@ window.__ModuleLoader__.load({
       padding: 10,
       boxSizing: 'border-box',
       pointerEvents: 'auto',
+      maxHeight: 'calc(100vh - 16px)',
+      overflowY: 'auto',
       font: '12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif',
     }
 
@@ -245,6 +324,21 @@ window.__ModuleLoader__.load({
       const [gesture, setGesture] = React.useState(null)
       const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
       const [details, setDetails] = React.useState(false)
+      const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
+        x: window.innerWidth - 52 - 20,
+        y: window.innerHeight - 52 - 112,
+      })
+      const [panelPosition, setPanelPosition] = React.useState(null)
+      const anchorRef = React.useRef(anchor)
+      React.useEffect(() => { anchorRef.current = anchor }, [anchor])
+      const buttonRef = React.useRef(null)
+      const panelRef = React.useRef(null)
+      const panelHeaderRef = React.useRef(null)
+      const buttonDragRef = React.useRef(null)
+      const panelDragRef = React.useRef(null)
+      const panelMovedRef = React.useRef(false)
+      // A fresh open always starts from the anchor (manual drags are per-session).
+      React.useEffect(() => { if (open) panelMovedRef.current = false }, [open])
       const [info, setInfo] = React.useState(null)
       const [bitrate, setBitrate] = React.useState(0)
       const bytesRef = React.useRef(0)
@@ -655,13 +749,159 @@ window.__ModuleLoader__.load({
         setGesture(null)
       }, [])
 
+      // Drag support: press and move to reposition, release without moving to
+      // activate. Positions are clamped to the viewport and persisted.
+      const beginDrag = (event, ref, dragRef) => {
+        const element = ref.current
+        if (element === null) return
+        const rect = element.getBoundingClientRect()
+        dragRef.current = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          startX: event.clientX,
+          startY: event.clientY,
+          moved: false,
+          last: { x: rect.left, y: rect.top },
+        }
+        element.setPointerCapture?.(event.pointerId)
+        event.preventDefault()
+      }
+
+      const moveDrag = (event, ref, dragRef, setPosition) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const dx = event.clientX - drag.startX
+        const dy = event.clientY - drag.startY
+        if (!drag.moved && Math.hypot(dx, dy) < 4) return
+        drag.moved = true
+        const element = ref.current
+        const width = element?.offsetWidth ?? 52
+        const height = element?.offsetHeight ?? 52
+        const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height)
+        drag.last = next
+        setPosition(next)
+      }
+
+      const endDrag = (event, dragRef, key) => {
+        const drag = dragRef.current
+        dragRef.current = null
+        if (drag === null || drag.pointerId !== event.pointerId) return null
+        if (drag.moved && key !== null) storePosition(key, drag.last)
+        return drag
+      }
+
+      const onButtonPointerDown = (event) => beginDrag(event, buttonRef, buttonDragRef)
+      const onButtonPointerMove = (event) => moveDrag(event, buttonRef, buttonDragRef, setAnchor)
+      const onButtonPointerUp = (event) => {
+        const drag = endDrag(event, buttonDragRef, ANCHOR_POS_KEY)
+        if (drag !== null && !drag.moved) setOpen(true)
+      }
+      const onPanelPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const header = panelHeaderRef.current
+        const target = event.target
+        if (header === null || !(target instanceof Node) || !header.contains(target)) return
+        // Never start a drag from the close icon or any other button.
+        if (target instanceof Element && target.closest('button') !== null) return
+        beginDrag(event, panelRef, panelDragRef)
+      }
+      const onPanelPointerMove = (event) => {
+        moveDrag(event, panelRef, panelDragRef, (next) => {
+          panelMovedRef.current = true
+          setPanelPosition(next)
+        })
+      }
+      const onPanelPointerUp = (event) => { endDrag(event, panelDragRef, null) }
+      const closePanel = () => {
+        const panel = panelRef.current
+        if (panel !== null) {
+          const next = anchorFromPanel(panel.getBoundingClientRect(), anchor)
+          setAnchor(next)
+          storePosition(ANCHOR_POS_KEY, next)
+        }
+        setPanelPosition(null)
+        setOpen(false)
+      }
+
+      React.useEffect(() => {
+        const clearDrags = () => {
+          buttonDragRef.current = null
+          panelDragRef.current = null
+        }
+        window.addEventListener('pointerup', clearDrags)
+        window.addEventListener('pointercancel', clearDrags)
+        window.addEventListener('blur', clearDrags)
+        return () => {
+          window.removeEventListener('pointerup', clearDrags)
+          window.removeEventListener('pointercancel', clearDrags)
+          window.removeEventListener('blur', clearDrags)
+        }
+      }, [])
+
+      React.useLayoutEffect(() => {
+        if (!open) return
+        const panel = panelRef.current
+        if (panel === null) return
+        const rect = panel.getBoundingClientRect()
+        const position = panelRectForAnchor(anchor, rect.width || PANEL_WIDTH, rect.height || 240)
+        setPanelPosition({ x: position.left, y: position.top })
+      }, [open, anchor])
+
+      // The panel's height changes when the first video canvas or image frame
+      // appears: re-place it so the larger panel is never clipped.
+      React.useEffect(() => {
+        if (!open) return undefined
+        const panel = panelRef.current
+        if (panel === null) return undefined
+        let frame = 0
+        const observer = new ResizeObserver(() => {
+          if (frame !== 0) return
+          frame = requestAnimationFrame(() => {
+            frame = 0
+            const rect = panel.getBoundingClientRect()
+            if (rect.width === 0 || rect.height === 0) return
+            if (panelMovedRef.current) {
+              setPanelPosition(prev => (prev === null ? prev : clampPosition(prev.x, prev.y, rect.width, rect.height)))
+              return
+            }
+            const position = panelRectForAnchor(anchorRef.current, rect.width, rect.height)
+            setPanelPosition({ x: position.left, y: position.top })
+          })
+        })
+        observer.observe(panel)
+        return () => {
+          observer.disconnect()
+          if (frame !== 0) cancelAnimationFrame(frame)
+        }
+      }, [open])
+
+      React.useEffect(() => {
+        const onResize = () => {
+          const nextAnchor = clampPosition(anchorRef.current.x, anchorRef.current.y, 52, 52)
+          setAnchor(nextAnchor)
+          const panel = panelRef.current
+          if (panel !== null) {
+            const rect = panel.getBoundingClientRect()
+            const position = panelRectForAnchor(nextAnchor, rect.width, rect.height)
+            setPanelPosition({ x: position.left, y: position.top })
+          }
+        }
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
       if (!open) {
         return h('button', {
           type: 'button',
-          style: buttonStyle,
-          title: '查看手机画面',
+          ref: buttonRef,
+          style: { ...buttonStyle, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
+          title: '查看手机画面（可拖动）',
           'aria-label': '查看手机画面',
-          onClick: () => setOpen(true),
+          onPointerDown: onButtonPointerDown,
+          onPointerMove: onButtonPointerMove,
+          onPointerUp: onButtonPointerUp,
+          onPointerCancel: () => { buttonDragRef.current = null },
         }, h(Icon, { size: 52 }))
       }
 
@@ -680,15 +920,33 @@ window.__ModuleLoader__.load({
         ['编码', view === VIEW.video ? codecLabel : 'JPEG'],
       ]
 
-      return h('div', { style: panelStyle },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+      return h('div', {
+        ref: panelRef,
+        style: { ...panelStyle, ...floatingPosition(panelPosition, PANEL_WIDTH, 220) },
+        onPointerDown: onPanelPointerDown,
+        onPointerMove: onPanelPointerMove,
+        onPointerUp: onPanelPointerUp,
+        onPointerCancel: () => { panelDragRef.current = null },
+        onLostPointerCapture: () => { panelDragRef.current = null },
+      },
+        h('div', {
+          ref: panelHeaderRef,
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            cursor: 'move',
+            touchAction: 'none',
+            userSelect: 'none',
+          },
+        },
           h(Icon, { size: 18 }),
           h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
           h('button', {
             type: 'button',
             title: '收起',
             'aria-label': '收起',
-            onClick: () => setOpen(false),
+            onClick: closePanel,
             style: {
               width: 24,
               height: 24,
