@@ -37,6 +37,7 @@ request and the host capture loop stops.
 |---|---|
 | `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |
+| `POST /android/swipe` | `{ normalized: true, fromX, fromY, toX, toY, durationMs }` |
 
 Both routes live on the Harness web server, so they work through the operator's
 SSH tunnel, and both use the browser session plus the Host/Origin fence

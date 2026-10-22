@@ -26,6 +26,8 @@ const SECTION_ORDER = 160
 const MIRROR_PATH = '/android/live.mjpg'
 /** Same-origin tap endpoint used by the panel's optional control switch. */
 const TAP_PATH = '/android/tap'
+/** Same-origin swipe endpoint used by the panel's drag gestures. */
+const SWIPE_PATH = '/android/swipe'
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
 
@@ -81,6 +83,27 @@ function readJsonBody(req, limit = 4096) {
     })
     req.on('error', reject)
   })
+}
+
+/**
+ * Map a panel coordinate (normalized 0..1, or legacy frame pixels) to device pixels.
+ * @param {{ deviceWidth: number, deviceHeight: number, width: number, height: number }} frame
+ * @param {number} x
+ * @param {number} y
+ * @param {boolean} normalized
+ * @returns {{ x: number, y: number }}
+ */
+function devicePoint(frame, x, y, normalized) {
+  const clamp = (value, max) => Math.min(max, Math.max(0, value))
+  return normalized
+    ? {
+        x: Math.round(clamp(x, 1) * (frame.deviceWidth - 1)),
+        y: Math.round(clamp(y, 1) * (frame.deviceHeight - 1)),
+      }
+    : {
+        x: Math.round(clamp((x * frame.deviceWidth) / frame.width, frame.deviceWidth - 1)),
+        y: Math.round(clamp((y * frame.deviceHeight) / frame.height, frame.deviceHeight - 1)),
+      }
 }
 
 /**
@@ -210,26 +233,62 @@ export function apply(ctx) {
         }
         // The panel sends normalized 0..1 coordinates, which stay correct even
         // when the stream's encoded size differs from the device resolution.
-        const normalized = body.normalized === true
-        const clamp = (value, max) => Math.min(max, Math.max(0, value))
-        const deviceX = normalized
-          ? Math.round(clamp(x, 1) * (frame.deviceWidth - 1))
-          : Math.round(clamp((x * frame.deviceWidth) / frame.width, frame.deviceWidth - 1))
-        const deviceY = normalized
-          ? Math.round(clamp(y, 1) * (frame.deviceHeight - 1))
-          : Math.round(clamp((y * frame.deviceHeight) / frame.height, frame.deviceHeight - 1))
+        const point = devicePoint(frame, x, y, body.normalized === true)
         try {
           await controller.exclusive(async () => {
             const device = await controller.resolve()
             await controller.ensureAwake(device.serial)
-            await controller.shell(device.serial, `input tap ${deviceX} ${deviceY}`)
+            await controller.shell(device.serial, `input tap ${point.x} ${point.y}`)
           })
-          sendJson(res, 200, { ok: true, x: deviceX, y: deviceY })
+          sendJson(res, 200, { ok: true, x: point.x, y: point.y })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
       },
     }, `android-control: POST ${TAP_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: SWIPE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        let body
+        try {
+          body = await readJsonBody(req)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const frame = hub.lastFrame
+        if (!frame) {
+          sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
+          return
+        }
+        const values = [body.fromX, body.fromY, body.toX, body.toY].map(Number)
+        if (values.some(value => !Number.isFinite(value))) {
+          sendJson(res, 400, { ok: false, message: 'fromX, fromY, toX and toY must be numbers' })
+          return
+        }
+        const durationMs = Math.round(Math.min(2_000, Math.max(50, Number(body.durationMs) || 300)))
+        const normalized = body.normalized === true
+        const from = devicePoint(frame, values[0], values[1], normalized)
+        const to = devicePoint(frame, values[2], values[3], normalized)
+        try {
+          await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            await controller.ensureAwake(device.serial)
+            await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`)
+          })
+          sendJson(res, 200, { ok: true, from, to, durationMs })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${SWIPE_PATH}`)
   }
 
   if (typeof ctx.inject === 'function') {

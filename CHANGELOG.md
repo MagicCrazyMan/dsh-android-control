@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- 面板拖拽/滑动：按住拖动即发送 `swipe`（位移 < 8 px 视为点击，时长 80–1500 ms），
+  拖动过程中显示手势轨迹；新增 `POST /android/swipe` 路由。
+
 ### Changed
 
 - 许可证改为 GPL-3.0-or-later，新增 `LICENSE` 与仓库 topics。

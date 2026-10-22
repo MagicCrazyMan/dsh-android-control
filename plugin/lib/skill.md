@@ -15,7 +15,7 @@ a wrong tap changes the state the rest of the plan depends on.
 If a call fails, run `android_status` and then `android_connect` with `action: "list"`
 before retrying.
 
-The human can also watch and tap the phone from the Harness live panel (bottom-right
+The human can also watch, tap and drag the phone from the Harness live panel (bottom-right
 button). If the screen changes between your calls, take a fresh screenshot instead of
 assuming your last action was lost.
 

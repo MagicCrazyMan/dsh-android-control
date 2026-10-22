@@ -99,7 +99,8 @@ CHANGELOG.md
 Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打开后：
 
 - **实时画面**：约 2–3 fps 的 540×1200 JPEG，`multipart/x-mixed-replace`
-- **点击回控**：开启后点击画面即发送 `tap`；坐标以归一化 0..1 传给 Host
+- **点击回控**：开启后点击画面发送 `tap`，拖动画面发送 `swipe`
+  （位移 < 8 px 视为点击，否则按手势时长发送滑动，80–1500 ms）
 - **刷新 / 收起**：收起时用 `AbortController` 中断请求，Host 采集循环随即停止
 
 实现细节见 [docs/architecture.md](docs/architecture.md)。
