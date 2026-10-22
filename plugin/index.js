@@ -41,6 +41,10 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Focused-editor state (IME visibility + editor info) for the panel input bar. */
+const IME_PATH = '/android/ime'
+/** Panel text input: append text, delete N characters, or press Enter. */
+const TEXT_PATH = '/android/text'
 
 /** Compute the Sec-WebSocket-Accept value for a client key. */
 function websocketAccept(key) {
@@ -293,6 +297,17 @@ export function apply(ctx) {
           sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
           return
         }
+        const requestStartedAt = Date.now()
+        const control = scrcpy.control
+        if (normalized && control !== null && control.ready) {
+          try {
+            await control.tapNormalized(x, y)
+            sendJson(res, 200, { ok: true, via: 'scrcpy', latencyMs: Date.now() - requestStartedAt })
+            return
+          } catch (error) {
+            ctx.logger?.warn?.(`[android-control] scrcpy tap failed, falling back to adb: ${String(error?.message ?? error)}`)
+          }
+        }
         try {
           let point = null
           await controller.exclusive(async () => {
@@ -309,7 +324,7 @@ export function apply(ctx) {
             }
             await controller.shell(device.serial, `input tap ${point.x} ${point.y}`)
           })
-          sendJson(res, 200, { ok: true, x: point.x, y: point.y })
+          sendJson(res, 200, { ok: true, via: 'adb', x: point.x, y: point.y, latencyMs: Date.now() - requestStartedAt })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
@@ -433,6 +448,108 @@ export function apply(ctx) {
         }
       },
     }, `android-control: GET ${INFO_PATH}`)
+
+    let imeCache = null
+    const readImeState = async () => {
+      if (imeCache !== null && Date.now() - imeCache.at < 400) return imeCache.data
+      const device = await controller.resolve()
+      const serial = device.serial
+      const dump = String(await controller.shell(serial, 'dumpsys input_method') ?? '')
+      const shown = /mIsInputViewShown=true/.test(dump)
+      const editor = /mInputEditorInfo:\s*inputType=(0x[0-9a-f]+)\s+imeOptions=(0x[0-9a-f]+)/i.exec(dump)
+      const servedView = /mServedView=([^\s},]+)/.exec(dump)
+      const inputType = editor === null ? 0 : Number.parseInt(editor[1], 16)
+      const imeOptions = editor === null ? 0 : Number.parseInt(editor[2], 16)
+      const action = imeOptions & 0xff
+      // inputType 0 means the IME window is visible but no editor is connected
+      // (the keyboard can stay up after the field loses focus).
+      const editable = shown && inputType !== 0
+      const data = {
+        shown,
+        editable,
+        inputType,
+        imeOptions,
+        // IME_ACTION_GO/SEARCH/SEND/NEXT/DONE fall back to the enter key.
+        action,
+        confirmable: editable && action >= 2 && action <= 6,
+        multiline: (inputType & 0x00020000) !== 0,
+        view: servedView === null ? '' : servedView[1],
+        ime: (/mCurMethodId=([^\s]+)/.exec(dump) ?? [])[1] ?? '',
+      }
+      imeCache = { at: Date.now(), data }
+      return data
+    }
+
+    register({
+      kind: 'exact',
+      path: IME_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        try {
+          sendJson(res, 200, await readImeState())
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET ${IME_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: TEXT_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        let body
+        try {
+          body = await readJsonBody(req, 16 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const backspaces = Math.max(0, Math.min(200, Number(body.backspaces) || 0))
+        const text = typeof body.text === 'string' ? body.text : ''
+        const submit = body.submit === true
+        if (backspaces === 0 && text === '' && !submit) {
+          sendJson(res, 400, { ok: false, message: 'nothing to send' })
+          return
+        }
+        const startedAt = Date.now()
+        const control = scrcpy.control
+        try {
+          if (control !== null && control.ready) {
+            for (let index = 0; index < backspaces; index += 1) await control.key(67) // KEYCODE_DEL
+            if (text !== '') await control.text(text)
+            if (submit) await control.key(66) // KEYCODE_ENTER
+            sendJson(res, 200, { ok: true, via: 'scrcpy', latencyMs: Date.now() - startedAt })
+            return
+          }
+          // Fallback: adb input (needs ADBKeyboard for Unicode).
+          await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            await controller.ensureAwake(device.serial)
+            if (backspaces > 0) {
+              await controller.shell(device.serial, `input keyevent ${Array.from({ length: backspaces }, () => '67').join(' ')}`)
+            }
+            if (text !== '') await controller.inputText(device.serial, text)
+            if (submit) await controller.shell(device.serial, 'input keyevent 66')
+          })
+          sendJson(res, 200, { ok: true, via: 'adb', latencyMs: Date.now() - startedAt })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${TEXT_PATH}`)
 
     register({
       kind: 'exact',
@@ -596,6 +713,17 @@ export function apply(ctx) {
           sendJson(res, 409, { ok: false, message: 'no mirror frame yet' })
           return
         }
+        const requestStartedAt = Date.now()
+        const swipeControl = scrcpy.control
+        if (normalized && swipeControl !== null && swipeControl.ready) {
+          try {
+            await swipeControl.swipeNormalized(values[0], values[1], values[2], values[3], durationMs)
+            sendJson(res, 200, { ok: true, via: 'scrcpy', durationMs, latencyMs: Date.now() - requestStartedAt })
+            return
+          } catch (error) {
+            ctx.logger?.warn?.(`[android-control] scrcpy swipe failed, falling back to adb: ${String(error?.message ?? error)}`)
+          }
+        }
         try {
           let from = null
           let to = null
@@ -616,7 +744,7 @@ export function apply(ctx) {
             }
             await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`)
           })
-          sendJson(res, 200, { ok: true, from, to, durationMs })
+          sendJson(res, 200, { ok: true, via: 'adb', from, to, durationMs, latencyMs: Date.now() - requestStartedAt })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }

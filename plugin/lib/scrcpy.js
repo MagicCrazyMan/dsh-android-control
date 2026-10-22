@@ -15,6 +15,7 @@ import { spawn, execFile } from 'node:child_process'
 import { appendFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import net from 'node:net'
+import { ScrcpyControl } from './control.js'
 
 /** Version of the bundled server jar; must match the asset file name. */
 export const SCRCPY_VERSION = '5.0.1'
@@ -255,6 +256,11 @@ export class ScrcpyStream {
     this.lastError = null
   }
 
+  /** @returns {ScrcpyControl|null} control channel of the current session */
+  get control() {
+    return this.session?.control ?? null
+  }
+
   /**
    * Wait until the codec string, dimensions and config packet are all known.
    * @param {number} [timeoutMs]
@@ -437,6 +443,8 @@ export class ScrcpyStream {
       mediaFrames: 0,
       keySeen: false,
       nudgeTimers: [],
+      controlSocket: null,
+      control: null,
     }
     this.session = session
     try {
@@ -444,7 +452,7 @@ export class ScrcpyStream {
       session.server = spawn(adbPath, [
         '-s', serial, 'shell',
         `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
-        + `scid=${scid} log_level=info audio=false control=false video_codec=${this.codec} `
+        + `scid=${scid} log_level=info audio=false control=true video_codec=${this.codec} `
         + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
         // A short I-frame interval bounds how long a late viewer (or a client
         // that just reconnected) can wait for a decodable key frame.
@@ -482,6 +490,10 @@ export class ScrcpyStream {
       session.port = port
       await this.#connect(session, port)
       timings.connect = phase() - timings.spawn - timings.bind
+      // The server accepts the control socket right after the video socket and
+      // does not send the video header until that accept returns, so the second
+      // connection has to be opened before waiting for the handshake.
+      session.controlSocket = await this.#connectControl(port)
       await this.#handshake(session)
       timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
       if (this.session !== session) throw new Error('stream superseded')
@@ -499,6 +511,13 @@ export class ScrcpyStream {
         timer.unref?.()
         session.nudgeTimers.push(timer)
       }
+      session.control = new ScrcpyControl({
+        logger: this.logger,
+        diag: record => this.#diag(record),
+      })
+      session.control.attach(session.controlSocket, { width: session.meta.width, height: session.meta.height })
+      this.logger?.info?.('[android-control] scrcpy control channel ready')
+      this.#diag({ event: 'control-ready', width: session.meta.width, height: session.meta.height })
       this.meta = session.meta
       this.state = 'streaming'
       this.#diag({ event: 'ready', codec: this.codec, timings, viewers: this.viewers.size })
@@ -532,6 +551,32 @@ export class ScrcpyStream {
     }
     const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${DEVICE_JAR}`], env)
     if (link.code !== 0) throw new Error(`could not link scrcpy jar: ${link.stderr || link.stdout}`)
+  }
+
+  /**
+   * Open the control socket (second connection to the same forwarded port).
+   * @param {number} port
+   * @returns {Promise<import('node:net').Socket>}
+   */
+  async #connectControl(port) {
+    let lastError = null
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try {
+        return await new Promise((resolve, reject) => {
+          const socket = net.connect(port, '127.0.0.1')
+          const onError = (error) => { socket.destroy(); reject(error) }
+          socket.once('error', onError)
+          socket.once('connect', () => {
+            socket.off('error', onError)
+            resolve(socket)
+          })
+        })
+      } catch (error) {
+        lastError = error
+        await sleep(100)
+      }
+    }
+    throw new Error(`cannot open scrcpy control socket: ${String(lastError?.message ?? lastError)}`)
   }
 
   async #connect(session, port) {
@@ -720,6 +765,12 @@ export class ScrcpyStream {
   async #closeSession(session) {
     for (const timer of session.nudgeTimers ?? []) clearTimeout(timer)
     session.nudgeTimers = []
+    if (session.control !== null && session.control !== undefined) session.control.detach()
+    session.control = null
+    if (session.controlSocket !== null && session.controlSocket !== undefined) {
+      session.controlSocket.destroy()
+      session.controlSocket = null
+    }
     const adbPath = this.controller.config.adbPath
     const serial = session.serial ?? this.controller.state.serial
     if (session.socket !== null) {

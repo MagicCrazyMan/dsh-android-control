@@ -328,6 +328,9 @@ window.__ModuleLoader__.load({
       const [gesture, setGesture] = React.useState(null)
       const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
       const [details, setDetails] = React.useState(false)
+      const [inputOpen, setInputOpen] = React.useState(false)
+      const [inputValue, setInputValue] = React.useState('')
+      const [imeState, setImeState] = React.useState(null)
       const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
         x: window.innerWidth - 52 - 20,
         y: window.innerHeight - 52 - 112,
@@ -347,6 +350,17 @@ window.__ModuleLoader__.load({
       const [debugOn, setDebugOn] = React.useState(false)
       const [bitrate, setBitrate] = React.useState(0)
       const bytesRef = React.useRef(0)
+      const sentTextRef = React.useRef('')
+      const syncTimerRef = React.useRef(null)
+      const compositionRef = React.useRef(false)
+      const imePollRef = React.useRef(null)
+      const inputOpenRef = React.useRef(false)
+      const autoInputRef = React.useRef(false)
+      React.useEffect(() => { inputOpenRef.current = inputOpen }, [inputOpen])
+      React.useEffect(() => () => {
+        if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
+        if (imePollRef.current !== null) clearTimeout(imePollRef.current)
+      }, [])
       const [codec, setCodec] = React.useState(readStoredCodec)
       const h265RetriesRef = React.useRef(0)
       const [hevcSupported, setHevcSupported] = React.useState(null)
@@ -671,6 +685,90 @@ window.__ModuleLoader__.load({
         if (retryRef.current !== null) clearTimeout(retryRef.current)
       }, [])
 
+      const openInputBar = React.useCallback((auto) => {
+        autoInputRef.current = auto === true
+        sentTextRef.current = ''
+        setInputValue('')
+        setInputOpen(true)
+      }, [])
+
+      const closeInputBar = React.useCallback(() => {
+        autoInputRef.current = false
+        setInputOpen(false)
+      }, [])
+
+      const refreshIme = React.useCallback(async (attempt = 0) => {
+        try {
+          const response = await fetch('/android/ime', { cache: 'no-store' })
+          if (!response.ok) return
+          const data = await response.json()
+          setImeState(data)
+          if (data.editable === true) {
+            if (!inputOpenRef.current) openInputBar(true)
+            setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
+            return
+          }
+          if (attempt === 0) {
+            if (imePollRef.current !== null) clearTimeout(imePollRef.current)
+            imePollRef.current = setTimeout(() => {
+              imePollRef.current = null
+              void refreshIme(1)
+            }, 500)
+            return
+          }
+          if (autoInputRef.current) closeInputBar()
+        } catch {
+          // Detection is best effort; the input button stays available.
+        }
+      }, [closeInputBar, openInputBar])
+
+      const scheduleImeCheck = React.useCallback(() => {
+        if (imePollRef.current !== null) clearTimeout(imePollRef.current)
+        imePollRef.current = setTimeout(() => {
+          imePollRef.current = null
+          void refreshIme()
+        }, 250)
+      }, [refreshIme])
+
+      const sendTextDelta = React.useCallback((next, options = {}) => {
+        const previous = sentTextRef.current
+        if (next === previous && options.submit !== true) return
+        let common = 0
+        while (common < previous.length && common < next.length && previous[common] === next[common]) common += 1
+        const backspaces = previous.length - common
+        const text = next.slice(common)
+        sentTextRef.current = next
+        if (backspaces === 0 && text === '' && options.submit !== true) return
+        fetch('/android/text', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ backspaces, text, submit: options.submit === true }),
+        }).then(async (response) => {
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+          setStatus(`${options.submit === true ? '已提交输入' : '已同步输入'}${timing}`)
+        }).catch((error) => {
+          setStatus(`输入失败：${error.message}`)
+        })
+      }, [])
+
+      const scheduleSync = React.useCallback((next) => {
+        if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = setTimeout(() => {
+          syncTimerRef.current = null
+          sendTextDelta(next)
+        }, 30)
+      }, [sendTextDelta])
+
+      const submitInput = React.useCallback(() => {
+        if (syncTimerRef.current !== null) {
+          clearTimeout(syncTimerRef.current)
+          syncTimerRef.current = null
+        }
+        sendTextDelta(inputValue, { submit: true })
+      }, [inputValue, sendTextDelta])
+
       const sendTap = React.useCallback((x, y, localX, localY) => {
         setMarker({ x: localX, y: localY })
         setStatus('发送点击…')
@@ -683,11 +781,14 @@ window.__ModuleLoader__.load({
         }).then(async (response) => {
           const body = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          setStatus(`已点击 ${body.x}, ${body.y}`)
+          const where = body.x === undefined ? '' : ` ${body.x}, ${body.y}`
+          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+          setStatus(`已点击${where}${timing}`)
+          scheduleImeCheck()
         }).catch((error) => {
           setStatus(`点击失败：${error.message}`)
         })
-      }, [])
+      }, [scheduleImeCheck])
 
       const sendSwipe = React.useCallback((from, to, durationMs) => {
         setStatus('发送滑动…')
@@ -698,7 +799,10 @@ window.__ModuleLoader__.load({
         }).then(async (response) => {
           const body = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          setStatus(`已滑动 ${body.from.x},${body.from.y} → ${body.to.x},${body.to.y}（${body.durationMs}ms）`)
+          const span = body.from === undefined ? '' : ` ${body.from.x},${body.from.y} → ${body.to.x},${body.to.y}`
+          const duration = body.durationMs === undefined ? '' : ` · ${body.durationMs} ms`
+          const timing = body.latencyMs === undefined ? '' : ` · 注入 ${body.latencyMs} ms`
+          setStatus(`已滑动${span}${duration}${timing}`)
         }).catch((error) => {
           setStatus(`滑动失败：${error.message}`)
         })
@@ -955,6 +1059,30 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
           h('button', {
             type: 'button',
+            title: inputOpen ? '关闭输入' : '输入文本到手机焦点',
+            'aria-label': '输入文本',
+            onClick: () => {
+              if (inputOpen) {
+                closeInputBar()
+                return
+              }
+              openInputBar(false)
+              void refreshIme()
+            },
+            style: {
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: 'none',
+              background: inputOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
+              color: inputOpen ? '#bfdbfe' : '#c8c8c8',
+              font: '13px/24px system-ui, sans-serif',
+              cursor: 'pointer',
+            },
+          }, '⌨'),
+          h('button', {
+            type: 'button',
             title: '收起',
             'aria-label': '收起',
             onClick: closePanel,
@@ -1119,6 +1247,62 @@ window.__ModuleLoader__.load({
                 }, value)
                 : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
             )),
+          )
+          : null,
+        inputOpen
+          ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
+            h('input', {
+              type: 'text',
+              value: inputValue,
+              autoFocus: true,
+              spellCheck: false,
+              placeholder: imeState !== null && imeState.editable === true
+                ? '输入框已就绪，键入即同步…'
+                : '输入后点确认发送到手机…',
+              onChange: (event) => {
+                const next = event.target.value
+                setInputValue(next)
+                if (!compositionRef.current) scheduleSync(next)
+              },
+              onCompositionStart: () => { compositionRef.current = true },
+              onCompositionEnd: (event) => {
+                compositionRef.current = false
+                const next = event.currentTarget.value
+                setInputValue(next)
+                scheduleSync(next)
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submitInput()
+                } else if (event.key === 'Escape') {
+                  closeInputBar()
+                }
+              },
+              style: {
+                flex: 1,
+                minWidth: 0,
+                padding: '4px 8px',
+                borderRadius: 6,
+                border: '1px solid rgba(255,255,255,0.22)',
+                background: '#121212',
+                color: '#e6e6e6',
+                font: '11px/1.6 system-ui, sans-serif',
+                outline: 'none',
+              },
+            }),
+            h(ToolButton, {
+              label: '确认',
+              title: '发送到手机并回车',
+              style: { padding: '4px 8px' },
+              onClick: submitInput,
+            }),
+            h(ToolButton, {
+              label: '×',
+              title: '关闭输入',
+              style: { padding: '4px 7px' },
+              onClick: closeInputBar,
+            }),
           )
           : null,
         h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },

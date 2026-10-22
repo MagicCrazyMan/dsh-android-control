@@ -191,6 +191,32 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
 - 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
 
+## 控制通道（scrcpy control）
+
+面板的人操作走 scrcpy 的控制 socket，Agent 工具仍走 `adb shell input`（工具必须在
+没有视频流时也能用，而 scrcpy 服务端只在与面板流同时存在时才启动）。
+
+- **连接顺序**：服务端接受视频 socket 后立刻发送 dummy 字节，然后**阻塞等待控制
+  socket 的 accept**，之后才发送设备名/codec/视频头。因此宿主必须在等待握手之前
+  建立第二条连接，否则视频头永远不会到（`ScrcpyStream.#connectControl`）。
+- **消息**（大端，`plugin/lib/control.js`）：
+  | 消息 | 长度 | 布局 |
+  |---|---|---|
+  | TOUCH | 32 B | type, action, pointerId u64, x i32, y i32, screenW u16, screenH u16, pressure u16, actionButton u32, buttons u32 |
+  | SCROLL | 21 B | type, x, y, screenW/H, hscroll i16, vscroll i16, buttons u32 |
+  | KEYCODE | 14 B | type, action, keycode u32, repeat u32, metaState u32 |
+  | TEXT | 5+N B | type, length u32, UTF-8（单条 ≤ 300 B） |
+- **坐标**：`screenW/H` 传视频帧尺寸，服务端用 `PositionMapper` 映射到设备显示
+  （含缩放/旋转），面板只需把归一化坐标乘以帧尺寸。
+- **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后 UP
+  （压力 1→0），指针 id 用 `-3`（scrcpy 的 virtual finger）。手势在宿主串行化。
+- **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`。
+- **文本输入**：面板输入条对焦输入框后，把内容与已发送内容的公共前缀做增量
+  （KEYCODE_DEL × N + `TEXT` 追加），因此删除/追加都能同步；`POST /android/text`
+  在一次请求里完成退格→文本→回车，避免多次请求乱序。检测用
+  `dumpsys input_method`：`mIsInputViewShown` + `mInputEditorInfo`（`inputType` 非 0
+  才算已连接编辑器），`imeOptions & 0xff` 为 2–6 表示可用回车确认。
+
 ## 状态与文件
 
 | 路径 | 内容 |

@@ -53,6 +53,10 @@ plugin_manager set_plugin include:android-control enabled=true
   push / 用软链到设备上的缓存副本，见 `lib/scrcpy.js`。
 - 视频传输用 **WebSocket**（`/android/live.ws`）：不要改回 fetch 流式读取响应体，
   浏览器会在约 160 KB 处停止读取，大关键帧永远收不完整（表现为"等待关键帧"黑屏）。
+- 面板的点击/拖拽走 **scrcpy 控制通道**（`control=true`，同一 forward 端口的第二条
+  连接，见 `plugin/lib/control.js`）。服务端接受视频 socket 后会阻塞等待控制 socket，
+  **控制连接必须在视频握手之前建立**，否则视频头永远不来；没有流时路由回退 adb
+  `input`。Agent 侧的 `android_*` 工具仍用 adb，不要改。
 - scrcpy 的 `scid` 参数按**十六进制**解析，抽象 socket 名为 `scrcpy_%08x`。
 - 息屏时 `screencap` 返回黑图；工具调用前会自动唤醒。真关屏采集尚未实现。
 - ADBKeyboard 是默认输入法（`android_text` 依赖它）。
