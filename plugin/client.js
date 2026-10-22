@@ -510,19 +510,6 @@ window.__ModuleLoader__.load({
             onClick: () => setControl(value => !value),
           }),
           h(ToolButton, {
-            label: 'H.265',
-            active: codec === 'h265',
-            title: hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '使用 H.265 编码（码率更低，同画质更清晰）',
-            onClick: () => {
-              if (hevcSupported !== true) {
-                setStatus(hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '正在检测 HEVC 支持…')
-                return
-              }
-              setStatus('')
-              setCodec(codec === 'h265' ? 'h264' : 'h265')
-            },
-          }),
-          h(ToolButton, {
             label: mode === 'h264' ? '省流' : '高清',
             title: '切换高清（H.264）与省流（MJPEG）',
             onClick: () => {
@@ -618,8 +605,22 @@ window.__ModuleLoader__.load({
             },
           }),
         ),
-        h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75 } },
-          failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `${codec === 'h265' ? 'H.265' : 'H.264'} ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 } },
+          h('span', { style: { flex: 1, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
+            failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `${codec === 'h265' ? 'H.265' : 'H.264'} ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
+          h(ToolButton, {
+            label: 'H.265',
+            active: codec === 'h265',
+            title: hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '使用 H.265 编码（同画质码率更低）',
+            onClick: () => {
+              if (hevcSupported !== true) {
+                setStatus(hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '正在检测 HEVC 支持…')
+                return
+              }
+              setStatus('')
+              setCodec(codec === 'h265' ? 'h264' : 'h265')
+            },
+          })),
       )
     }
 
