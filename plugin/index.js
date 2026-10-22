@@ -31,6 +31,8 @@ const TAP_PATH = '/android/tap'
 const SWIPE_PATH = '/android/swipe'
 /** Same-origin low-latency H.264 stream (scrcpy server). */
 const H264_PATH = '/android/live.h264'
+/** Same-origin client diagnostics sink (appends to stream.log). */
+const DIAG_PATH = '/android/diag'
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
 
@@ -270,6 +272,25 @@ export function apply(ctx) {
 
     register({
       kind: 'exact',
+      path: DIAG_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        try {
+          const body = await readJsonBody(req)
+          appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} client ${JSON.stringify(body)}\n`)
+        } catch {
+          // Diagnostics only.
+        }
+        res.writeHead(204).end()
+      },
+    }, `android-control: POST ${DIAG_PATH}`)
+
+    register({
+      kind: 'exact',
       path: H264_PATH,
       handler: (req, res) => {
         if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -333,10 +354,19 @@ export function apply(ctx) {
           if (event.type === 'packet') {
             res.write(event.header)
             res.write(event.payload)
+            sentPackets += 1
+            if (!event.config && event.key && !sentKey) {
+              sentKey = true
+              diag({ event: 'route-key', sentPackets })
+            }
           }
         }, requestedCodec)
-        req.on('close', unsubscribe)
-        res.on('close', unsubscribe)
+        const closeRoute = () => {
+          diag({ event: 'route-close', sentPackets, sentKey })
+          unsubscribe()
+        }
+        req.on('close', closeRoute)
+        res.on('close', closeRoute)
       },
     }, `android-control: GET ${H264_PATH}`)
 
