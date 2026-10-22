@@ -1,0 +1,92 @@
+# AGENTS.md
+
+给在本仓库工作的 Agent 的入口说明：先读这份，再按需读 `README.md`、`docs/`。
+
+## 项目是什么
+
+DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-Fi）控制一台
+真实 Android 手机，并提供 Web 实时画面面板。
+
+- 11 个 `android_*` 工具 + 内置 `android-control` skill；
+- 无 root，手机端不常驻 agent（临时用 `app_process` 跑 scrcpy-server）；
+- 面板：WebSocket H.264/H.265 视频流 + MJPEG 图片流，点击/拖拽回控；
+- 已在 OnePlus 8T（Android 14 / ColorOS）上验证。
+
+## 目录
+
+```
+plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
+  index.js        工具/skill/路由注册、镜像与设备信息接口
+  client.js       Web 面板（shell.overlay 槽，图标内联）
+  lib/device.js   连接管理 + 截图/输入/UI 等设备原语
+  lib/scrcpy.js   scrcpy-server 生命周期 + 视频协议解析
+  lib/live.js     MJPEG 采集循环（图片流/回退）
+  lib/tools.js    11 个工具定义
+  lib/skill.md    模型侧技能说明（运行时注册）
+  assets/         scrcpy-server 5.0.1（Apache-2.0）
+docs/              architecture.md / development.md
+tools/             开发冒烟脚本（不参与运行时）
+```
+
+## 常用命令
+
+```bash
+node tools/validate.mjs                        # 校验 11 个工具定义
+node --check plugin/index.js                   # 语法检查（client/lib 同理）
+ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 node tools/smoke.mjs   # 冒烟（沙箱内需此 env）
+```
+
+插件重载（不必重启 dsh）：
+
+```
+plugin_manager set_plugin include:android-control enabled=false
+plugin_manager set_plugin include:android-control enabled=true
+```
+
+**改了 `plugin/client.js` 需要浏览器强制刷新（Ctrl+F5）**；只改宿主端时重载插件即可。
+
+## 运行时约束（踩过的坑，别重复）
+
+- 手机以 shell 用户执行；无 root。ColorOS 会拦截 `settings put`（亮度等），
+  不要写成"已支持"。
+- `scrcpy-server` 启动时会删除自己的 jar（CLASSPATH 文件），所以每次启动都重新
+  push / 用软链到设备上的缓存副本，见 `lib/scrcpy.js`。
+- 视频传输用 **WebSocket**（`/android/live.ws`）：不要改回 fetch 流式读取响应体，
+  浏览器会在约 160 KB 处停止读取，大关键帧永远收不完整（表现为"等待关键帧"黑屏）。
+- scrcpy 的 `scid` 参数按**十六进制**解析，抽象 socket 名为 `scrcpy_%08x`。
+- 息屏时 `screencap` 返回黑图；工具调用前会自动唤醒。真关屏采集尚未实现。
+- ADBKeyboard 是默认输入法（`android_text` 依赖它）。
+- 视频/音频编码在手机端（MediaCodec 硬件编码），宿主不转码。
+
+## Git 规范（重要）
+
+- 每个功能/修复单独开分支：`feat/<topic>`、`fix/<topic>`、`docs/<topic>`；
+- 分支内可以随意多次 commit（Conventional Commits），但**不要改版本号、不要写
+  CHANGELOG**——版本与变更是"发布"动作；
+- 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →
+  （需要发布时）`chore(release): vX.Y.Z` 更新 `package.json` + `CHANGELOG` →
+  `git tag -a vX.Y.Z` → `git push origin main --follow-tags` → 删除分支（`-D`，
+  squash 后 git 认为未合并）；
+- 纯文档/杂务的 squash 合并可以不发布版本；
+- 细节与命令示例见 `docs/development.md`。
+
+## 调试
+
+- 面板「详细信息」里「调试日志」开关（`POST /android/debug`），日志写入
+  `${DSH_HOME}/android-control/stream.log`；
+- **默认关闭**：关闭时 `/android/diag` 直接 204、宿主内部 `#diag` 短路、客户端
+  不再上报。提交功能代码时不要默认打开它；
+- 排查视频问题可先打开开关，复现后读取 `stream.log` 的 `ws-*` / `route-*` / `h264-*` 事件。
+
+## 不要提交
+
+`node_modules/`、`shots/`、`state-*`、`stream.log`、`.scrcpy/` 等（`.gitignore` 已覆盖）。
+
+## 相关文档
+
+- [README.md](README.md)：用户手册（安装、工具、面板、限制、排查）
+- [docs/architecture.md](docs/architecture.md)：连接选路、镜像数据流、WebSocket、
+  坐标换算、已知坑
+- [docs/development.md](docs/development.md)：开发、重载、冒烟脚本、Git 流程
+- [plugin/README.md](plugin/README.md)：插件安装/配置（英文）
+- [plugin/lib/skill.md](plugin/lib/skill.md)：模型侧技能说明（运行时注册）
