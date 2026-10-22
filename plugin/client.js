@@ -21,6 +21,22 @@ window.__ModuleLoader__.load({
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
     const H264_URL = '/android/live.h264'
+    /** Persisted codec preference, so a reconnect keeps H.265. */
+    const CODEC_STORAGE_KEY = 'dsh-android-control-codec'
+    function readStoredCodec() {
+      try {
+        return window.localStorage.getItem(CODEC_STORAGE_KEY) === 'h265' ? 'h265' : 'h264'
+      } catch {
+        return 'h264'
+      }
+    }
+    function storeCodec(codec) {
+      try {
+        window.localStorage.setItem(CODEC_STORAGE_KEY, codec)
+      } catch {
+        // Private mode: keep the in-memory choice only.
+      }
+    }
     /** WebCodecs is required for the low-latency H.264 path. */
     const WEB_CODECS = typeof window !== 'undefined' && typeof window.VideoDecoder === 'function'
     /** Replaced with the packaged artwork's data URL after writing this file. */
@@ -211,7 +227,8 @@ window.__ModuleLoader__.load({
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
       const [mode, setMode] = React.useState(WEB_CODECS ? 'h264' : 'mjpeg')
-      const [codec, setCodec] = React.useState('h264')
+      const [codec, setCodec] = React.useState(readStoredCodec)
+      const h265RetriesRef = React.useRef(0)
       const [hevcSupported, setHevcSupported] = React.useState(null)
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
@@ -230,6 +247,13 @@ window.__ModuleLoader__.load({
           .catch(() => { if (!cancelled) setHevcSupported(false) })
         return () => { cancelled = true }
       }, [])
+
+      React.useEffect(() => {
+        if (hevcSupported === false && codec === 'h265') {
+          setCodec('h264')
+          storeCodec('h264')
+        }
+      }, [hevcSupported, codec])
 
       // Low-latency path: parse the scrcpy packet stream and decode H.264 with
       // WebCodecs into a canvas. Any failure falls back to the MJPEG mirror.
@@ -253,8 +277,15 @@ window.__ModuleLoader__.load({
           controller.abort()
           if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
           if (codec === 'h265') {
+            if (h265RetriesRef.current < 1) {
+              h265RetriesRef.current += 1
+              setStatus(`H.265 解码失败（${message}），正在重试…`)
+              setReload(value => value + 1)
+              return
+            }
             setStatus(`H.265 解码失败（${message}），已切回 H.264`)
             setCodec('h264')
+            storeCodec('h264')
             return
           }
           if (avcCRefUsed.current) {
@@ -286,6 +317,7 @@ window.__ModuleLoader__.load({
           if (!ready) {
             ready = true
             h264RetriesRef.current = 0
+            h265RetriesRef.current = 0
             if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
             setStatus('')
           }
@@ -704,7 +736,9 @@ window.__ModuleLoader__.load({
                 return
               }
               setStatus('')
-              setCodec(codec === 'h265' ? 'h264' : 'h265')
+              const next = codec === 'h265' ? 'h264' : 'h265'
+              setCodec(next)
+              storeCodec(next)
             },
           })),
       )
