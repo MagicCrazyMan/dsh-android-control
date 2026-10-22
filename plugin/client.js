@@ -748,9 +748,12 @@ window.__ModuleLoader__.load({
           h('span', { style: { flex: 1, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
             failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `${codec === 'h265' ? 'H.265' : 'H.264'} ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
           h(ToolButton, {
-            label: 'H.265',
-            active: codec === 'h265',
-            title: hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '使用 H.265 编码（同画质码率更低）',
+            // Shows the active codec; clicking switches. No highlight, so the
+            // label alone communicates the current choice.
+            label: codec === 'h265' ? 'H.265' : 'H.264',
+            title: hevcSupported === false
+              ? '当前浏览器不支持 HEVC，编码固定为 H.264'
+              : `当前编码 ${codec === 'h265' ? 'H.265' : 'H.264'}，点击切换`,
             onClick: () => {
               if (hevcSupported !== true) {
                 setStatus(hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '正在检测 HEVC 支持…')
