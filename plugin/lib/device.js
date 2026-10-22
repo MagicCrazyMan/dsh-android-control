@@ -92,6 +92,8 @@ const DEFAULT_CONFIG = {
   scrcpyBitRate: 8_000_000,
   /** H.264 capture frame rate cap. */
   scrcpyMaxFps: 60,
+  /** Verbose diagnostics (stream.log, client stage reports). Off by default. */
+  debug: false,
 }
 
 /** @param {number} ms */

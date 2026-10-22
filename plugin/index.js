@@ -10,6 +10,7 @@
  */
 
 import { appendFileSync, readFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -38,6 +39,8 @@ const DIAG_PATH = '/android/diag'
 const WS_PATH = '/android/live.ws'
 /** Device information for the panel's details view. */
 const INFO_PATH = '/android/info'
+/** Toggles verbose diagnostics from the panel. */
+const DEBUG_PATH = '/android/debug'
 
 /** Compute the Sec-WebSocket-Accept value for a client key. */
 function websocketAccept(key) {
@@ -196,9 +199,11 @@ export function apply(ctx) {
       logger: ctx.logger,
       onFrameMeta: meta => { void controller.recordMirrorState(meta) },
     })
+    const debugEnabled = () => controller.config.debug === true
     const scrcpy = new ScrcpyStream(controller, {
       jarPath: new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url).pathname,
       logger: ctx.logger,
+      isDebug: debugEnabled,
       maxSize: controller.config.scrcpyMaxSize,
       bitRate: controller.config.scrcpyBitRate,
       maxFps: controller.config.scrcpyMaxFps,
@@ -334,6 +339,7 @@ export function apply(ctx) {
         const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
         const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
         const diag = (record) => {
+          if (!debugEnabled()) return
           try {
             appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} ws ${JSON.stringify(record)}\n`)
           } catch {
@@ -421,12 +427,37 @@ export function apply(ctx) {
           return
         }
         try {
-          sendJson(res, 200, await readDeviceInfo())
+          sendJson(res, 200, { ...(await readDeviceInfo()), debug: debugEnabled() })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
       },
     }, `android-control: GET ${INFO_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: DEBUG_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        try {
+          const body = await readJsonBody(req)
+          controller.config.debug = body.on === true
+          try {
+            await writeFile(join(controller.stateDir, 'config.json'), `${JSON.stringify(controller.config, null, 2)}\n`, 'utf8')
+          } catch {
+            // Persisting is best effort; the in-memory switch still applies.
+          }
+          ctx.logger?.info?.(`[android-control] diagnostics ${controller.config.debug ? 'enabled' : 'disabled'}`)
+          sendJson(res, 200, { ok: true, debug: controller.config.debug })
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${DEBUG_PATH}`)
 
     register({
       kind: 'exact',
@@ -437,6 +468,12 @@ export function apply(ctx) {
           return
         }
         if (rejected(connection, req, res)) return
+        // Diagnostics are inert unless the debug switch is on.
+        if (!debugEnabled()) {
+          req.resume()
+          res.writeHead(204).end()
+          return
+        }
         try {
           const body = await readJsonBody(req)
           appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} client ${JSON.stringify(body)}\n`)
@@ -463,6 +500,7 @@ export function apply(ctx) {
         const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
         const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
         const diag = (record) => {
+          if (!debugEnabled()) return
           try {
             appendFileSync(join(controller.stateDir, 'stream.log'), `${new Date().toISOString()} route ${JSON.stringify(record)}\n`)
           } catch {

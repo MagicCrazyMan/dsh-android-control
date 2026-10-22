@@ -235,6 +235,8 @@ export class ScrcpyStream {
     this.controller = controller
     this.jarPath = options.jarPath
     this.logger = options.logger
+    /** @type {() => boolean} */
+    this.isDebug = options.isDebug ?? (() => false)
     this.maxSize = options.maxSize ?? 1080
     this.bitRate = options.bitRate ?? 8_000_000
     this.maxFps = options.maxFps ?? 60
@@ -577,6 +579,7 @@ export class ScrcpyStream {
    * @param {object} record
    */
   #diag(record) {
+    if (this.isDebug() !== true) return
     try {
       const stateDir = this.controller.stateDir
       if (typeof stateDir !== 'string') return
