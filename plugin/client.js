@@ -21,6 +21,9 @@ window.__ModuleLoader__.load({
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
     const H264_URL = '/android/live.h264'
+    /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
+    const VIEW = Object.freeze({ video: 'video', image: 'image' })
+    const VIEW_LABEL = Object.freeze({ video: '视频流', image: '图片流' })
     /** Persisted codec preference, so a reconnect keeps H.265. */
     const CODEC_STORAGE_KEY = 'dsh-android-control-codec'
     function readStoredCodec() {
@@ -211,6 +214,7 @@ window.__ModuleLoader__.load({
           padding: '3px 8px',
           font: '11px system-ui, sans-serif',
           cursor: 'pointer',
+          ...(props.style ?? {}),
         },
       }, props.label)
     }
@@ -239,7 +243,11 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = React.useState(false)
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
-      const [mode, setMode] = React.useState(WEB_CODECS ? 'h264' : 'mjpeg')
+      const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
+      const [details, setDetails] = React.useState(false)
+      const [info, setInfo] = React.useState(null)
+      const [bitrate, setBitrate] = React.useState(0)
+      const bytesRef = React.useRef(0)
       const [codec, setCodec] = React.useState(readStoredCodec)
       const h265RetriesRef = React.useRef(0)
       const [hevcSupported, setHevcSupported] = React.useState(null)
@@ -262,6 +270,16 @@ window.__ModuleLoader__.load({
       }, [])
 
       React.useEffect(() => {
+        if (!open) return undefined
+        let cancelled = false
+        fetch('/android/info', { cache: 'no-store' })
+          .then(response => (response.ok ? response.json() : null))
+          .then((data) => { if (!cancelled && data) setInfo(data) })
+          .catch(() => {})
+        return () => { cancelled = true }
+      }, [open])
+
+      React.useEffect(() => {
         if (hevcSupported === false && codec === 'h265') {
           setCodec('h264')
           storeCodec('h264')
@@ -272,7 +290,7 @@ window.__ModuleLoader__.load({
       // followed by binary video packets). A WebSocket avoids fetch-body
       // buffering, which could hold back the tail of a large key frame.
       React.useEffect(() => {
-        if (!open || mode !== 'h264' || !WEB_CODECS) return undefined
+        if (!open || view !== VIEW.video || !WEB_CODECS) return undefined
         let cancelled = false
         let socket = null
         let decoder = null
@@ -319,8 +337,8 @@ window.__ModuleLoader__.load({
             setReload(value => value + 1)
             return
           }
-          setStatus(`高清流不可用（${message}），已切回静态画面`)
-          setMode('mjpeg')
+          setStatus(`视频流不可用（${message}），已切回图片流`)
+          setView(VIEW.image)
         }
 
         const drawFrame = (frame) => {
@@ -377,10 +395,17 @@ window.__ModuleLoader__.load({
           watchdog = setTimeout(() => {
             if (!ready && !cancelled) fail('等待关键帧超时')
           }, 6000)
-          fpsTimer = setInterval(() => { setFps(frames); frames = 0 }, 1000)
+          fpsTimer = setInterval(() => {
+            setFps(frames)
+            frames = 0
+            const bytes = bytesRef.current
+            bytesRef.current = 0
+            setBitrate(bytes * 8 / 1_000_000)
+          }, 1000)
         }
 
         const onPacket = (buffer) => {
+          bytesRef.current += buffer.length
           if (decoder === null) return
           if (buffer.length < 12) return
           const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength)
@@ -417,9 +442,11 @@ window.__ModuleLoader__.load({
           }
         }
 
-        setStatus('连接高清流…')
+        bytesRef.current = 0
+        setBitrate(0)
+        setStatus('连接视频流…')
         setFailed(false)
-        reportDiag({ event: 'h264-open', codec, mode, reload })
+        reportDiag({ event: 'h264-open', codec, view, reload })
         const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
         try {
           socket = new WebSocket(`${scheme}//${window.location.host}/android/live.ws?codec=${codec}`)
@@ -457,10 +484,10 @@ window.__ModuleLoader__.load({
           if (watchdog !== null) clearTimeout(watchdog)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
-      }, [open, mode, reload, codec])
+      }, [open, view, reload, codec])
 
       React.useEffect(() => {
-        if (!open || mode !== 'mjpeg') return undefined
+        if (!open || view !== VIEW.image) return undefined
         const controller = new AbortController()
         let cancelled = false
         let currentUrl = null
@@ -534,7 +561,7 @@ window.__ModuleLoader__.load({
           }
           if (currentUrl !== null) URL.revokeObjectURL(currentUrl)
         }
-      }, [open, reload])
+      }, [open, view, reload])
 
       React.useEffect(() => () => {
         if (retryRef.current !== null) clearTimeout(retryRef.current)
@@ -638,32 +665,42 @@ window.__ModuleLoader__.load({
         }, h(Icon, { size: 52 }))
       }
 
+      const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
+      const detailsRows = [
+        ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
+        ['手机名称', info && info.name ? info.name : '—'],
+        ['分辨率', info ? `${info.deviceWidth}×${info.deviceHeight}` : '—'],
+        ['浏览模式', VIEW_LABEL[view]],
+        [
+          '帧率',
+          view === VIEW.video
+            ? `${fps} fps${bitrate > 0 ? ` · ${bitrate.toFixed(1)} Mbps` : ''}`
+            : '—',
+        ],
+        ['编码', view === VIEW.video ? codecLabel : 'JPEG'],
+      ]
+
       return h('div', { style: panelStyle },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
           h(Icon, { size: 18 }),
           h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
-          h(ToolButton, {
-            label: '点击回控',
-            active: control,
-            title: '开启后，点击或拖动画面即可操作手机',
-            onClick: () => setControl(value => !value),
-          }),
-          h(ToolButton, {
-            label: mode === 'h264' ? '省流' : '高清',
-            title: '切换高清（H.264）与省流（MJPEG）',
-            onClick: () => {
-              setStatus('')
-              setFailed(false)
-              setMarker(null)
-              setGesture(null)
-              setMode(mode === 'h264' ? 'mjpeg' : 'h264')
+          h('button', {
+            type: 'button',
+            title: '收起',
+            'aria-label': '收起',
+            onClick: () => setOpen(false),
+            style: {
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              color: '#c8c8c8',
+              font: '15px/24px system-ui, sans-serif',
+              cursor: 'pointer',
             },
-          }),
-          h(ToolButton, {
-            label: '刷新',
-            onClick: () => { setFrame(null); setFailed(false); setReload(value => value + 1) },
-          }),
-          h(ToolButton, { label: '收起', onClick: () => setOpen(false) }),
+          }, '✕'),
         ),
         h('div', {
           style: {
@@ -679,7 +716,7 @@ window.__ModuleLoader__.load({
             justifyContent: 'center',
           },
         },
-          mode === 'h264'
+          view === VIEW.video
             ? h('canvas', {
               ref: canvasRef,
               onPointerDown: onPointerDown,
@@ -744,27 +781,83 @@ window.__ModuleLoader__.load({
             },
           }),
         ),
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6 } },
-          h('span', { style: { flex: 1, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
-            failed ? '画面断开，重连中…' : status !== '' ? status : mode === 'h264' ? `${codec === 'h265' ? 'H.265' : 'H.264'} ${fps} fps` : (control ? '点击或拖动画面' : '只读预览')),
-          h(ToolButton, {
-            // Shows the active codec; clicking switches. No highlight, so the
-            // label alone communicates the current choice.
-            label: codec === 'h265' ? 'H.265' : 'H.264',
-            title: hevcSupported === false
-              ? '当前浏览器不支持 HEVC，编码固定为 H.264'
-              : `当前编码 ${codec === 'h265' ? 'H.265' : 'H.264'}，点击切换`,
-            onClick: () => {
-              if (hevcSupported !== true) {
-                setStatus(hevcSupported === false ? '当前浏览器不支持 HEVC 解码' : '正在检测 HEVC 支持…')
-                return
-              }
-              setStatus('')
-              const next = codec === 'h265' ? 'h264' : 'h265'
-              setCodec(next)
-              storeCodec(next)
+        status !== '' || failed
+          ? h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
+            failed ? '画面断开，重连中…' : status)
+          : null,
+        details
+          ? h('div', {
+            style: {
+              marginTop: 8,
+              padding: '6px 8px',
+              border: '1px solid rgba(255,255,255,0.16)',
+              borderRadius: 8,
+              background: 'rgba(255,255,255,0.04)',
             },
-          })),
+          },
+            h('div', { style: { marginBottom: 2, fontWeight: 600, opacity: 0.85, font: '11px system-ui, sans-serif' } }, '详细信息'),
+            ...detailsRows.map(([label, value]) => h('div', {
+              key: label,
+              style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
+            },
+              h('span', { style: { width: 52, flex: 'none', opacity: 0.55 } }, label),
+              label === '编码' && view === VIEW.video
+                ? h('button', {
+                  type: 'button',
+                  title: hevcSupported === false ? '当前浏览器不支持 HEVC' : '点击切换 H.264 / H.265',
+                  onClick: () => {
+                    if (hevcSupported !== true) return
+                    const next = codec === 'h265' ? 'h264' : 'h265'
+                    setCodec(next)
+                    storeCodec(next)
+                  },
+                  style: {
+                    flex: 1,
+                    padding: 0,
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#9ecbff',
+                    font: '11px/1.5 system-ui, sans-serif',
+                    textAlign: 'left',
+                    cursor: hevcSupported === true ? 'pointer' : 'default',
+                  },
+                }, value)
+                : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
+            )),
+          )
+          : null,
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
+          h(ToolButton, {
+            label: '回控',
+            active: control,
+            style: { flex: 1, padding: '4px 0' },
+            title: '开启后，点击或拖动画面即可操作手机',
+            onClick: () => setControl(value => !value),
+          }),
+          h(ToolButton, {
+            label: view === VIEW.video ? '切换图片流' : '切换视频流',
+            style: { flex: 1.4, padding: '4px 0' },
+            title: `当前${VIEW_LABEL[view]}，点击切换`,
+            onClick: () => {
+              setStatus('')
+              setFailed(false)
+              setMarker(null)
+              setGesture(null)
+              setView(view === VIEW.video ? VIEW.image : VIEW.video)
+            },
+          }),
+          h(ToolButton, {
+            label: '刷新',
+            style: { flex: 1, padding: '4px 0' },
+            onClick: () => { setFrame(null); setFailed(false); setReload(value => value + 1) },
+          }),
+          h(ToolButton, {
+            label: '详细信息',
+            active: details,
+            style: { flex: 1.4, padding: '4px 0' },
+            onClick: () => setDetails(value => !value),
+          }),
+        ),
       )
     }
 

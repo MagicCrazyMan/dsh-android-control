@@ -5,7 +5,7 @@
 - 无需 root，手机上不常驻任何 agent 进程
 - 11 个 `android_*` 工具 + 内置 `android-control` skill
 - 首次配对后自动重连：USB 优先、Wi-Fi 兜底（含重启后自动恢复无线）
-- 右下角悬浮面板：H.264 高清流（30–60 fps，WebCodecs 解码）、点击/拖拽回控
+- 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码）与图片流（MJPEG）、点击/拖拽回控
 - 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
 
 ```
@@ -100,16 +100,15 @@ CHANGELOG.md
 
 Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打开后：
 
-- **高清画面（默认）**：scrcpy-server 采集 + H.264 编码，浏览器用 WebCodecs
-  解码到 canvas，最高 60 fps、静止画面约 10 fps；面板左下角显示实时帧率
-- **H.264 / H.265 切换**：状态行右侧的按钮直接显示**当前编码**，点击即可切换；
-  浏览器不支持 HEVC 时固定在 H.264，解码失败会自动退回。
-- **省流回退**：按钮「省流」切到原来的 MJPEG（2–3 fps，Chromium 之外或
-  WebCodecs 不可用时自动回退）
+- **视频流（默认）**：scrcpy-server 采集 + H.264/H.265 编码，WebCodecs 解码到
+  canvas，最高 60 fps、静止画面约 10 fps
+- **图片流**：切到 MJPEG（2–3 fps，WebCodecs 不可用时自动回退）
+- **底部操作栏**：回控 / 切换图片流（或视频流）/ 刷新 / 详细信息
+- **详细信息**：手机型号、手机名称、分辨率、浏览模式、帧率（视频流下附实时码率）、
+  编码；点「编码」一行可切换 H.264/H.265
 - **点击回控**：开启后点击画面发送 `tap`，拖动画面发送 `swipe`
   （位移 < 8 px 视为点击，否则按手势时长发送滑动，80–1500 ms）
-- **刷新 / 收起**：视频经 WebSocket 传输（meta 文本帧 + 每包一个二进制帧），
-  收起时关闭连接与解码器，Host 随即停止采集
+- **收起**：右上角 ✕ 关闭面板，同时断开 WebSocket 与解码器，Host 随即停止采集
 
 实现细节见 [docs/architecture.md](docs/architecture.md)。
 
@@ -164,7 +163,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 无线掉线 → mDNS → 重连 → 首帧 | 1.2 s |
 | 重启 → USB 恢复 → 无线恢复（`tcpip` 兜底） | 68 s / 87 s，全程无人工 |
 | 镜像帧（MJPEG 回退） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
-| 高清流（scrcpy H.264） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
+| 视频流（scrcpy H.264/H.265） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
 
 ## 已知限制
 
@@ -182,7 +181,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - **H.265 取决于浏览器平台解码器**：Chrome/Edge 在 Windows、macOS、Android 上
   通常可用；Linux 版 Chromium 多数构建没有 HEVC 解码器（需硬件/VA-API 支持），
   面板会显示「当前浏览器不支持 HEVC 解码」并停留在 H.264。
-- **高清流依赖 scrcpy-server**：jar 随插件分发（734 KB，Apache-2.0），首次使用时
+- **视频流依赖 scrcpy-server**：jar 随插件分发（734 KB，Apache-2.0），首次使用时
   push 到 `/data/local/tmp` 并由 `app_process` 启动；服务端启动后会删除自己的 jar，
   所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则自动回退 MJPEG。
 - **真息屏采集仍未实现**：scrcpy 的 `power_off` 模式可以关屏继续编码，但目前插件
@@ -199,8 +198,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
-| 面板黑屏且状态显示「高清流不可用」 | 已自动回退 MJPEG；检查 `android_shell` 里能否运行 `app_process`，或点「省流」直接用 MJPEG |
-| 高清流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
+| 面板黑屏且状态显示「视频流不可用」 | 已自动回退图片流；检查 `android_shell` 里能否运行 `app_process`，或点「图片流」直接用 MJPEG |
+| 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
 
 ## 开发
 

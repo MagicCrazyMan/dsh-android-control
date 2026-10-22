@@ -36,6 +36,8 @@ const H264_PATH = '/android/live.h264'
 const DIAG_PATH = '/android/diag'
 /** WebSocket video stream (frame-based, avoids fetch-body buffering). */
 const WS_PATH = '/android/live.ws'
+/** Device information for the panel's details view. */
+const INFO_PATH = '/android/info'
 
 /** Compute the Sec-WebSocket-Accept value for a client key. */
 function websocketAccept(key) {
@@ -374,6 +376,57 @@ export function apply(ctx) {
         })
       },
     }, `android-control: WS ${WS_PATH}`)
+
+    let infoCache = null
+    const readDeviceInfo = async () => {
+      if (infoCache !== null && Date.now() - infoCache.at < 60_000) return infoCache.data
+      const device = await controller.resolve()
+      const serial = device.serial
+      const read = async (command) => {
+        try {
+          return String(await controller.shell(serial, command) ?? '').trim()
+        } catch {
+          return ''
+        }
+      }
+      const model = await read('getprop ro.product.model')
+      const brand = await read('getprop ro.product.brand')
+      const android = await read('getprop ro.build.version.release')
+      let name = await read('settings get global device_name')
+      if (name === '' || name === 'null') name = await read('settings get secure bluetooth_name')
+      const size = await controller.deviceSize(serial)
+      const data = {
+        model: model === '' ? 'Android' : model,
+        brand,
+        android,
+        name: name === 'null' ? '' : name,
+        deviceWidth: size.width,
+        deviceHeight: size.height,
+      }
+      infoCache = { at: Date.now(), data }
+      return data
+    }
+
+    register({
+      kind: 'exact',
+      path: INFO_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        try {
+          sendJson(res, 200, await readDeviceInfo())
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET ${INFO_PATH}`)
 
     register({
       kind: 'exact',

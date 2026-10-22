@@ -37,7 +37,7 @@ request and the host capture loop stops.
 |---|---|
 | `WS /android/live.ws` | primary video transport: one JSON text frame, then one binary frame per scrcpy packet |
 | `GET /android/live.h264` | legacy HTTP variant of the same stream (kept for diagnostics) |
-| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (省流/fallback) |
+| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (图片流/fallback) |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |
 | `POST /android/swipe` | `{ normalized: true, fromX, fromY, toX, toY, durationMs }` |
 
