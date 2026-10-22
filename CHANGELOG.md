@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.1] - 2026-10-23
+
+### Added
+
+- 调试开关（`debug` 配置，默认关闭）：关闭时 `POST /android/diag` 直接 204、
+  scrcpy 流的 `#diag` 短路、客户端不再上报阶段日志，`stream.log` 完全静默；
+  面板「详细信息」新增「调试日志 开/关」一行，`POST /android/debug` 持久化到
+  `~/.dsh/android-control/config.json`。
+- `/android/info` 返回当前调试状态，客户端据此决定是否上报。
+
 ## [0.8.0] - 2026-10-23
 
 ### Added
