@@ -128,6 +128,53 @@ export function hevcCodecString(payload) {
 }
 
 /**
+ * Build an HEVCDecoderConfigurationRecord (hvcC) from an Annex-B VPS/SPS/PPS
+ * config packet, for platforms whose HEVC decoder wants out-of-band parameter
+ * sets (the same reason AVC needs avcC).
+ * @param {Uint8Array} payload
+ * @returns {Buffer|null}
+ */
+export function hvcCFromConfig(payload) {
+  const units = splitAnnexB(payload)
+  const vps = units.find(unit => ((unit[0] >> 1) & 0x3f) === 32)
+  const sps = units.find(unit => ((unit[0] >> 1) & 0x3f) === 33)
+  const pps = units.find(unit => ((unit[0] >> 1) & 0x3f) === 34)
+  if (vps === undefined || sps === undefined || pps === undefined) return null
+  const body = unescapeRbsp(sps.subarray(2))
+  if (body.length < 13) return null
+  const profileByte = body[1]
+  const compatibility = (body[2] << 24 | body[3] << 16 | body[4] << 8 | body[5]) >>> 0
+  const levelIdc = body[12]
+  const parts = [
+    Buffer.from([
+      1,
+      profileByte,
+      (compatibility >>> 24) & 0xff,
+      (compatibility >>> 16) & 0xff,
+      (compatibility >>> 8) & 0xff,
+      compatibility & 0xff,
+    ]),
+    Buffer.from(body.subarray(6, 12)), // general_constraint_indicator_flags (6 bytes)
+    Buffer.from([
+      levelIdc,
+      0xf0, 0x00, // min_spatial_segmentation_idc = 0
+      0xfc, // parallelismType = 0
+      0xfd, // chromaFormat = 1 (4:2:0)
+      0xf8, // bitDepthLumaMinus8 = 0
+      0xf8, // bitDepthChromaMinus8 = 0
+      0x00, 0x00, // avgFrameRate
+      0x0b, // numTemporalLayers=1, lengthSizeMinusOne=3
+      3, // numOfArrays
+    ]),
+  ]
+  for (const [type, unit] of [[32, vps], [33, sps], [34, pps]]) {
+    parts.push(Buffer.from([0x80 | type, 0x00, 0x01, (unit.length >> 8) & 0xff, unit.length & 0xff]))
+    parts.push(Buffer.from(unit))
+  }
+  return Buffer.concat(parts)
+}
+
+/**
  * Split an Annex-B byte stream into NAL units (without start codes).
  * @param {Uint8Array} payload
  * @returns {Uint8Array[]}
@@ -382,6 +429,8 @@ export class ScrcpyStream {
       // key frame (the encoder may not produce one for many seconds).
       gop: null,
       gopBytes: 0,
+      mediaFrames: 0,
+      nudgeTimer: null,
     }
     this.session = session
     try {
@@ -431,6 +480,15 @@ export class ScrcpyStream {
       timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
       if (this.session !== session) throw new Error('stream superseded')
 
+      // Some encoders only emit their first frame after the display changes.
+      // If nothing arrives shortly after the handshake, nudge the screen with a
+      // tiny swipe so the capture pipeline produces a frame.
+      session.nudgeTimer = setTimeout(() => {
+        if (this.session !== session || session.mediaFrames > 0) return
+        this.logger?.info?.('[android-control] no frames yet, nudging the display')
+        void exec(adbPath, ['-s', serial, 'shell', 'input swipe 540 1320 540 1248 60'], env, 10_000)
+      }, 1500)
+      session.nudgeTimer.unref?.()
       this.meta = session.meta
       this.state = 'streaming'
       this.logger?.info?.(`[android-control] scrcpy stream ready in ${Date.now() - startedAt}ms ${JSON.stringify(timings)} (${session.meta?.codec} ${session.meta?.width}x${session.meta?.height})`)
@@ -554,6 +612,7 @@ export class ScrcpyStream {
         pts: flags & PTS_MASK,
       }
       if (!event.config) {
+        session.mediaFrames += 1
         if (event.key) {
           session.gop = []
           session.gopBytes = 0
@@ -569,6 +628,11 @@ export class ScrcpyStream {
         if (this.codec === 'h265') {
           const codec = hevcCodecString(payload)
           if (codec !== null) session.meta.codec = codec
+          session.meta.description = hvcCFromConfig(payload)
+          if (session.meta.description !== null) {
+            // Out-of-band parameter sets are carried by the hvcC record.
+            session.meta.codec = session.meta.codec.replace(/^hev1\./, 'hvc1.')
+          }
         } else {
           const parsed = codecStringFromConfig(payload)
           if (parsed !== null) session.meta.codec = parsed.codec
@@ -626,6 +690,10 @@ export class ScrcpyStream {
 
   /** @param {object} session */
   async #closeSession(session) {
+    if (session.nudgeTimer !== null) {
+      clearTimeout(session.nudgeTimer)
+      session.nudgeTimer = null
+    }
     const adbPath = this.controller.config.adbPath
     const serial = session.serial ?? this.controller.state.serial
     if (session.socket !== null) {

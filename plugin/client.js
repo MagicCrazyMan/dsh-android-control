@@ -363,15 +363,19 @@ window.__ModuleLoader__.load({
           })
           const isHevc = meta.codec.startsWith('hvc1.') || meta.codec.startsWith('hev1.')
           const description = meta.description ? base64ToBytes(meta.description) : null
-          // With an avcC description Chrome expects length-prefixed chunks; that
-          // path works with hardware AVC decoders that reject in-band SPS/PPS.
-          const avcc = !isHevc && description !== null && !avcNoDescriptionRef.current
+          // With avcC/hvcC the decoder expects length-prefixed chunks and gets
+          // its parameter sets out of band; that path works with hardware
+          // decoders that reject in-band parameter sets.
+          const avcc = description !== null && !avcNoDescriptionRef.current
           avcCRefUsed.current = avcc
-          decoder.configure(isHevc
-            ? { codec: meta.codec, optimizeForLatency: true }
-            : avcc
-              ? { codec: meta.codec, description, optimizeForLatency: true }
-              : { codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
+          if (avcc) {
+            decoder.configure({ codec: meta.codec, description, optimizeForLatency: true })
+          } else if (isHevc) {
+            // Annex-B fallback: in-band parameter sets live in the bitstream.
+            decoder.configure({ codec: meta.codec.replace(/^hvc1\./, 'hev1.'), optimizeForLatency: true })
+          } else {
+            decoder.configure({ codec: meta.codec, avc: { format: 'annexb' }, optimizeForLatency: true })
+          }
           setStatus(`等待关键帧…（${isHevc ? 'H.265' : 'H.264'}）`)
           // Never sit on a blank panel forever: if no frame arrives, retry.
           watchdog = setTimeout(() => {
