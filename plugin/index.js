@@ -314,6 +314,7 @@ export function apply(ctx) {
         diag({ event: 'route-open' })
         let started = false
         let sentPackets = 0
+        let sentBytes = 0
         let sentKey = false
         const pending = []
         const unsubscribe = scrcpy.subscribe((event) => {
@@ -355,6 +356,7 @@ export function apply(ctx) {
             res.write(event.header)
             res.write(event.payload)
             sentPackets += 1
+            sentBytes += 12 + event.payload.length
             if (!event.config && event.key && !sentKey) {
               sentKey = true
               diag({ event: 'route-key', sentPackets })
@@ -362,7 +364,7 @@ export function apply(ctx) {
           }
         }, requestedCodec)
         const closeRoute = () => {
-          diag({ event: 'route-close', sentPackets, sentKey })
+          diag({ event: 'route-close', sentPackets, sentBytes, sentKey })
           unsubscribe()
         }
         req.on('close', closeRoute)

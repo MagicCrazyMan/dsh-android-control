@@ -283,6 +283,8 @@ window.__ModuleLoader__.load({
         let ready = false
         let fpsTimer = null
         let watchdog = null
+        let chunkCount = 0
+        let bytesTotal = 0
 
         const fail = (message) => {
           if (cancelled) return
@@ -404,9 +406,18 @@ window.__ModuleLoader__.load({
           }, 6000)
           fpsTimer = setInterval(() => { setFps(frames); frames = 0 }, 1000)
 
+          const heartbeat = setInterval(() => {
+            if (cancelled || ready) return
+            reportDiag({ event: 'h264-wait', chunks: chunkCount, bytes: bytesTotal, buffered: buffer.length })
+          }, 1000)
           for (;;) {
             const { value, done } = await reader.read()
             if (done || cancelled) break
+            chunkCount += 1
+            bytesTotal += value.length
+            if (chunkCount <= 8) {
+              reportDiag({ event: 'h264-chunk', n: chunkCount, len: value.length, buffered: buffer.length })
+            }
             buffer = concatBytes(buffer, value)
             if (buffer.length > 16 * 1024 * 1024) buffer = new Uint8Array(0)
             for (;;) {
@@ -462,6 +473,7 @@ window.__ModuleLoader__.load({
           controller.abort()
           if (fpsTimer !== null) clearInterval(fpsTimer)
           if (watchdog !== null) clearTimeout(watchdog)
+          if (typeof heartbeat !== 'undefined' && heartbeat !== null) clearInterval(heartbeat)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
         }
       }, [open, mode, reload, codec])
