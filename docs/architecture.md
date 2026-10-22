@@ -107,6 +107,59 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
   收起面板时 abort，服务端收到 `close` 后订阅者清零，采集停止。
 - 图标以 data URL 内联，避免额外请求；插件清单图标用 `icon.webp`。
 
+## 低延迟视频（scrcpy H.264）
+
+MJPEG 的手感瓶颈是 `screencap`（约 330 ms/帧），编码再快也没用。高清画面改成
+scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
+
+```
+浏览器 canvas ◀ VideoDecoder ◀ GET /android/live.h264 ◀ ScrcpyStream
+                                                        │
+        adb forward tcp:0 ◀ localabstract @scrcpy_<id> ◀ scrcpy-server（app_process）
+```
+
+### 服务端生命周期
+
+1. `adb push` 把 `assets/scrcpy-server-v5.0.1.jar` 推到
+   `/data/local/tmp/dsh-android-control-scrcpy.jar`（每次启动都推，原因见下）；
+2. `adb shell CLASSPATH=<jar> app_process / com.genymobile.scrcpy.Server 5.0.1 ...`
+   启动服务端（`audio=false control=false tunnel_forward=true`）；
+3. 轮询设备 `/proc/net/unix`，等 `@scrcpy_<scid>` 出现；
+4. `adb forward tcp:0 localabstract:scrcpy_<scid>` 拿到宿主机端口，连 TCP；
+5. 解析握手与视频包，广播给所有查看者；最后一个查看者离开时关闭 socket，
+   服务端进程随之退出，再清理 forward。
+
+### 线协议（v5.0.1）
+
+视频 socket 上的顺序是：
+
+1. 1 字节 dummy（`send_dummy_byte`）；
+2. 64 字节设备名（UTF-8，零填充）；
+3. 4 字节 codec id（`h264` = 0x68323634）；
+4. 12 字节包头循环：
+   - 首字节最高位为 1 → session 包：宽、高各 4 字节，无负载；
+   - 否则是媒体包：u64 PTS（bit62 = config，bit61 = key frame）+ u32 长度 + 负载。
+
+config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个字节生成
+`avc1.PPCCLL` 交给 `VideoDecoder.configure({ avc: { format: 'annexb' } })`。
+
+### 三个坑
+
+- **`scid` 是十六进制**：`Options.java` 用 `Integer.parseInt(value, 0x10)` 解析，
+  socket 名再 `%08x`。用十进制拼接会连到一个不存在的抽象 socket，表现为
+  “连接成功但没有数据”。
+- **`adb forward` 会先接受 TCP**：目标抽象 socket 还没创建时，adb 也会接受连接再
+  立刻关闭，客户端看起来像静默超时。必须先确认 `@scrcpy_<scid>` 已出现。
+- **服务端会删自己的 jar**：`CleanUp` 子进程启动时 `unlinkSelf()`，所以 jar 不能
+  复用，每次启动都要重新 push。
+
+### 客户端
+
+- 先读一行 JSON 元数据（`{v, codec, width, height}`），再按 12 字节包头切包；
+- 把 config 包拼到下一个关键帧前面，作为 `type: 'key'` 的 `EncodedVideoChunk` 送入；
+- 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
+- 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
+
 ## 状态与文件
 
 | 路径 | 内容 |
@@ -118,7 +171,9 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
 ## 设计取舍
 
 - **只依赖 adb**：无 root、无端上进程；换机只改 vendor id / serial。
-- **不用 scrcpy 做控制闭环**：版本耦合和常驻进程都是新的故障源；截图 + `input` 足够 agent 决策。
-  实时画面先用 MJPEG，后续可换 scrcpy 的 H.264 提升帧率与真关屏。
+- **控制仍走 adb `input`**：scrcpy 的控制通道会引入另一个协议和版本耦合；
+  截图 + `input` 对 agent 已经够用，scrcpy 只负责视频。
+- **视频先 MJPEG、后 H.264**：MJPEG 零依赖、任何浏览器都能看，作为省流/回退路径保留；
+  H.264 走 WebCodecs 换取帧率和跟手感。
 - **归一化坐标**：比“相信帧尺寸元数据”更稳，踩过一次坑（ffmpeg 兜底没回填尺寸导致缩放为 1）。
 - **路由放在 `ctx.inject` 作用域**：与 DSH 的服务启动顺序解耦。

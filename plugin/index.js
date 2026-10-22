@@ -14,6 +14,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AndroidController } from './lib/device.js'
 import { MirrorHub } from './lib/live.js'
+import { ScrcpyStream, SCRCPY_VERSION } from './lib/scrcpy.js'
 import { createAndroidTools } from './lib/tools.js'
 
 export const name = 'android-control'
@@ -28,6 +29,8 @@ const MIRROR_PATH = '/android/live.mjpg'
 const TAP_PATH = '/android/tap'
 /** Same-origin swipe endpoint used by the panel's drag gestures. */
 const SWIPE_PATH = '/android/swipe'
+/** Same-origin low-latency H.264 stream (scrcpy server). */
+const H264_PATH = '/android/live.h264'
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
 
@@ -161,6 +164,13 @@ export function apply(ctx) {
       logger: ctx.logger,
       onFrameMeta: meta => { void controller.recordMirrorState(meta) },
     })
+    const scrcpy = new ScrcpyStream(controller, {
+      jarPath: new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url).pathname,
+      logger: ctx.logger,
+      maxSize: controller.config.scrcpyMaxSize,
+      bitRate: controller.config.scrcpyBitRate,
+      maxFps: controller.config.scrcpyMaxFps,
+    })
     const register = (route, label) => scope.effect(() => {
       try {
         const dispose = webServer.register(route)
@@ -246,6 +256,58 @@ export function apply(ctx) {
         }
       },
     }, `android-control: POST ${TAP_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: H264_PATH,
+      handler: (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/octet-stream' }).end()
+          return
+        }
+        let started = false
+        const pending = []
+        const unsubscribe = scrcpy.subscribe((event) => {
+          if (res.writableEnded || res.destroyed) return
+          if (event.type === 'error') {
+            res.destroy()
+            return
+          }
+          if (!started) {
+            if (event.type !== 'meta') {
+              if (event.type === 'packet') pending.push(event)
+              return
+            }
+            started = true
+            res.writeHead(200, {
+              'content-type': 'application/octet-stream',
+              'cache-control': 'no-store',
+              'pragma': 'no-cache',
+              'x-accel-buffering': 'no',
+              connection: 'keep-alive',
+            })
+            res.write(`${JSON.stringify({ v: 1, codec: event.codec, width: event.width, height: event.height })}\n`)
+            for (const packet of pending) {
+              res.write(packet.header)
+              res.write(packet.payload)
+            }
+            pending.length = 0
+            return
+          }
+          if (event.type === 'packet') {
+            res.write(event.header)
+            res.write(event.payload)
+          }
+        })
+        req.on('close', unsubscribe)
+        res.on('close', unsubscribe)
+      },
+    }, `android-control: GET ${H264_PATH}`)
 
     register({
       kind: 'exact',

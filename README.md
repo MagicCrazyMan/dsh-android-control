@@ -5,7 +5,7 @@
 - 无需 root，手机上不常驻任何 agent 进程
 - 11 个 `android_*` 工具 + 内置 `android-control` skill
 - 首次配对后自动重连：USB 优先、Wi-Fi 兜底（含重启后自动恢复无线）
-- 右下角悬浮面板可实时看画面、点击回控
+- 右下角悬浮面板：H.264 高清流（30–60 fps，WebCodecs 解码）、点击/拖拽回控
 - 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
 
 ```
@@ -26,6 +26,8 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
   lib/tools.js          11 个模型工具的 schema 与实现
   lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
+  lib/scrcpy.js         低延迟 H.264 流（scrcpy-server 生命周期与协议解析）
+  assets/               随包分发的 scrcpy-server v5.0.1（Apache-2.0）
   lib/skill.md          模型侧技能说明（按需加载）
   locale/{en,zh}.json   插件显示名与描述
   README.md             插件安装、配置、限制（英文）
@@ -98,10 +100,13 @@ CHANGELOG.md
 
 Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打开后：
 
-- **实时画面**：约 2–3 fps 的 540×1200 JPEG，`multipart/x-mixed-replace`
+- **高清画面（默认）**：scrcpy-server 采集 + H.264 编码，浏览器用 WebCodecs
+  解码到 canvas，最高 60 fps、静止画面约 10 fps；面板左下角显示实时帧率
+- **省流回退**：按钮「省流」切到原来的 MJPEG（2–3 fps，Chromium 之外或
+  WebCodecs 不可用时自动回退）
 - **点击回控**：开启后点击画面发送 `tap`，拖动画面发送 `swipe`
   （位移 < 8 px 视为点击，否则按手势时长发送滑动，80–1500 ms）
-- **刷新 / 收起**：收起时用 `AbortController` 中断请求，Host 采集循环随即停止
+- **刷新 / 收起**：收起时中断 `fetch` 并关闭解码器，Host 随即停止采集
 
 实现细节见 [docs/architecture.md](docs/architecture.md)。
 
@@ -134,7 +139,10 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   "maxNodes": 120,
   "wifiEndpoint": "",
   "wirelessFallback": "tcpip",
-  "tcpipPort": 5555
+  "tcpipPort": 5555,
+  "scrcpyMaxSize": 1080,
+  "scrcpyBitRate": 8000000,
+  "scrcpyMaxFps": 60
 }
 ```
 
@@ -152,7 +160,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | `uiautomator dump` | 2.3 s |
 | 无线掉线 → mDNS → 重连 → 首帧 | 1.2 s |
 | 重启 → USB 恢复 → 无线恢复（`tcpip` 兜底） | 68 s / 87 s，全程无人工 |
-| 镜像帧 | 540×1200 JPEG，约 30–100 KB，2–3 fps |
+| 镜像帧（MJPEG 回退） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
+| 高清流（scrcpy H.264） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
 
 ## 已知限制
 
@@ -167,6 +176,11 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - **安全锁屏**（PIN/密码）无法用 adb 解锁；无密码的滑动锁屏可以 `wm dismiss-keyguard`。
   ColorOS 强制 72 小时重输密码，长期自动化建议直接去掉锁屏密码。
 - 首次解锁前（有密码时）`screencap` 返回 0 字节、`/sdcard` 不可访问，必须人工解锁一次。
+- **高清流依赖 scrcpy-server**：jar 随插件分发（734 KB，Apache-2.0），首次使用时
+  push 到 `/data/local/tmp` 并由 `app_process` 启动；服务端启动后会删除自己的 jar，
+  所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则自动回退 MJPEG。
+- **真息屏采集仍未实现**：scrcpy 的 `power_off` 模式可以关屏继续编码，但目前插件
+  只做了镜像；息屏时画面仍会中断。
 
 ## 故障排查
 
@@ -179,6 +193,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
+| 面板黑屏且状态显示「高清流不可用」 | 已自动回退 MJPEG；检查 `android_shell` 里能否运行 `app_process`，或点「省流」直接用 MJPEG |
+| 高清流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
 
 ## 开发
 
@@ -186,7 +202,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 ## 版本
 
-当前 `0.3.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.4.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 

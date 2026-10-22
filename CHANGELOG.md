@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.0] - 2026-10-22
+
+### Added
+
+- 低延迟高清画面：内置 scrcpy-server v5.0.1（Apache-2.0），Host 侧管理
+  push / `adb forward` / 协议解析，浏览器用 WebCodecs 解码 H.264 到 canvas，
+  最高 60 fps。
+- `GET /android/live.h264` 路由：一行 JSON 元数据（codec/宽高）后跟 scrcpy
+  原始视频包，多个查看者共享同一条连接。
+- 面板「省流 / 高清」切换；WebCodecs 不可用或解码失败时自动回退 MJPEG。
+- 配置项 `scrcpyMaxSize`、`scrcpyBitRate`、`scrcpyMaxFps`。
+
+### Fixed
+
+- scrcpy 的 `scid` 参数按十六进制解析：之前用十进制拼接抽象 socket 名，
+  `adb forward` 连到不存在的端点导致握手超时；现在按 hex 生成并等待
+  `@scrcpy_<id>` 真正出现后再连接。
+- scrcpy-server 启动后会删掉自己的 jar（CleanUp 子进程），因此每次启动都重新 push。
+
 ## [0.3.0] - 2026-10-22
 
 ### Added

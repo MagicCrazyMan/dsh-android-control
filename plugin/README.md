@@ -35,7 +35,8 @@ request and the host capture loop stops.
 
 | Route | Purpose |
 |---|---|
-| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream |
+| `GET /android/live.h264` | scrcpy H.264 packets, prefixed by one JSON metadata line |
+| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (省流/fallback) |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |
 | `POST /android/swipe` | `{ normalized: true, fromX, fromY, toX, toY, durationMs }` |
 

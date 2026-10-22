@@ -86,6 +86,12 @@ const DEFAULT_CONFIG = {
   wirelessFallback: 'off',
   /** Port used by the `tcpip` wireless fallback. */
   tcpipPort: 5555,
+  /** Longest edge of the scrcpy H.264 stream. */
+  scrcpyMaxSize: 1080,
+  /** H.264 target bit rate in bits per second. */
+  scrcpyBitRate: 8_000_000,
+  /** H.264 capture frame rate cap. */
+  scrcpyMaxFps: 60,
 }
 
 /** @param {number} ms */
