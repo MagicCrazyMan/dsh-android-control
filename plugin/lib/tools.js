@@ -144,6 +144,7 @@ export function createAndroidTools(ctx, controller, options) {
           const { locked } = await controller.ensureAwake(device.serial)
           const shot = await controller.capture(device.serial)
           const foreground = await controller.foreground(device.serial).catch(() => '')
+          const secure = await controller.secureWindow(device.serial).catch(() => ({ secure: false, window: '' }))
           const agent = agentId(exec)
           let imageWidth = shot.width
           let imageHeight = shot.height
@@ -196,6 +197,10 @@ export function createAndroidTools(ctx, controller, options) {
             } : {},
             ...visionUnsupported ? {
               visionWarning: 'The selected model does not declare image input, so no image block was attached. Switch to a vision model to see the screen.',
+            } : {},
+            ...secure.secure ? {
+              secure: true,
+              secureWarning: `The focused window (${secure.window || 'unknown'}) sets FLAG_SECURE, so protected regions are black in this screenshot. Taps, swipes and keys still reach the phone.`,
             } : {},
           }
           if (!attachment) {

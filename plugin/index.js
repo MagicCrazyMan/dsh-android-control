@@ -41,6 +41,8 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Whether the focused window blocks screen capture (FLAG_SECURE). */
+const SECURE_PATH = '/android/secure'
 /** Long-press → drag: finger down, move, lift (control channel only). */
 const HOLD_PATH = '/android/hold'
 const MOVE_PATH = '/android/move'
@@ -518,6 +520,33 @@ export function apply(ctx) {
         y: Math.min(1, Math.max(0, Number(body.y) || 0)),
       }
     }
+
+    let secureCache = null
+    register({
+      kind: 'exact',
+      path: SECURE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        try {
+          if (secureCache === null || Date.now() - secureCache.at > 1000) {
+            const device = await controller.resolve()
+            const state = await controller.secureWindow(device.serial)
+            secureCache = { at: Date.now(), data: state }
+          }
+          sendJson(res, 200, { ...secureCache.data, at: secureCache.at })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET ${SECURE_PATH}`)
 
     register({
       kind: 'exact',

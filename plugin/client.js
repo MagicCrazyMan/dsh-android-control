@@ -378,6 +378,7 @@ window.__ModuleLoader__.load({
       const [devices, setDevices] = React.useState([])
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
       const [mode, setMode] = React.useState(MODE.loading)
+      const [secureWindow, setSecureWindow] = React.useState(false)
       const [zoom, setZoom] = React.useState(readStoredZoom)
       const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
         x: window.innerWidth - 52 - 20,
@@ -520,6 +521,28 @@ window.__ModuleLoader__.load({
         void resolveDeviceGate()
         return undefined
       }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
+
+      // FLAG_SECURE windows render black in the mirror; surface that state.
+      React.useEffect(() => {
+        if (!open || mode !== MODE.ready) {
+          setSecureWindow(false)
+          return undefined
+        }
+        let cancelled = false
+        const tick = () => {
+          fetch('/android/secure', { cache: 'no-store' })
+            .then(response => (response.ok ? response.json() : null))
+            .then((data) => { if (!cancelled && data) setSecureWindow(data.secure === true) })
+            .catch(() => {})
+        }
+        tick()
+        const timer = setInterval(tick, 2000)
+        timer.unref?.()
+        return () => {
+          cancelled = true
+          clearInterval(timer)
+        }
+      }, [open, mode])
 
       React.useEffect(() => {
         if (hevcSupported === false && codec === 'h265') {
@@ -1540,6 +1563,27 @@ window.__ModuleLoader__.load({
               pointerEvents: 'none',
             },
           }),
+          secureWindow
+            ? h('div', {
+              style: {
+                position: 'absolute',
+                left: 6,
+                right: 6,
+                top: '50%',
+                transform: 'translateY(-50%)',
+                padding: '7px 10px',
+                borderRadius: 8,
+                background: 'rgba(0,0,0,0.62)',
+                border: '1px solid rgba(255,255,255,0.18)',
+                color: '#e6e6e6',
+                font: '11px/1.45 system-ui, sans-serif',
+                textAlign: 'center',
+                pointerEvents: 'none',
+              },
+            },
+              h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '受保护内容'),
+              h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
+            : null,
         ),
         (status !== '' || failed) && mode === MODE.ready
           ? h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },

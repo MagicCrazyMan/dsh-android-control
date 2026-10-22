@@ -283,6 +283,23 @@ export class AndroidController {
   }
 
   /**
+   * Whether the focused window sets FLAG_SECURE (screen capture shows black).
+   * @param {string} serial
+   * @returns {Promise<{ secure: boolean, window: string }>}
+   */
+  async secureWindow(serial) {
+    const dump = await this.shell(serial, 'dumpsys window')
+    const focus = /mCurrentFocus=Window\{([0-9a-f]+) u\d+ ([^ }]+)\}/.exec(dump)
+    if (focus === null) return { secure: false, window: '' }
+    const hash = focus[1]
+    const window = focus[2]
+    // Split the window list into per-window blocks and inspect the focused one.
+    const blocks = dump.split(/\n(?=  Window #\d+ Window\{)/)
+    const block = blocks.find(entry => /^\s*Window #\d+ Window\{/.test(entry) && entry.includes(`Window{${hash} `)) ?? ''
+    return { secure: /\bSECURE\b/.test(block), window }
+  }
+
+  /**
    * The phone's own build serial, used to group its USB and Wi-Fi transports.
    * Falls back to the adb serial when the probe fails or the device is offline.
    * @param {string} serial
