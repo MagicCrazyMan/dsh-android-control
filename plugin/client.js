@@ -313,6 +313,9 @@ window.__ModuleLoader__.load({
                 continue
               }
               if (decoder === null) continue
+              // Never feed media before the parameter sets: a key frame without
+              // SPS/PPS cannot be decoded.
+              if (configBytes === null) continue
               // WebCodecs requires a key frame after configure()/flush().
               if (awaitingKey && !isKey) continue
               if (isKey) awaitingKey = false

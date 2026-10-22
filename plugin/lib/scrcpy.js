@@ -189,7 +189,7 @@ export class ScrcpyStream {
    */
   subscribe(listener, codec = this.codec) {
     const requested = codec === 'h265' ? 'h265' : 'h264'
-    const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true }
+    const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true, helloDone: false }
     this.viewers.add(viewer)
 
     if (this.state === 'idle' || this.state === 'error') {
@@ -229,10 +229,11 @@ export class ScrcpyStream {
       // Replay the current GOP: the decoder gets a key frame plus everything
       // needed to reach the live frame instead of waiting for the next IDR.
       const gop = this.session?.gop
-      if (!viewer.receivedPackets && gop !== null && gop !== undefined && gop.length > 0) {
+      if (viewer.awaitingKey && gop !== null && gop !== undefined && gop.length > 0) {
         for (const packet of gop) viewer.listener(packet)
         viewer.awaitingKey = false
       }
+      viewer.helloDone = true
     } catch {
       this.viewers.delete(viewer)
     }
@@ -536,6 +537,9 @@ export class ScrcpyStream {
   #publish(session, event) {
     if (this.session !== session) return
     for (const viewer of [...this.viewers]) {
+      // Meta and parameter sets must reach the viewer before any media packet,
+      // otherwise a decoder receives a key frame it cannot parse yet.
+      if (!viewer.helloDone) continue
       // A decoder configured from a cached SPS/PPS still needs a key frame
       // before any delta: drop everything until the next IDR.
       if (viewer.awaitingKey) {
