@@ -872,7 +872,13 @@ export class AndroidController {
    * @returns {Promise<{ method: 'adbkeyboard'|'input', characters: number, cleared: boolean }>}
    */
   async inputText(serial, text, options = {}) {
-    const hasKeyboard = (await this.shell(serial, `ime list -s | grep -c ${ADB_KEYBOARD_PACKAGE}`)) !== '0'
+    // Cache the IME probe: panel sync sends one request per composed word.
+    if (this.imeCache === undefined || this.imeCache.serial !== serial || Date.now() - this.imeCache.at > 5000) {
+      const hasKeyboard = (await this.shell(serial, `ime list -s | grep -c ${ADB_KEYBOARD_PACKAGE}`)) !== '0'
+      const current = hasKeyboard ? await this.shell(serial, 'settings get secure default_input_method') : ''
+      this.imeCache = { at: Date.now(), serial, hasKeyboard, current }
+    }
+    const hasKeyboard = this.imeCache.hasKeyboard
     if (options.clear) {
       // ADBKeyboard's ADB_CLEAR_TEXT is unreliable across apps; backspacing from
       // the end of the field works everywhere the field has focus.
@@ -881,9 +887,10 @@ export class AndroidController {
     }
     if (text === '') return { method: hasKeyboard ? 'adbkeyboard' : 'input', characters: 0, cleared: options.clear === true }
     if (hasKeyboard) {
-      const current = await this.shell(serial, 'settings get secure default_input_method')
+      const current = this.imeCache.current
       if (!current.includes(ADB_KEYBOARD_IME)) {
         await this.shell(serial, `ime set ${ADB_KEYBOARD_IME}`)
+        this.imeCache.current = ADB_KEYBOARD_IME
         await sleep(300)
       }
       const segments = text.split('\n')

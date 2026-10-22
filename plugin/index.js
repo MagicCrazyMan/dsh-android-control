@@ -765,16 +765,19 @@ export function apply(ctx) {
           return
         }
         const startedAt = Date.now()
+        // scrcpy's TEXT message uses KeyCharacterMap events, which only cover
+        // ASCII: CJK and emoji must go through ADBKeyboard instead.
+        const asciiOnly = /^[\x20-\x7E\n]*$/.test(text)
         const control = scrcpy.control
         try {
-          if (control !== null && control.ready) {
+          if (control !== null && control.ready && asciiOnly) {
             for (let index = 0; index < backspaces; index += 1) await control.key(67) // KEYCODE_DEL
             if (text !== '') await control.text(text)
             if (submit) await control.key(66) // KEYCODE_ENTER
             sendJson(res, 200, { ok: true, via: 'scrcpy', latencyMs: Date.now() - startedAt })
             return
           }
-          // Fallback: adb input (needs ADBKeyboard for Unicode).
+          // adb path: backspaces via key events, text via ADBKeyboard when needed.
           await controller.exclusive(async () => {
             const device = await controller.resolve()
             await controller.ensureAwake(device.serial)

@@ -894,8 +894,11 @@ window.__ModuleLoader__.load({
           const body = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-          setStatus(`${options.submit === true ? '已提交输入' : '已同步输入'}${timing}`)
+          const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
+          setStatus(`${options.submit === true ? '已提交输入' : '已同步输入'}${method}${timing}`)
         }).catch((error) => {
+          // Keep the baseline in sync with what the phone really received.
+          sentTextRef.current = previous
           setStatus(`输入失败：${error.message}`)
         })
       }, [])
@@ -1704,6 +1707,62 @@ window.__ModuleLoader__.load({
                 }, value)
                 : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
             )),
+          )
+          : null,
+        inputOpen && mode === MODE.ready
+          ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
+            h('input', {
+              type: 'text',
+              value: inputValue,
+              autoFocus: true,
+              spellCheck: false,
+              placeholder: imeState !== null && imeState.editable === true
+                ? '输入框已就绪，键入即同步…'
+                : '输入后点确认发送到手机…',
+              onChange: (event) => {
+                const next = event.target.value
+                setInputValue(next)
+                if (!compositionRef.current) scheduleSync(next)
+              },
+              onCompositionStart: () => { compositionRef.current = true },
+              onCompositionEnd: (event) => {
+                compositionRef.current = false
+                const next = event.currentTarget.value
+                setInputValue(next)
+                scheduleSync(next)
+              },
+              onKeyDown: (event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  submitInput()
+                } else if (event.key === 'Escape') {
+                  closeInputBar()
+                }
+              },
+              style: {
+                flex: 1,
+                minWidth: 0,
+                padding: '4px 8px',
+                borderRadius: 6,
+                border: '1px solid rgba(255,255,255,0.22)',
+                background: '#121212',
+                color: '#e6e6e6',
+                font: '11px/1.6 system-ui, sans-serif',
+                outline: 'none',
+              },
+            }),
+            h(ToolButton, {
+              label: '确认',
+              title: '发送到手机并回车',
+              style: { padding: '4px 8px' },
+              onClick: submitInput,
+            }),
+            h(ToolButton, {
+              label: '×',
+              title: '关闭输入',
+              style: { padding: '4px 7px' },
+              onClick: closeInputBar,
+            }),
           )
           : null,
         mode !== MODE.ready
