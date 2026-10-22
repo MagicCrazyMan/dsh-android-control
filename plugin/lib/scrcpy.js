@@ -224,6 +224,13 @@ export class ScrcpyStream {
         header.writeUInt32BE(payload.length, 8)
         viewer.listener({ type: 'packet', header, payload })
       }
+      // Replay the current GOP: the decoder gets a key frame plus everything
+      // needed to reach the live frame instead of waiting for the next IDR.
+      const gop = this.session?.gop
+      if (!viewer.receivedPackets && gop !== null && gop !== undefined && gop.length > 0) {
+        for (const packet of gop) viewer.listener(packet)
+        viewer.awaitingKey = false
+      }
     } catch {
       this.viewers.delete(viewer)
     }
@@ -311,6 +318,11 @@ export class ScrcpyStream {
       stage: 'dummy',
       meta: null,
       deviceName: null,
+      // The last key frame plus the deltas after it, so a viewer that joins
+      // mid-GOP can start decoding immediately instead of waiting for the next
+      // key frame (the encoder may not produce one for many seconds).
+      gop: null,
+      gopBytes: 0,
     }
     this.session = session
     try {
@@ -463,7 +475,25 @@ export class ScrcpyStream {
       const headerCopy = Buffer.from(header)
       session.buffer = session.buffer.subarray(12 + size)
       const flags = headerCopy.readBigUInt64BE(0)
-      if ((flags & PACKET_FLAG_CONFIG) !== 0n) {
+      const event = {
+        type: 'packet',
+        header: headerCopy,
+        payload,
+        config: (flags & PACKET_FLAG_CONFIG) !== 0n,
+        key: (flags & PACKET_FLAG_KEY) !== 0n,
+        pts: flags & PTS_MASK,
+      }
+      if (!event.config) {
+        if (event.key) {
+          session.gop = []
+          session.gopBytes = 0
+        }
+        if (session.gop !== null && session.gopBytes < 6 * 1024 * 1024) {
+          session.gop.push(event)
+          session.gopBytes += size
+        }
+      }
+      if (event.config) {
         session.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
         session.meta.config = Buffer.from(payload)
         if (this.codec === 'h265') {
@@ -474,7 +504,7 @@ export class ScrcpyStream {
           if (parsed !== null) session.meta.codec = parsed.codec
         }
       }
-      this.#publish(session, headerCopy, payload)
+      this.#publish(session, event)
     }
   }
 
@@ -483,17 +513,8 @@ export class ScrcpyStream {
    * @param {Buffer} header 12-byte scrcpy header.
    * @param {Buffer} payload encoded frame.
    */
-  #publish(session, header, payload) {
+  #publish(session, event) {
     if (this.session !== session) return
-    const flags = header.readBigUInt64BE(0)
-    const event = {
-      type: 'packet',
-      header,
-      payload,
-      config: (flags & PACKET_FLAG_CONFIG) !== 0n,
-      key: (flags & PACKET_FLAG_KEY) !== 0n,
-      pts: flags & PTS_MASK,
-    }
     for (const viewer of [...this.viewers]) {
       // A decoder configured from a cached SPS/PPS still needs a key frame
       // before any delta: drop everything until the next IDR.
@@ -503,6 +524,7 @@ export class ScrcpyStream {
       }
       try {
         viewer.listener(event)
+        viewer.receivedPackets = true
         if (event.config) viewer.configSent = true
       } catch {
         this.viewers.delete(viewer)

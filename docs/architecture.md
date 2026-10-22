@@ -160,9 +160,10 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   `session` 对象里；start/stop 走同一条串行队列，新旧流不会并发。
   早期版本里旧 `#cleanup` 会重置新流的解析状态并误杀新服务端，表现为
   「有数据但黑屏」。
-- 服务端参数加 `video_codec_options=i-frame-interval=1`：每个查看者只从下一个
-  关键帧开始转发（WebCodecs 要求 configure 后先喂 key frame），1 秒的间隔把
-  等待上限压到 1 秒；否则默认 10 秒内不开新 GOP。
+- 每个查看者只从关键帧开始转发（WebCodecs 要求 configure 后先喂 key frame）；
+  为此每条流缓存当前 GOP（key + 后续 delta，上限 6 MB），新查看者订阅时先
+  回放它，立刻就能解码到当前画面。实测该机在静态画面下 GOP 长达约 19 秒，
+  仅靠 `i-frame-interval` 参数不生效。
 - 清理服务端时用 `pkill -f 'scid=<该流的 scid>'`，避免误杀刚启动的新流。
 
 ### 三个坑
