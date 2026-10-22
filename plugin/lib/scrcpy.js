@@ -128,6 +128,49 @@ export function hevcCodecString(payload) {
 }
 
 /**
+ * Split an Annex-B byte stream into NAL units (without start codes).
+ * @param {Uint8Array} payload
+ * @returns {Uint8Array[]}
+ */
+export function splitAnnexB(payload) {
+  const units = []
+  let start = -1
+  for (let index = 0; index + 2 < payload.length; index += 1) {
+    let next = -1
+    if (payload[index] === 0 && payload[index + 1] === 0) {
+      if (payload[index + 2] === 1) next = index + 3
+      else if (payload[index + 2] === 0 && payload[index + 3] === 1) next = index + 4
+    }
+    if (next < 0) continue
+    if (start >= 0) units.push(payload.subarray(start, index))
+    start = next
+    index = next - 1
+  }
+  if (start >= 0 && start < payload.length) units.push(payload.subarray(start))
+  return units.filter(unit => unit.length > 0)
+}
+
+/**
+ * Build an AVCDecoderConfigurationRecord (avcC) from an Annex-B SPS/PPS config
+ * packet, so browsers whose AVC decoder is hardware-backed can be configured
+ * without relying on in-band parameter sets.
+ * @param {Uint8Array} payload
+ * @returns {Buffer|null}
+ */
+export function avcCFromConfig(payload) {
+  const units = splitAnnexB(payload)
+  const sps = units.find(unit => (unit[0] & 0x1f) === 7)
+  const pps = units.find(unit => (unit[0] & 0x1f) === 8)
+  if (sps === undefined || pps === undefined || sps.length < 4) return null
+  return Buffer.concat([
+    Buffer.from([1, sps[1], sps[2], sps[3], 0xff, 0xe1, (sps.length >> 8) & 0xff, sps.length & 0xff]),
+    Buffer.from(sps),
+    Buffer.from([1, (pps.length >> 8) & 0xff, pps.length & 0xff]),
+    Buffer.from(pps),
+  ])
+}
+
+/**
  * One shared scrcpy video stream.
  *
  * Lifecycle is serialized through `#enqueue` so that stopping a stream and
@@ -217,7 +260,13 @@ export class ScrcpyStream {
     if (this.meta === null || viewer.metaSent) return
     viewer.metaSent = true
     try {
-      viewer.listener({ type: 'meta', codec: this.meta.codec, width: this.meta.width, height: this.meta.height })
+      viewer.listener({
+        type: 'meta',
+        codec: this.meta.codec,
+        width: this.meta.width,
+        height: this.meta.height,
+        description: this.meta.description ?? null,
+      })
       if (this.meta.config !== null && !viewer.configSent) {
         viewer.configSent = true
         const payload = this.meta.config
@@ -523,6 +572,7 @@ export class ScrcpyStream {
         } else {
           const parsed = codecStringFromConfig(payload)
           if (parsed !== null) session.meta.codec = parsed.codec
+          session.meta.description = avcCFromConfig(payload)
         }
       }
       this.#publish(session, event)

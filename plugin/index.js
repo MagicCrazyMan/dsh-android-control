@@ -304,7 +304,14 @@ export function apply(ctx) {
               'x-accel-buffering': 'no',
               connection: 'keep-alive',
             })
-            res.write(`${JSON.stringify({ v: 1, codec: event.codec, width: event.width, height: event.height })}\n`)
+            res.write(`${JSON.stringify({
+              v: 1,
+              codec: event.codec,
+              width: event.width,
+              height: event.height,
+              // avcC for H.264: lets hardware-backed decoders skip in-band SPS/PPS.
+              description: event.description ? Buffer.from(event.description).toString('base64') : null,
+            })}\n`)
             for (const packet of pending) {
               res.write(packet.header)
               res.write(packet.payload)

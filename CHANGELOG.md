@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.5] - 2026-10-22
+
+### Fixed
+
+- H.264 黑屏（H.265 正常）：改为在 JSON 元数据里下发 avcC
+  `description`，客户端用 AVCC（长度前缀）喂硬件 AVC 解码器，不再依赖
+  in-band SPS/PPS；若该模式仍失败，自动退回 Annex-B 模式再试。
+  H.265 仍走 Annex-B（WebCodecs 未提供参数字典时按 Annex-B 处理）。
+
 ## [0.5.4] - 2026-10-22
 
 ### Fixed
