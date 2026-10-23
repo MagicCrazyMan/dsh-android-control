@@ -55,6 +55,7 @@ window.__ModuleLoader__.load({
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
+    const WAKE_URL = '/android/wake'
     const HOLD_URL = '/android/hold'
     const MOVE_URL = '/android/move'
     const RELEASE_URL = '/android/release'
@@ -980,6 +981,26 @@ window.__ModuleLoader__.load({
         sendTextDelta(inputValue, { submit: true })
       }, [inputValue, sendTextDelta])
 
+      const sendWake = React.useCallback(() => {
+        setStatus('发送唤醒…')
+        fetch(WAKE_URL, { method: 'POST' })
+          .then(async (response) => {
+            const body = await response.json().catch(() => ({}))
+            if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+            const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+            if (body.locked === true) {
+              setStatus(`设备已唤醒，但仍停留在安全锁屏（需要在手机上解锁）${timing}`)
+            } else {
+              setStatus(`已唤醒屏幕，画面会自动恢复${timing}`)
+            }
+            // Keep the existing session: the server sends an IDR every second
+            // (i-frame-interval=1), so frames resume without a reconnect.
+            // Only restart when the stream had already given up.
+            if (failed) setReload(value => value + 1)
+          })
+          .catch((error) => setStatus(`唤醒失败：${error.message}`))
+      }, [failed])
+
       const sendTap = React.useCallback((x, y, localX, localY) => {
         setMarker({ x: localX, y: localY })
         setStatus('发送点击…')
@@ -1436,6 +1457,46 @@ window.__ModuleLoader__.load({
         },
           h(Icon, { size: 18 }),
           h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
+          h('button', {
+            type: 'button',
+            title: '唤醒屏幕（息屏后重新点亮）',
+            'aria-label': '唤醒屏幕',
+            onClick: sendWake,
+            style: {
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              color: '#c8c8c8',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            },
+          },
+          h('svg', {
+            width: 13,
+            height: 13,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': true,
+          },
+            h('circle', { cx: 12, cy: 12, r: 4 }),
+            h('line', { x1: 12, y1: 2, x2: 12, y2: 4 }),
+            h('line', { x1: 12, y1: 20, x2: 12, y2: 22 }),
+            h('line', { x1: 2, y1: 12, x2: 4, y2: 12 }),
+            h('line', { x1: 20, y1: 12, x2: 22, y2: 12 }),
+            h('line', { x1: 4.9, y1: 4.9, x2: 6.3, y2: 6.3 }),
+            h('line', { x1: 17.7, y1: 17.7, x2: 19.1, y2: 19.1 }),
+            h('line', { x1: 4.9, y1: 19.1, x2: 6.3, y2: 17.7 }),
+            h('line', { x1: 17.7, y1: 6.3, x2: 19.1, y2: 4.9 }),
+          )),
           h('button', {
             type: 'button',
             title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',

@@ -41,6 +41,8 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Wake the screen and dismiss a non-secure keyguard. */
+const WAKE_PATH = '/android/wake'
 /** Current text of the focused editable field (for panel sync). */
 const FIELD_PATH = '/android/field'
 /** Whether the focused window blocks screen capture (FLAG_SECURE). */
@@ -522,6 +524,31 @@ export function apply(ctx) {
         y: Math.min(1, Math.max(0, Number(body.y) || 0)),
       }
     }
+
+    register({
+      kind: 'exact',
+      path: WAKE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        const startedAt = Date.now()
+        try {
+          let state = null
+          await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            state = await controller.ensureAwake(device.serial)
+          })
+          // A woken screen should produce frames again; nudge the encoder by
+          // keeping the existing session (i-frame-interval=1 already forces IDRs).
+          sendJson(res, 200, { ok: true, locked: state?.locked === true, latencyMs: Date.now() - startedAt })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${WAKE_PATH}`)
 
     register({
       kind: 'exact',
