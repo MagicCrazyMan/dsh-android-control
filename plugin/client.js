@@ -1499,6 +1499,43 @@ window.__ModuleLoader__.load({
           )),
           h('button', {
             type: 'button',
+            title: '刷新视频流',
+            'aria-label': '刷新视频流',
+            onClick: () => {
+              setFrame(null)
+              setFailed(false)
+              setReload(value => value + 1)
+            },
+            style: {
+              width: 24,
+              height: 24,
+              padding: 0,
+              borderRadius: 6,
+              border: 'none',
+              background: 'transparent',
+              color: '#c8c8c8',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            },
+          },
+          h('svg', {
+            width: 13,
+            height: 13,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': true,
+          },
+            h('path', { d: 'M21 12a9 9 0 1 1-3.5-7.1' }),
+            h('polyline', { points: '21 3 21 9 15 9' }),
+          )),
+          h('button', {
+            type: 'button',
             title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',
             'aria-label': '切换设备',
             onClick: () => {
@@ -1909,11 +1946,6 @@ window.__ModuleLoader__.load({
               setGesture(null)
               setView(view === VIEW.video ? VIEW.image : VIEW.video)
             },
-          }),
-          h(ToolButton, {
-            label: '刷新',
-            style: { flex: 1, padding: '4px 0' },
-            onClick: () => { setFrame(null); setFailed(false); setReload(value => value + 1) },
           }),
           h(ToolButton, {
             label: '详细信息',
