@@ -562,6 +562,10 @@ window.__ModuleLoader__.load({
         let socket = null
         let decoder = null
         let configBytes = null
+        /** Canvas authority: the size the server encoded (some decoders report
+         *  a different display size, e.g. a 16:9 1280x720 surface for HEVC). */
+        let streamSize = null
+        let sizeWarned = false
         let prependConfig = true
         let awaitingKey = true
         let lastPts = -1
@@ -611,14 +615,39 @@ window.__ModuleLoader__.load({
         const drawFrame = (frame) => {
           const canvas = canvasRef.current
           if (canvas === null) return
-          if (canvas.width !== frame.displayWidth || canvas.height !== frame.displayHeight) {
-            canvas.width = frame.displayWidth
-            canvas.height = frame.displayHeight
+          // A decoder that reports a different surface size must be drawn 1:1:
+          // stretching it into the stream size would distort the picture.
+          const mismatched = streamSize !== null
+            && (frame.displayWidth !== streamSize.width || frame.displayHeight !== streamSize.height)
+          const width = mismatched || streamSize === null ? frame.displayWidth : streamSize.width
+          const height = mismatched || streamSize === null ? frame.displayHeight : streamSize.height
+          if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width
+            canvas.height = height
           }
           const context = canvas.getContext('2d')
-          if (context !== null) context.drawImage(frame, 0, 0)
+          if (context !== null) context.drawImage(frame, 0, 0, width, height)
+          if (mismatched && !sizeWarned) {
+            sizeWarned = true
+            setStatus('解码器输出尺寸与视频流不一致，建议改用 H.264')
+          }
+          if (streamSize !== null && (frame.displayWidth !== streamSize.width || frame.displayHeight !== streamSize.height)) {
+            reportDiag({
+              event: 'h264-frame-size-mismatch',
+              streamWidth: streamSize.width,
+              streamHeight: streamSize.height,
+              frameWidth: frame.displayWidth,
+              frameHeight: frame.displayHeight,
+            })
+          }
           if (!ready) {
-            reportDiag({ event: 'h264-frame', width: frame.displayWidth, height: frame.displayHeight })
+            reportDiag({
+              event: 'h264-frame',
+              width: frame.displayWidth,
+              height: frame.displayHeight,
+              canvasWidth: width,
+              canvasHeight: height,
+            })
             ready = true
             h264RetriesRef.current = 0
             h265RetriesRef.current = 0
@@ -631,9 +660,12 @@ window.__ModuleLoader__.load({
         const onMeta = (meta) => {
           reportDiag({ event: 'h264-meta', codec: meta.codec, description: Boolean(meta.description), width: meta.width, height: meta.height })
           const canvas = canvasRef.current
-          if (canvas !== null) {
-            canvas.width = meta.width
-            canvas.height = meta.height
+          if (Number.isFinite(meta.width) && Number.isFinite(meta.height) && meta.width > 0 && meta.height > 0) {
+            streamSize = { width: meta.width, height: meta.height }
+          }
+          if (canvas !== null && streamSize !== null) {
+            canvas.width = streamSize.width
+            canvas.height = streamSize.height
           }
           decoder = new VideoDecoder({
             output: (frame) => {
@@ -651,7 +683,13 @@ window.__ModuleLoader__.load({
           const avcc = description !== null && !avcNoDescriptionRef.current
           avcCRefUsed.current = avcc
           if (avcc) {
-            decoder.configure({ codec: meta.codec, description, optimizeForLatency: true })
+            decoder.configure({
+              codec: meta.codec,
+              description,
+              // Some decoders pick a default surface size without these hints.
+              ...(streamSize === null ? {} : { codedWidth: streamSize.width, codedHeight: streamSize.height }),
+              optimizeForLatency: true,
+            })
           } else if (isHevc) {
             decoder.configure({ codec: meta.codec.replace(/^hvc1\./, 'hev1.'), optimizeForLatency: true })
           } else {
