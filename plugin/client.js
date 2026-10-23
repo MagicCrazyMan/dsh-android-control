@@ -412,6 +412,8 @@ window.__ModuleLoader__.load({
       const inputOpenRef = React.useRef(false)
       const autoInputRef = React.useRef(false)
       React.useEffect(() => { inputOpenRef.current = inputOpen }, [inputOpen])
+      const inputValueRef = React.useRef('')
+      React.useEffect(() => { inputValueRef.current = inputValue }, [inputValue])
       React.useEffect(() => () => {
         if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
         if (imePollRef.current !== null) clearTimeout(imePollRef.current)
@@ -844,6 +846,24 @@ window.__ModuleLoader__.load({
         setInputOpen(false)
       }, [])
 
+      const loadFieldText = React.useCallback(async () => {
+        try {
+          const response = await fetch('/android/field', { cache: 'no-store' })
+          if (!response.ok) return
+          const data = await response.json()
+          if (data.found !== true || data.masked === true) return
+          const text = typeof data.text === 'string' ? data.text : ''
+          if (text === '' || inputValueRef.current !== '') return
+          // Empty fields expose their placeholder as text; skip those.
+          if (/^(搜索|请输入|输入|Search|Type|Enter|Message|说点什么|备注|添加)/i.test(text) || /(…|\.\.\.)$/.test(text)) return
+          setInputValue(text)
+          sentTextRef.current = text
+          setStatus(`已载入输入框内容（${[...text].length} 字）`)
+        } catch {
+          // Prefill is best effort.
+        }
+      }, [])
+
       const refreshIme = React.useCallback(async (attempt = 0) => {
         try {
           const response = await fetch('/android/ime', { cache: 'no-store' })
@@ -851,7 +871,10 @@ window.__ModuleLoader__.load({
           const data = await response.json()
           setImeState(data)
           if (data.editable === true) {
-            if (!inputOpenRef.current) openInputBar(true)
+            if (!inputOpenRef.current) {
+              openInputBar(true)
+              void loadFieldText()
+            }
             setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
             return
           }
@@ -867,7 +890,7 @@ window.__ModuleLoader__.load({
         } catch {
           // Detection is best effort; the input button stays available.
         }
-      }, [closeInputBar, openInputBar])
+      }, [closeInputBar, loadFieldText, openInputBar])
 
       const scheduleImeCheck = React.useCallback(() => {
         if (imePollRef.current !== null) clearTimeout(imePollRef.current)
@@ -1422,6 +1445,7 @@ window.__ModuleLoader__.load({
                   return
                 }
                 openInputBar(false)
+                void loadFieldText()
                 void refreshIme()
               },
               style: {

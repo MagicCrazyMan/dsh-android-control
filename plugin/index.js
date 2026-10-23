@@ -41,6 +41,8 @@ const WS_PATH = '/android/live.ws'
 const INFO_PATH = '/android/info'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Current text of the focused editable field (for panel sync). */
+const FIELD_PATH = '/android/field'
 /** Whether the focused window blocks screen capture (FLAG_SECURE). */
 const SECURE_PATH = '/android/secure'
 /** Long-press → drag: finger down, move, lift (control channel only). */
@@ -520,6 +522,28 @@ export function apply(ctx) {
         y: Math.min(1, Math.max(0, Number(body.y) || 0)),
       }
     }
+
+    register({
+      kind: 'exact',
+      path: FIELD_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (rejected(connection, req, res)) return
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        try {
+          const device = await controller.resolve()
+          sendJson(res, 200, await controller.focusedFieldText(device.serial))
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET ${FIELD_PATH}`)
 
     let secureCache = null
     register({
