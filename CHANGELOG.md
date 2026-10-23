@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.12.0] - 2026-10-23
+
+### Added
+
+- 面板输入条会读取手机当前聚焦输入框的内容并填入（`GET /android/field`），
+  作为同步输入的基线；密码框与占位提示不会载入，且只在面板输入框为空时载入。
+- 可编辑控件识别扩展为 `EditText` / `AutoCompleteTextView` / `SearchAutoComplete`，
+  `android_ui` 也能正确标记搜索框等控件。
+
 ## [0.11.2] - 2026-10-23
 
 ### Fixed
