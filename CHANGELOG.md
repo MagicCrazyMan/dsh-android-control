@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.4] - 2026-11-23
+
+### Fixed
+
+- 面板识别不到设备（`android_*` 工具却正常）：插件仍在调用 DSH 0.2.2 已移除的
+  `connection.requestRejection`，调用抛错后被 fail-closed 成空 403，导致
+  `/android/devices`、`/android/info`、`/android/live.mjpg`、`/android/live.ws`
+  等面板路由全部失效。鉴权改由 webServer 的 `required` 路由策略 +
+  `webserver/authorize` 统一完成，handler 不再重复跑 Host/Origin fence。
+  与反向代理 / 域名入口无关。
+
 ## [0.12.3] - 2026-10-23
 
 ### Changed
