@@ -89,10 +89,15 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 - `GET /android/live.mjpg`：`multipart/x-mixed-replace`，每帧带 `content-length`；
   设置 `x-accel-buffering: no` 以防止反向代理缓冲。
 - `POST /android/tap`：`{normalized: true, x, y}`，0..1 坐标。
-- 两者都先过 `connection.requestRejection(req)`（Host/Origin fence + 会话 Cookie），
-  未认证返回 401；这不是新端口，也不绕过 DSH 的鉴权。
+- 鉴权由 DSH 的 web carrier 统一完成：`webServer.register`/`registerUpgrade` 的每条路由
+  默认 `auth: 'required'`，投递到 handler 前会跑 `webserver/authorize`，由 connection
+  服务做 Host/Origin fence + 会话 Cookie 校验，未认证请求在 handler 之前就被拒（401/403）。
+  **handler 里不要再自己跑 fence**：旧的 `connection.requestRejection(req)` 已在
+  DSH 0.2.2（2026-11-12，commit 71753fdf91）移除，调用会抛错；插件曾 catch 后返回 403，
+  表现为「手机明明连着，面板却识别不到设备」。这不是新端口，也不绕过 DSH 的鉴权。
 - 路由注册放在 `ctx.inject(['webServer','connection'], …)` 里：插件可能在服务就绪前激活，
-  一次性 `ctx.get()` 会静默跳过（曾导致重启后路由 404）。
+  一次性 `ctx.get()` 会静默跳过（曾导致重启后路由 404）；`connection` 必须在依赖里，
+  否则 `webserver/authorize` 没有 admission provider，路由会一律 503。
 
 ### 坐标
 

@@ -165,27 +165,6 @@ function devicePoint(frame, x, y, normalized) {
 }
 
 /**
- * Apply the Harness request-trust fence (Host/Origin + authenticated session).
- * Fails closed when the connection service rejects or throws.
- * @param {object} connection
- * @param {import('node:http').IncomingMessage} req
- * @param {import('node:http').ServerResponse} res
- * @returns {boolean} whether the response was already written as a rejection.
- */
-function rejected(connection, req, res) {
-  let status
-  try {
-    status = connection.requestRejection(req)
-  } catch {
-    status = 403
-  }
-  if (status === undefined) return false
-  res.statusCode = status
-  res.end()
-  return true
-}
-
-/**
  * Install the Android tools, skill and prompt guidance.
  * @param {import('@deepseek-ai/cordis').Context} ctx
  */
@@ -212,9 +191,14 @@ export function apply(ctx) {
   // session cookie authorizes them and no extra port is exposed.
   // Boot order can activate this plugin before `webServer`/`connection` exist,
   // so registration rides a scoped inject instead of a one-shot get().
+  // Admission is the carrier's job: `webServer` runs its `webserver/authorize`
+  // hook for every HTTP and upgrade route (default policy `required`), and the
+  // connection service answers it with the Host/Origin fence plus the signed
+  // session check. Handlers therefore run only for admitted requests, and must
+  // not re-run the fence themselves (the old `connection.requestRejection` was
+  // removed in DSH 0.2.2, and a thrown call turned every panel route into 403).
   const installMirror = (scope) => {
     const webServer = scope.webServer
-    const connection = scope.connection
     const hub = new MirrorHub(controller, {
       logger: ctx.logger,
       onFrameMeta: meta => { void controller.recordMirrorState(meta) },
@@ -258,7 +242,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         res.writeHead(200, {
           'content-type': 'multipart/x-mixed-replace; boundary=frame',
           'cache-control': 'no-store, no-cache, must-revalidate',
@@ -290,7 +273,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         let body
         try {
           body = await readJsonBody(req)
@@ -370,12 +352,8 @@ export function apply(ctx) {
 
     registerUpgradeRoute({
       path: WS_PATH,
+      // The carrier admitted the upgrade (fence + session) before this handler.
       handler: (req, socket) => {
-        const rejection = connection.requestRejection(req)
-        if (rejection !== undefined) {
-          socket.end(`HTTP/1.1 ${rejection === 401 ? '401 Unauthorized' : '403 Forbidden'}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`)
-          return
-        }
         const key = req.headers['sec-websocket-key']
         if (typeof key !== 'string') {
           socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
@@ -473,7 +451,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/json' }).end()
           return
@@ -533,7 +510,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         const startedAt = Date.now()
         try {
           let state = null
@@ -558,7 +534,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/json' }).end()
           return
@@ -581,7 +556,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/json' }).end()
           return
@@ -607,7 +581,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         const control = scrcpy.control
         if (control === null || control.ready !== true) {
           sendJson(res, 409, { ok: false, message: 'control channel not ready' })
@@ -631,7 +604,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         const control = scrcpy.control
         if (control === null || control.ready !== true) {
           sendJson(res, 409, { ok: false, message: 'control channel not ready' })
@@ -655,7 +627,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         const control = scrcpy.control
         if (control === null || control.ready !== true) {
           sendJson(res, 200, { ok: true, via: 'none' })
@@ -680,7 +651,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         let body
         try {
           body = await readJsonBody(req, 8 * 1024)
@@ -726,7 +696,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/json' }).end()
           return
@@ -748,7 +717,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         let body
         try {
           body = await readJsonBody(req, 8 * 1024)
@@ -779,7 +747,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/json' }).end()
           return
@@ -800,7 +767,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         let body
         try {
           body = await readJsonBody(req, 16 * 1024)
@@ -853,7 +819,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         try {
           const body = await readJsonBody(req)
           controller.config.debug = body.on === true
@@ -878,7 +843,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         // Diagnostics are inert unless the debug switch is on.
         if (!debugEnabled()) {
           req.resume()
@@ -903,7 +867,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'GET, HEAD' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         if (req.method === 'HEAD') {
           res.writeHead(200, { 'content-type': 'application/octet-stream' }).end()
           return
@@ -987,7 +950,6 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
-        if (rejected(connection, req, res)) return
         let body
         try {
           body = await readJsonBody(req)
@@ -1050,6 +1012,8 @@ export function apply(ctx) {
     ctx.inject(['webServer', 'connection'], installMirror)
   } else {
     const webServer = ctx.get('webServer')
+    // `connection` is not used here, but without it `webserver/authorize` has no
+    // admission provider and every registered route would answer 503.
     const connection = ctx.get('connection')
     if (webServer && connection) {
       installMirror({ webServer, connection, effect: (fn, label) => ctx.effect(fn, label) })

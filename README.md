@@ -224,6 +224,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 |---|---|
 | 工具列表里没有 `android_*` | 插件未加载：检查 profile bundle 是否启用；用 `plugin_manager` 对 `include:android-control` 禁用再启用可重载 |
 | `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / mDNS 端点；确认手机无线调试仍开启 |
+| 面板识别不到设备，但 `android_status` 正常 | 路由被 403（DSH 0.2.2 移除了 `connection.requestRejection`，旧版插件调用抛错后 fail-closed）：升级到含修复的插件版本，再对 `include:android-control` 禁用/启用重载 |
 | 面板「画面断开」 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3081/android/live.mjpg`：401/405 说明路由在，404 说明路由丢了（重载插件） |
 | 截图全黑 | 屏幕休眠或 FLAG_SECURE；`android_screen action=wake` |
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
@@ -245,7 +246,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - 工具以手机 shell 用户身份执行，具备安装/卸载应用、修改设置的能力；`android_shell` 默认开启，可配置关闭。
 - skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
 - 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
-- 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence，不额外暴露端口。
+- 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence（由 web carrier 在投递 handler
+  前统一鉴权），不额外暴露端口。
 
 ## License
 
