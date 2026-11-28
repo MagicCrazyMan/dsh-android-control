@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.5] - 2026-11-28
+
+### Fixed
+
+- 多台手机同时连接时只记住最后一个无线端点：`state.json` 新增 `endpoints`
+  （键为 `ro.serialno`），adb server 或电脑重启后 `maintain()` 会把每台手机各自的
+  无线传输恢复回来；旧的单值 `endpoint` 继续同步写入以兼容旧状态文件。
+- 一台手机在 Wi-Fi 上会让另一台 USB 手机的 `wirelessFallback: "tcpip"` 失效：判断改为
+  只看**这台手机自己**有没有无线传输。
+- `android_connect action=reconnect` 把已连接的 USB 传输当成“无线重连成功”：现在要求
+  端点真的以 Wi-Fi transport 出现，并用 `getprop ro.serialno` 复核身份，连错会断开。
+- mDNS 端点盲连：现在只 dial 名字或 TXT 里匹配已知手机身份的端点（avahi 的 `serial=`
+  也会解析），避免给陌生手机弹授权框。
+
+### Changed
+
+- `android_connect action=list` 输出记忆的 `endpoints` 与 `discovered[].serial`；
+  `android_status` 增加 `rememberedEndpoints`。
+- 首次加载新版（或旧 `state.json`）时，会把当前已连接的无线传输按身份“收养”进
+  `endpoints`，无需手动重连一次。
+
 ## [0.12.4] - 2026-11-23
 
 ### Fixed
