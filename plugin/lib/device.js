@@ -250,7 +250,9 @@ export class AndroidController {
     const endpoints = this.state.endpoints
     this.state.endpoints = endpoints !== null && typeof endpoints === 'object' && !Array.isArray(endpoints) ? endpoints : {}
     for (const [identity, endpoint] of Object.entries(this.state.endpoints)) {
-      if (!isWirelessSerial(endpoint)) delete this.state.endpoints[identity]
+      // A phone identity is `ro.serialno`; a `host:port` key means an older build
+      // remembered the adb serial because the identity probe had failed.
+      if (!isWirelessSerial(endpoint) || isWirelessSerial(identity)) delete this.state.endpoints[identity]
     }
   }
 
@@ -453,7 +455,11 @@ export class AndroidController {
     if (target === undefined) throw new Error(`设备 ${serial} 当前未连接`)
     if (target.state !== 'device') throw new Error(`设备 ${serial} 状态为 ${target.state}，无法使用`)
     this.state.serial = serial
-    if (target.transport === 'wifi') this.#rememberEndpoint(await this.#deviceIdentity(serial), serial)
+    if (target.transport === 'wifi') {
+      // Only a probed `ro.serialno` is a safe map key; the adb serial is not.
+      const identity = await this.#probeIdentity(serial)
+      if (identity !== undefined) this.#rememberEndpoint(identity, serial)
+    }
     this.identityCache.delete(serial)
     await this.#saveState()
     return target
@@ -504,8 +510,9 @@ export class AndroidController {
         this.state.serial = picked.serial
         await this.#saveState()
       }
-      if (picked.transport === 'wifi' && this.#rememberEndpoint(await this.#deviceIdentity(picked.serial), picked.serial)) {
-        await this.#saveState()
+      if (picked.transport === 'wifi') {
+        const identity = await this.#probeIdentity(picked.serial)
+        if (identity !== undefined && this.#rememberEndpoint(identity, picked.serial)) await this.#saveState()
       }
       void this.#scheduleWirelessFallback(devices, picked)
       return picked
@@ -676,7 +683,8 @@ export class AndroidController {
     let changed = false
     for (const device of devices) {
       if (device.state !== 'device' || device.transport !== 'wifi') continue
-      if (this.#rememberEndpoint(await this.#deviceIdentity(device.serial), device.serial)) changed = true
+      const identity = await this.#probeIdentity(device.serial)
+      if (identity !== undefined && this.#rememberEndpoint(identity, device.serial)) changed = true
     }
     if (changed) await this.#saveState()
   }
@@ -711,7 +719,13 @@ export class AndroidController {
     if (Date.now() - this.wirelessFallbackTask.at < 20_000) return
     this.wirelessFallbackTask = { running: true, at: Date.now() }
     try {
-      const identity = await this.#deviceIdentity(picked.serial)
+      // Never fall back to the adb serial here: remembering an endpoint under a
+      // serial instead of `ro.serialno` is what created bogus map entries.
+      const identity = await this.#probeIdentity(picked.serial)
+      if (identity === undefined) {
+        this.logger?.warn?.('[android-control] wireless fallback skipped: ro.serialno is not readable right now')
+        return
+      }
       if (await this.#hasTransport(devices, 'wifi', identity)) return
       await this.#runTcpipFallback(picked.serial, identity)
     } catch (error) {
