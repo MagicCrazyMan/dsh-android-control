@@ -20,25 +20,39 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 1. `adb devices -l` → `pick()`：
    - 只挑 `state === "device"`；
    - 按 `transport` 过滤：`auto` = USB 优先、Wi-Fi 兜底；`usb` / `wifi` 严格；
-   - 配置了 `serial` 时，优先匹配该序列号或已记住的无线端点，否则在同类传输里取第一个。
+   - 配置了 `serial` 时，优先匹配该序列号或已记住的无线端点，否则在同类传输里取第一个；
+   - 选中的无线传输顺手写进 `state.endpoints[ro.serialno]`。
 2. 没有可用设备时（`autoConnect`）→ `connectWireless()`：
-   - 依次尝试记住的端点、`wifiEndpoint`、mDNS 发现的端点（`avahi-browse` → adb mDNS → 内置 mDNS 查询）；
-   - 每次 `adb connect` 后重新枚举设备；
-   - 成功且走的是无线时，把 `ip:port` 记到 `state.json`。
-3. 仍失败 → 抛出带诊断的错误（未授权 / 无设备 / 离线）。
+   - 先确定目标手机的 identity（`ro.serialno`）：显式传入 → 当前 serial 的记忆反查 →
+     USB serial 探测；
+   - 依次尝试 `endpoints[identity]`、调用方给的端点、`wifiEndpoint`；没有 identity 时
+     依次尝试所有记忆端点；
+   - 再试 mDNS 发现（`avahi-browse` → adb mDNS → 内置 mDNS 查询），只 dial 名字或 TXT
+     里带已知 identity 的服务，避免给陌生手机弹授权框；
+   - 每次 `adb connect` 后重新枚举设备，要求该端点真的以 `device` 出现，并用
+     `getprop ro.serialno` 复核身份：连上的不是目标手机就 `adb disconnect` 掉（除非它本来
+     就连着）；成功才把端点写回 `state.endpoints`。
+3. 仍失败 → 抛出带诊断的错误（未授权 / 无设备 / 离线，并附带记忆端点）。
 
 ### 双序列号
 
 同一台手机在 adb 里是两个序列号：USB 的硬件序列号（`4c1c522a`）和无线端点
 （`192.168.5.9:5555`）。`pick()` 只把 serial 当“消歧提示”，不强制匹配无线端点，
-因此 USB 掉线后仍能选到同一台手机的 Wi-Fi 传输。
+因此 USB 掉线后仍能选到同一台手机的 Wi-Fi 传输。`state.endpoints` 以 `ro.serialno`
+为键，一台手机一个端点；旧的单值 `endpoint` 仍同步写入（兼容旧 state 文件与外部脚本），
+只在没有 identity 时作为最后的兜底候选。
 
 ### 后台自愈
 
 `apply()` 起一个 30 s 定时器调用 `controller.maintain()`：
 
-- 有 USB、没有无线传输、`wirelessFallback === "tcpip"` 时，后台执行
-  `adb tcpip <port>` → 读取 `wlan0` 的 IPv4 → `adb connect <ip>:<port>`；
+- **USB 手机的无线兜底**（`wirelessFallback === "tcpip"`）：只对当前选中的 USB 手机，
+  按它自己的 `ro.serialno` 判断是否已有无线传输——列表里别的手机在 Wi-Fi 上不影响它。
+  没有就后台执行 `adb tcpip <port>` → 读取该机 `wlan0` 的 IPv4 → `adb connect <ip>:<port>`，
+  再用 `ro.serialno` 复核端点身份。
+- **消失手机的恢复**：`state.endpoints` 里的每台手机各自一个后台任务（30 s 冷却），当它
+  既没有无线也没有 USB 传输时（典型场景：adb server 重启、电脑重启），重新 dial 它的记忆
+  端点和名字匹配的 mDNS 服务，所以多台手机能一起回来。
 - 失败写入 `state.wirelessFallback`，20 s 后允许重试；
 - 这个定时器让“手机重启后无线调试被 ROM 关掉”的机器也能在 ~20 s 内恢复无线。
 
@@ -202,7 +216,11 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 `AndroidController.listDeviceGroups()` 对每台可用设备执行 `getprop ro.serialno`，用同一
 物理机的构建序列号把两种传输归到一组（探测失败则退化为按 adb 序列号分组）。选择结果
 写入 `state.json` 的 `serial`，`pick()` 优先使用它，所以面板回控、截图、工具全部跟着
-切换；Wi-Fi 选择同时记录 `endpoint` 便于之后重连。
+切换；Wi-Fi 选择同时记录到 `endpoints[ro.serialno]`，便于之后按手机重连。
+
+面板的设备列表只渲染 `adb devices` 里已建立的传输；mDNS 发现但尚未连接的端点只出现在
+`android_connect action=list` 的 `discovered` 里，由后台自愈按身份匹配后连接，不会盲连。
+同一时刻只有一个“活动设备”，面板与 `android_*` 工具共用它。
 
 ## 控制通道（scrcpy control）
 

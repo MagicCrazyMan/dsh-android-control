@@ -199,7 +199,7 @@ function splitEndpoint(endpoint) {
   return [match[1], Number(match[2])]
 }
 
-/** @param {Array<{name: string, address: string, port: number}>} services */
+/** @param {Array<{name: string, address: string, port: number, serial?: string}>} services */
 function dedupeServices(services) {
   const seen = new Map()
   for (const service of services) {
@@ -214,7 +214,7 @@ function dedupeServices(services) {
  * Tries, in order: `avahi-browse` (reliable on Linux desktops), the adb
  * server's own mDNS view, then a self-contained unicast-response mDNS query.
  * @param {{ timeoutMs?: number, logger?: object }} [options]
- * @returns {Promise<Array<{ name: string, address: string, port: number, endpoint: string, source: string }>>}
+ * @returns {Promise<Array<{ name: string, address: string, port: number, endpoint: string, serial?: string, source: string }>>}
  */
 export async function discoverWireless(options = {}) {
   const { timeoutMs = 5_000 } = options
@@ -228,7 +228,7 @@ export async function discoverWireless(options = {}) {
 
 /**
  * @param {number} timeoutMs
- * @returns {Promise<Array<{ name: string, address: string, port: number }>>}
+ * @returns {Promise<Array<{ name: string, address: string, port: number, serial?: string }>>}
  */
 async function discoverWithAvahi(timeoutMs) {
   const result = await runProcess('avahi-browse', ['-rtp', '_adb-tls-connect._tcp'], { timeoutMs })
@@ -241,7 +241,11 @@ async function discoverWithAvahi(timeoutMs) {
     const address = fields[7]
     const port = Number(fields[8])
     if (!address || !Number.isInteger(port) || port <= 0) continue
-    found.push({ name: fields[3], address, port })
+    // Stock Android puts `serial=<ro.serialno>` in the TXT record; ColorOS may
+    // advertise only the protocol version, leaving the instance name
+    // (`adb-<serial>-<random>`) as the identity hint.
+    const serial = /"serial=([^"]+)"/.exec(fields.slice(9).join(';'))?.[1]
+    found.push({ name: fields[3], address, port, ...serial ? { serial } : {} })
   }
   return dedupeServices(found)
 }

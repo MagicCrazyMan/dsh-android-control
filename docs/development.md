@@ -67,7 +67,8 @@ curl -s -i -X POST http://127.0.0.1:3081/android/live.mjpg | head -3
 cat ~/.dsh/android-control/state.json
 ```
 
-- `endpoint`：最近一次无线端点
+- `endpoints`：每台手机（键为 `ro.serialno`）最近一次无线端点，后台自愈按它重连
+- `endpoint`：最近一次无线端点（兼容旧格式，仍是 `endpoints` 的单值摘要）
 - `wirelessFallback`：最近一次兜底尝试（`ok` / `reason`）
 - `mirror`：镜像首帧的 `encoder`、编码尺寸、设备尺寸
 
@@ -77,7 +78,8 @@ cat ~/.dsh/android-control/state.json
 2. `android_screenshot`：画面正确、`locked=false`
 3. 锁屏（`android_screen sleep`）→ 再截图：自动唤醒并解锁
 4. 重启手机：USB ~70 s 恢复，无线 ~90 s（`tcpip` 兜底）恢复
-5. 面板：打开出画面、点击回控命中、收起后 Network 里请求 canceled
+5. 多台手机都连过无线后 `adb kill-server`：30 s 内全部按 `state.json` 的 `endpoints` 自动恢复
+6. 面板：打开出画面、点击回控命中、收起后 Network 里请求 canceled
 6. 中文输入：聚焦输入框 → `android_text` → uiautomator 能看到文本
 
 ## Git 约定

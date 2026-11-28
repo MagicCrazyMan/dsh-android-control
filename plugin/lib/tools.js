@@ -88,7 +88,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_connect',
-      description: 'Inspect the phone transports adb can see (USB and discovered Wi-Fi endpoints) or force a wireless reconnect. Use "list" to diagnose a disconnected phone; use "reconnect" after the phone changed networks or rebooted.',
+      description: 'Inspect the phone transports adb can see (USB and discovered Wi-Fi endpoints) or force a wireless reconnect. "reconnect" dials the endpoints remembered for known phones, then mDNS services that name one of them, and only reports success when a Wi-Fi transport actually comes up (a USB cable does not count).',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -96,7 +96,7 @@ export function createAndroidTools(ctx, controller, options) {
           action: {
             type: 'string',
             enum: ['list', 'reconnect'],
-            description: 'list (default): show adb devices and mDNS endpoints. reconnect: try the remembered endpoint, then mDNS discovery.',
+            description: 'list (default): show adb devices, remembered endpoints and mDNS endpoints. reconnect: re-establish the remembered wireless transports.',
           },
         },
       },
@@ -106,7 +106,7 @@ export function createAndroidTools(ctx, controller, options) {
         if (args.action === 'reconnect') {
           return controller.exclusive(async () => {
             const picked = await controller.connectWireless()
-            if (!picked) throw new Error('wireless reconnect failed: no endpoint accepted the connection (check that Wireless debugging is enabled on the phone)')
+            if (!picked) throw new Error('wireless reconnect failed: no remembered or discovered endpoint came up as a Wi-Fi transport (check that Wireless debugging is still enabled on the phone)')
             return { reconnected: true, serial: picked.serial, transport: picked.transport }
           })
         }

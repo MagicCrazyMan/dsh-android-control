@@ -212,10 +212,21 @@ export class AndroidController {
     if (process.env.DSH_ANDROID_SERIAL) this.config.serial = process.env.DSH_ANDROID_SERIAL
     if (process.env.DSH_ANDROID_TRANSPORT) this.config.transport = process.env.DSH_ANDROID_TRANSPORT
     this.adb = new Adb({ adbPath: this.config.adbPath, logger: this.logger })
-    /** @type {{ endpoint?: string, serial?: string, updatedAt?: string }} */
+    /**
+     * `endpoints` maps a phone identity (`ro.serialno`) to the LAN endpoint its
+     * wireless transport was last seen on, so several phones each keep their own
+     * endpoint and an adb-server restart can restore all of them.
+     * @type {{ endpoint?: string, endpoints?: Record<string, string>, serial?: string, updatedAt?: string }}
+     */
     this.state = {}
-    /** @type {Map<string, { at: number, value: string }>} */
+    /** @type {Map<string, { at: number, identity?: string }>} */
     this.identityCache = new Map()
+    /** One in-flight tcpip fallback at a time: it restarts the phone's adbd. */
+    this.wirelessFallbackTask = { running: false, at: 0 }
+    /** @type {Map<string, { running: boolean, at: number }>} per-identity restore attempts */
+    this.restoreTasks = new Map()
+    /** @type {Map<string, number>} identities whose remembered endpoint answered as another phone */
+    this.restoreMismatch = new Map()
     /** Last screenshot coordinate spaces, keyed by agent id. */
     this.shotSpaces = new Map()
     this.queue = Promise.resolve()
@@ -236,6 +247,38 @@ export class AndroidController {
       this.state = {}
     }
     if (this.state.endpoint && !isWirelessSerial(this.state.endpoint)) delete this.state.endpoint
+    const endpoints = this.state.endpoints
+    this.state.endpoints = endpoints !== null && typeof endpoints === 'object' && !Array.isArray(endpoints) ? endpoints : {}
+    for (const [identity, endpoint] of Object.entries(this.state.endpoints)) {
+      if (!isWirelessSerial(endpoint)) delete this.state.endpoints[identity]
+    }
+  }
+
+  /**
+   * Record the LAN endpoint of one phone. The legacy single `endpoint` field is
+   * kept in sync so older readers (and hand-written state files) still work.
+   * @param {string} identity `ro.serialno`.
+   * @param {string} endpoint `host:port`.
+   * @returns {boolean} whether anything changed (the caller persists it).
+   */
+  #rememberEndpoint(identity, endpoint) {
+    if (!identity || !isWirelessSerial(endpoint)) return false
+    const endpoints = this.state.endpoints ?? (this.state.endpoints = {})
+    const changed = endpoints[identity] !== endpoint || this.state.endpoint !== endpoint
+    endpoints[identity] = endpoint
+    this.state.endpoint = endpoint
+    return changed
+  }
+
+  /**
+   * @param {string} serial adb serial of a wireless transport.
+   * @returns {string|undefined} identity that endpoint is remembered for.
+   */
+  #identityForSerial(serial) {
+    for (const [identity, endpoint] of Object.entries(this.state.endpoints ?? {})) {
+      if (endpoint === serial) return identity
+    }
+    return undefined
   }
 
   async #saveState() {
@@ -339,11 +382,25 @@ export class AndroidController {
    * @returns {Promise<string>}
    */
   async #deviceIdentity(serial) {
+    return (await this.#probeIdentity(serial)) ?? serial
+  }
+
+  /**
+   * The identity probe without the serial fallback: `undefined` means "unknown"
+   * (offline device or a ROM that hides ro.serialno), which is different from
+   * "this endpoint belongs to another phone".
+   * @param {string} serial
+   * @returns {Promise<string|undefined>}
+   */
+  async #probeIdentity(serial) {
     const cached = this.identityCache.get(serial)
-    if (cached !== undefined && Date.now() - cached.at < 60_000) return cached.value
+    if (cached !== undefined && Date.now() - cached.at < 60_000) return cached.identity
     const probe = await this.tryShell(serial, 'getprop ro.serialno')
-    const value = probe.ok && probe.output.trim() !== '' ? probe.output.trim() : serial
-    this.identityCache.set(serial, { at: Date.now(), value })
+    const value = probe.output.trim()
+    // Only cache a positive answer: a device that is still waking up must not be
+    // remembered as "unknown identity" for the next minute.
+    if (!probe.ok || value === '') return undefined
+    this.identityCache.set(serial, { at: Date.now(), identity: value })
     return value
   }
 
@@ -396,7 +453,7 @@ export class AndroidController {
     if (target === undefined) throw new Error(`设备 ${serial} 当前未连接`)
     if (target.state !== 'device') throw new Error(`设备 ${serial} 状态为 ${target.state}，无法使用`)
     this.state.serial = serial
-    if (target.transport === 'wifi') this.state.endpoint = serial
+    if (target.transport === 'wifi') this.#rememberEndpoint(await this.#deviceIdentity(serial), serial)
     this.identityCache.delete(serial)
     await this.#saveState()
     return target
@@ -447,7 +504,10 @@ export class AndroidController {
         this.state.serial = picked.serial
         await this.#saveState()
       }
-      this.#scheduleWirelessFallback(devices, picked)
+      if (picked.transport === 'wifi' && this.#rememberEndpoint(await this.#deviceIdentity(picked.serial), picked.serial)) {
+        await this.#saveState()
+      }
+      void this.#scheduleWirelessFallback(devices, picked)
       return picked
     }
     const unauthorized = devices.filter(device => device.state === 'unauthorized')
@@ -458,7 +518,11 @@ export class AndroidController {
     }
     if (this.config.autoConnect) {
       const connected = await this.connectWireless()
-      if (connected) return connected
+      if (connected) {
+        this.state.serial = connected.serial
+        await this.#saveState()
+        return connected
+      }
     }
     throw new Error(this.#describeMissing(devices))
   }
@@ -468,43 +532,132 @@ export class AndroidController {
     const states = devices.length === 0
       ? 'no device is listed by adb'
       : `listed devices are not usable (${devices.map(device => `${device.serial}:${device.state}`).join(', ')})`
+    const remembered = Object.values(this.state.endpoints ?? {})
     return [
       `No controllable Android device: ${states}.`,
       'Checks: USB cable connected and "USB debugging" enabled; or the phone on the same Wi-Fi with "Wireless debugging" enabled and paired once.',
+      remembered.length > 0 ? `Remembered wireless endpoints: ${remembered.join(', ')}.` : '',
       'Use android_connect with action "list" to inspect transports and mDNS discovery.',
-    ].join(' ')
+    ].filter(Boolean).join(' ')
   }
 
   /**
-   * Try the remembered endpoint, the configured endpoint, then mDNS discovery.
+   * Reconnect over Wi-Fi.
+   *
+   * Candidates, in order: the endpoint remembered for the target phone, the
+   * endpoint the caller asked for, the configured endpoint, then mDNS services
+   * that carry the target phone's identity. With no target identity every
+   * remembered endpoint is tried, but a discovered service is only dialed when
+   * its name or TXT record names a phone this plugin already knows — a blind
+   * `adb connect` pops an authorization dialog on somebody else's phone.
+   *
+   * Success means a *wireless* transport came up; a USB device that happens to
+   * be connected is never reported as a wireless reconnect.
+   * @param {{ identity?: string, serial?: string }} [target]
    * @returns {Promise<{ serial: string, state: string, transport: 'usb'|'wifi', detail: Record<string,string> }|undefined>}
    */
-  async connectWireless() {
-    const endpoints = []
-    if (this.state.endpoint && isWirelessSerial(this.state.endpoint)) endpoints.push(this.state.endpoint)
-    if (this.config.wifiEndpoint) endpoints.push(this.config.wifiEndpoint)
-    const tryEndpoints = async (candidates) => {
-      for (const endpoint of candidates) {
-        await this.adb.connect(endpoint)
-        const devices = await this.adb.devices()
-        const picked = this.pick(devices)
-        if (picked) {
-          // Only a network serial is worth remembering as an endpoint; a USB
-          // device is rediscovered by adb itself.
-          if (picked.transport === 'wifi') this.state.endpoint = picked.serial
-          await this.#saveState()
-          return picked
-        }
-      }
+  async connectWireless(target = {}) {
+    const identity = await this.#resolveTargetIdentity(target)
+    /** @type {string[]} */
+    const candidates = []
+    const push = (endpoint) => {
+      if (typeof endpoint !== 'string' || !isWirelessSerial(endpoint) || candidates.includes(endpoint)) return
+      candidates.push(endpoint)
+    }
+    if (identity !== undefined) push(this.state.endpoints?.[identity])
+    if (typeof target.serial === 'string') push(target.serial)
+    if (identity === undefined) {
+      for (const endpoint of Object.values(this.state.endpoints ?? {})) push(endpoint)
+      push(this.state.endpoint)
+    }
+    push(this.config.wifiEndpoint)
+    const tried = new Set()
+    /** @param {string} endpoint */
+    const attempt = async (endpoint) => {
+      if (tried.has(endpoint)) return undefined
+      tried.add(endpoint)
+      const before = new Set((await this.adb.devices()).map(device => device.serial))
+      await this.adb.connect(endpoint)
+      return this.#confirmWireless(endpoint, identity, before)
+    }
+    for (const endpoint of candidates) {
+      const picked = await attempt(endpoint)
+      if (picked) return picked
+    }
+    const discovered = await this.#discover()
+    for (const service of this.#servicesForIdentity(discovered, identity)) {
+      const picked = await attempt(service.endpoint)
+      if (picked) return picked
+    }
+    return undefined
+  }
+
+  /**
+   * The phone a reconnect should target: an explicit identity, the identity the
+   * active serial is remembered under, or the USB serial itself (which is
+   * usually the same `ro.serialno`, but only when adb can still reach it).
+   * @param {{ identity?: string, serial?: string }} target
+   * @returns {Promise<string|undefined>}
+   */
+  async #resolveTargetIdentity(target) {
+    if (typeof target.identity === 'string' && target.identity !== '') return target.identity
+    const serial = target.serial ?? this.state.serial
+    if (typeof serial !== 'string' || serial === '') return undefined
+    const known = this.#identityForSerial(serial)
+    if (known !== undefined) return known
+    if (isWirelessSerial(serial)) return undefined
+    return this.#probeIdentity(serial)
+  }
+
+  /**
+   * Verify one freshly dialed endpoint: it must be usable, and when the target
+   * identity is known it must actually be that phone. A stale DHCP lease that
+   * now answers for another device is disconnected again, unless it was already
+   * connected before this attempt (then it is the user's link, not ours).
+   * @param {string} endpoint
+   * @param {string|undefined} identity
+   * @param {Set<string>} before serials connected before the attempt.
+   * @returns {Promise<{ serial: string, state: string, transport: 'usb'|'wifi', detail: Record<string,string> }|undefined>}
+   */
+  async #confirmWireless(endpoint, identity, before) {
+    let devices = []
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      devices = await this.adb.devices()
+      if (devices.some(device => device.serial === endpoint && device.state === 'device')) break
+      await sleep(500)
+    }
+    const target = devices.find(device => device.serial === endpoint && device.state === 'device')
+    if (target === undefined) return undefined
+    const found = await this.#probeIdentity(endpoint)
+    if (identity !== undefined && found !== undefined && found !== identity) {
+      if (!before.has(endpoint)) await this.adb.disconnect(endpoint)
+      // The address is stale (another phone now answers there): stop dialing it
+      // every tick, but keep the entry so a later mDNS match can fix it.
+      this.identityCache.delete(endpoint)
+      this.restoreMismatch.set(identity, Date.now())
+      this.logger?.warn?.(`[android-control] ${endpoint} answers as ${found}, not ${identity}; disconnected`)
       return undefined
     }
-    let picked = endpoints.length > 0 ? await tryEndpoints([...new Set(endpoints)]) : undefined
-    if (picked) return picked
-    const discovered = await this.#discover()
-    if (discovered.length === 0) return undefined
-    const ordered = this.orderBySerial(discovered)
-    picked = await tryEndpoints(ordered.map(service => service.endpoint))
-    return picked
+    if (found !== undefined) {
+      this.restoreMismatch.delete(found)
+      if (identity !== undefined) this.restoreMismatch.delete(identity)
+      if (this.#rememberEndpoint(found, endpoint)) await this.#saveState()
+    }
+    return target
+  }
+
+  /**
+   * mDNS services worth dialing: with a target identity only services that name
+   * it; without one, services that name any remembered phone. Only a completely
+   * unknown setup (fresh install) falls back to every discovered service.
+   * @param {Array<{ name: string, endpoint: string, serial?: string }>} services
+   * @param {string|undefined} identity
+   * @returns {Array<{ name: string, endpoint: string, serial?: string }>}
+   */
+  #servicesForIdentity(services, identity) {
+    const identities = identity !== undefined ? [identity] : Object.keys(this.state.endpoints ?? {})
+    if (identities.length === 0) return services
+    return services.filter(service => identities.some(id => service.serial === id || String(service.name ?? '').includes(id)))
   }
 
   /**
@@ -512,43 +665,122 @@ export class AndroidController {
    * re-establish one (used after a boot that disabled Wireless debugging).
    * @returns {Promise<void>}
    */
+  /**
+   * Adopt the wireless transports adb already has: every connected phone is
+   * recorded under its own identity, so a fresh install (or a state file from an
+   * older version) starts remembering the endpoints that are in use right now.
+   * @param {Array<{ serial: string, state: string, transport: 'usb'|'wifi' }>} devices
+   * @returns {Promise<void>}
+   */
+  async #recordConnectedEndpoints(devices) {
+    let changed = false
+    for (const device of devices) {
+      if (device.state !== 'device' || device.transport !== 'wifi') continue
+      if (this.#rememberEndpoint(await this.#deviceIdentity(device.serial), device.serial)) changed = true
+    }
+    if (changed) await this.#saveState()
+  }
+
   async maintain() {
     await this.ready
     if (!this.config.autoConnect) return
     try {
       const devices = await this.adb.devices()
+      await this.#recordConnectedEndpoints(devices)
       const picked = this.pick(devices)
-      if (picked) this.#scheduleWirelessFallback(devices, picked)
+      if (picked) void this.#scheduleWirelessFallback(devices, picked)
+      void this.#scheduleWirelessRestore(devices)
     } catch {
       // adb unavailable while the host is idle: the next tick retries.
     }
   }
 
   /**
-   * Make sure a wireless transport exists again after a boot that disabled it.
+   * Make sure *this* USB phone gets a wireless transport again after a boot that
+   * disabled it. Other phones' wireless transports are irrelevant: a phone is
+   * judged on its own transports, not on the whole device list.
    * Runs in the background so the current tool call is not delayed.
    * @param {Array<{ serial: string, state: string, transport: 'usb'|'wifi' }>} devices
    * @param {{ serial: string, transport: 'usb'|'wifi' }} picked
+   * @returns {Promise<void>}
    */
-  #scheduleWirelessFallback(devices, picked) {
+  async #scheduleWirelessFallback(devices, picked) {
     if (this.config.wirelessFallback !== 'tcpip') return
-    if (picked.transport !== 'usb') return
-    if (devices.some(device => device.transport === 'wifi' && device.state === 'device')) return
-    if (this.wirelessFallbackTask?.running) return
-    if (Date.now() - (this.wirelessFallbackTask?.at ?? 0) < 20_000) return
+    if (picked === undefined || picked.transport !== 'usb') return
+    if (this.wirelessFallbackTask.running) return
+    if (Date.now() - this.wirelessFallbackTask.at < 20_000) return
     this.wirelessFallbackTask = { running: true, at: Date.now() }
-    void this.#runTcpipFallback(picked.serial).finally(() => {
+    try {
+      const identity = await this.#deviceIdentity(picked.serial)
+      if (await this.#hasTransport(devices, 'wifi', identity)) return
+      await this.#runTcpipFallback(picked.serial, identity)
+    } catch (error) {
+      this.logger?.warn?.(`[android-control] wireless fallback skipped: ${String(error?.message ?? error)}`)
+    } finally {
       this.wirelessFallbackTask.running = false
-    })
+    }
+  }
+
+  /**
+   * Restore phones that vanished completely, which is what an adb-server
+   * restart (or a host reboot) looks like from here. Phones still on USB are
+   * left to the tcpip fallback; phones that already have a wireless transport
+   * are skipped.
+   * @param {Array<{ serial: string, state: string, transport: 'usb'|'wifi' }>} devices
+   * @returns {Promise<void>}
+   */
+  async #scheduleWirelessRestore(devices) {
+    try {
+      for (const [identity, endpoint] of Object.entries(this.state.endpoints ?? {})) {
+        if (!isWirelessSerial(endpoint)) continue
+        const previous = this.restoreTasks.get(identity)
+        if (previous?.running) continue
+        if (Date.now() - (previous?.at ?? 0) < 30_000) continue
+        // Another phone answered at this address recently: back off instead of
+        // dialing it every tick. A mDNS match clears the entry again.
+        if (Date.now() - (this.restoreMismatch.get(identity) ?? 0) < 300_000) continue
+        if (await this.#hasTransport(devices, 'wifi', identity)) continue
+        if (await this.#hasTransport(devices, 'usb', identity)) continue
+        this.restoreTasks.set(identity, { running: true, at: Date.now() })
+        void this.connectWireless({ identity, serial: endpoint })
+          .catch(() => undefined)
+          .finally(() => this.restoreTasks.set(identity, { running: false, at: Date.now() }))
+      }
+    } catch (error) {
+      this.logger?.warn?.(`[android-control] wireless restore skipped: ${String(error?.message ?? error)}`)
+    }
+  }
+
+  /**
+   * Does this phone already have a usable transport of that kind? The identity
+   * of a remembered endpoint is known without a shell round-trip, so the common
+   * case (a connected phone) is cheap.
+   * @param {Array<{ serial: string, state: string, transport: 'usb'|'wifi' }>} devices
+   * @param {'usb'|'wifi'} transport
+   * @param {string} identity
+   * @returns {Promise<boolean>}
+   */
+  async #hasTransport(devices, transport, identity) {
+    for (const device of devices) {
+      if (device.state !== 'device' || device.transport !== transport) continue
+      const known = this.#identityForSerial(device.serial)
+      if (known !== undefined) {
+        if (known === identity) return true
+        continue
+      }
+      if (await this.#deviceIdentity(device.serial) === identity) return true
+    }
+    return false
   }
 
   /**
    * `adb tcpip <port>` over USB, then connect to the phone's wlan address.
    * adbd keeps serving USB in practice, so the USB path survives.
    * @param {string} serial
+   * @param {string} identity `ro.serialno` of that same phone.
    * @returns {Promise<void>}
    */
-  async #runTcpipFallback(serial) {
+  async #runTcpipFallback(serial, identity) {
     const port = Math.max(1024, Math.min(65535, Math.round(this.config.tcpipPort)))
     const fail = async (reason) => {
       this.state.wirelessFallback = { at: new Date().toISOString(), ok: false, reason }
@@ -571,7 +803,16 @@ export class AndroidController {
         const devices = await this.adb.devices()
         const wifi = devices.find(device => device.serial === endpoint && device.state === 'device')
         if (wifi) {
-          this.state.endpoint = endpoint
+          // The address came from this phone's wlan0, but verify the identity
+          // anyway so a stale DHCP lease is never remembered for the wrong phone.
+          const found = await this.#probeIdentity(endpoint)
+          if (found !== undefined && found !== identity) {
+            await this.adb.disconnect(endpoint)
+            await fail(`${endpoint} answers as ${found}, not ${identity}`)
+            return
+          }
+          this.#rememberEndpoint(identity, endpoint)
+          this.restoreMismatch.delete(identity)
           this.state.wirelessFallback = { at: new Date().toISOString(), ok: true, endpoint }
           await this.#saveState()
           this.logger?.info?.(`[android-control] wireless fallback ready: ${endpoint}`)
@@ -615,7 +856,7 @@ export class AndroidController {
   /**
    * mDNS discovery with a short TTL: while the phone is booting, repeated tool
    * calls must not each pay a five-second browse.
-   * @returns {Promise<Array<{ name: string, address: string, port: number, endpoint: string }>>}
+   * @returns {Promise<Array<{ name: string, address: string, port: number, endpoint: string, serial?: string, source?: string }>>}
    */
   async #discover() {
     const now = Date.now()
@@ -627,15 +868,7 @@ export class AndroidController {
     return services
   }
 
-  /** @param {Array<{ name: string, endpoint: string }>} services */
-  orderBySerial(services) {
-    const serial = this.config.serial.trim()
-    if (serial === '') return services
-    const matching = services.filter(service => service.name.includes(serial))
-    return matching.length > 0 ? [...matching, ...services.filter(service => !matching.includes(service))] : services
-  }
-
-  /** @returns {Promise<{ devices: unknown[], discovered: unknown[], endpoint?: string }>} */
+  /** @returns {Promise<{ devices: unknown[], discovered: unknown[], endpoints: Record<string,string>, endpoint?: string }>} */
   async inspect() {
     await this.ready
     const devices = await this.adb.devices()
@@ -650,7 +883,13 @@ export class AndroidController {
         device: device.detail.device ?? null,
         usb: device.detail.usb ?? null,
       })),
-      discovered: discovered.map(service => ({ name: service.name, endpoint: service.endpoint, source: service.source })),
+      discovered: discovered.map(service => ({
+        name: service.name,
+        endpoint: service.endpoint,
+        source: service.source,
+        serial: service.serial ?? null,
+      })),
+      endpoints: this.state.endpoints ?? {},
       endpoint: this.state.endpoint ?? null,
     }
   }
@@ -821,6 +1060,7 @@ export class AndroidController {
   async status() {
     await this.ready
     const devices = await this.adb.devices()
+    await this.#recordConnectedEndpoints(devices)
     const picked = this.pick(devices)
     const base = {
       connected: picked !== undefined,
@@ -832,6 +1072,7 @@ export class AndroidController {
         transport: device.transport,
       })),
       rememberedEndpoint: this.state.endpoint ?? null,
+      rememberedEndpoints: this.state.endpoints ?? {},
       config: {
         adbPath: this.config.adbPath,
         transport: this.config.transport,
@@ -843,7 +1084,7 @@ export class AndroidController {
       },
     }
     if (!picked) return JSON.stringify(base, null, 2)
-    this.#scheduleWirelessFallback(devices, picked)
+    void this.#scheduleWirelessFallback(devices, picked)
     const script = [
       'echo "MODEL=$(getprop ro.product.model)"',
       'echo "BRAND=$(getprop ro.product.brand)"',

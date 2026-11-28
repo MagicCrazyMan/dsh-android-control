@@ -4,7 +4,8 @@
 
 - 无需 root，手机上不常驻任何 agent 进程
 - 11 个 `android_*` 工具 + 内置 `android-control` skill
-- 首次配对后自动重连：USB 优先、Wi-Fi 兜底（含重启后自动恢复无线）
+- 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
+  无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码）与图片流（MJPEG）、点击/拖拽回控
 - 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
 
@@ -85,7 +86,7 @@ CHANGELOG.md
 | 工具 | 作用 |
 |---|---|
 | `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
-| `android_connect` | 列出 USB / mDNS 无线端点；强制无线重连 |
+| `android_connect` | 列出 USB / 记忆的无线端点 / mDNS 端点；强制无线重连（只认真正起来的无线传输） |
 | `android_screenshot` | 截图并以图像块交给视觉模型，返回图像尺寸、前台应用、`locked` |
 | `android_ui` | UI 树：可点击/可输入/可滚动元素 + 文本 + bounds + 元素 id |
 | `android_tap` | 按截图坐标或元素 id 点击 |
@@ -116,7 +117,9 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   在线则直接进入画面
 - **设备列表**：标题栏 📱 按钮展开所有已连接手机（同一台手机的 USB 与 Wi-Fi 按
   `ro.serialno` 归到一组），每台手机下列出它的 USB / Wi-Fi 选项，点击即切换；详细信息
-  的「设备」行只做展示。选择会持久化，并同时作用于面板回控与 `android_*` 工具
+  的「设备」行只做展示。列表只显示 adb **已经建立**的传输：每台手机最近用过的无线端点
+  记在 `state.json` 的 `endpoints` 里，掉线或 adb server 重启后由后台自愈补回。选择会
+  持久化，并同时作用于面板回控与 `android_*` 工具
 - **顶部图标**：☀ 唤醒（`POST /android/wake`）、↻ 刷新视频流、📱 切换设备、
   ⌨ 输入条、✕ 收起面板；底部按钮只保留回控 / 切换视图 / 详细信息
 - **唤醒**：标题栏 ☀ 按钮发送 `POST /android/wake`，点亮屏幕并划开非安全锁屏
@@ -181,8 +184,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
 
-运行状态（最近端点、无线兜底结果、镜像首帧编码信息）保存在
-`${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。
+运行状态（每台手机记忆的无线端点 `endpoints`、最近端点、无线兜底结果、镜像首帧编码信息）
+保存在 `${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。
 
 ## 实测数据（OnePlus 8T / ColorOS 14）
 
@@ -193,6 +196,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | `uiautomator dump` | 2.3 s |
 | 无线掉线 → mDNS → 重连 → 首帧 | 1.2 s |
 | 重启 → USB 恢复 → 无线恢复（`tcpip` 兜底） | 68 s / 87 s，全程无人工 |
+| adb server 重启 → 两台手机无线恢复（按身份记忆的端点） | ≈2 s，下一轮 `maintain` |
 | 镜像帧（MJPEG 回退） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
 | 视频流（scrcpy H.264/H.265） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
 
@@ -202,8 +206,13 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   本机 ColorOS 14 拒绝 shell 修改亮度（`settings put` 被权限拦截、`cmd display set-brightness` 无效），
   所以纯 adb 做不到“面板熄灭但画面继续渲染”；真关屏采集需要 scrcpy server 的 display power-off。
 - **ColorOS 重启后关闭无线调试**（`adb_wifi_enabled=0`）：插件用 `wirelessFallback: "tcpip"`
-  兜底（USB 恢复后自动 `adb tcpip 5555` + 连接手机 LAN 地址）。端口为明文 + 密钥认证，
-  只在可信网络启用；不需要时设为 `"off"`。
+  兜底（USB 恢复后自动 `adb tcpip 5555` + 连接手机 LAN 地址）。是否已有无线传输只按**这台
+  手机自己**的 `ro.serialno` 判断，另一台手机在 Wi-Fi 上不会让这台手机的兜底失效。端口为
+  明文 + 密钥认证，只在可信网络启用；不需要时设为 `"off"`。
+- **`adb connect` 不是持久配置**：它只活在 adb server 进程里，server 重启（或电脑重启）后
+  就没了。插件把每台手机的 LAN 端点按 `ro.serialno` 记在 `state.json` 的 `endpoints` 里，
+  由 30 s 一次的 `maintain` 自动补回；手机自己重启后如果 5555 不再监听，需要重新打开无线调试
+  （无线调试的 TLS 端口每次都会变，插件会用 mDNS 按身份匹配，不会盲连陌生手机）。
 - **FLAG_SECURE**（银行、DRM 视频）截图必黑，非 root 无解。
 - **多点触控**（双指缩放）不支持，`input` 只能单指。
 - **安全锁屏**（PIN/密码）无法用 adb 解锁；无密码的滑动锁屏可以 `wm dismiss-keyguard`。
@@ -223,7 +232,9 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 现象 | 处理 |
 |---|---|
 | 工具列表里没有 `android_*` | 插件未加载：检查 profile bundle 是否启用；用 `plugin_manager` 对 `include:android-control` 禁用再启用可重载 |
-| `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / mDNS 端点；确认手机无线调试仍开启 |
+| `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / 记忆端点 / mDNS 端点；确认手机无线调试仍开启 |
+| 重启后只有一台手机恢复无线 | 旧版只记一个端点；升级后每台手机的端点在 `state.json` 的 `endpoints` 里，`android_connect action=reconnect` 可立即补回 |
+| 无线重连显示成功但设备没变化 | 旧版会拿 USB 传输冒充成功；升级后 `reconnect` 只认真实起来的 Wi-Fi 传输，失败会报错 |
 | 面板识别不到设备，但 `android_status` 正常 | 路由被 403（DSH 0.2.2 移除了 `connection.requestRejection`，旧版插件调用抛错后 fail-closed）：升级到含修复的插件版本，再对 `include:android-control` 禁用/启用重载 |
 | 面板「画面断开」 | `curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3081/android/live.mjpg`：401/405 说明路由在，404 说明路由丢了（重载插件） |
 | 截图全黑 | 屏幕休眠或 FLAG_SECURE；`android_screen action=wake` |

@@ -15,6 +15,18 @@ a wrong tap changes the state the rest of the plan depends on.
 If a call fails, run `android_status` and then `android_connect` with `action: "list"`
 before retrying.
 
+## Multiple phones
+
+- Several phones can be connected at once (USB and/or Wi-Fi). They are grouped by
+  `ro.serialno`, and exactly one of them is active for the `android_*` tools; switch it
+  from the panel's 📱 button when a call hits the wrong device.
+- Each phone remembers its own wireless endpoint (`state.json` → `endpoints`) and the
+  plugin restores them in the background after an adb-server restart. `android_connect`
+  with `action: "reconnect"` re-establishes them on demand.
+- `reconnect` only reports success when a **Wi-Fi** transport actually came up: a USB
+  cable never counts. If it fails, the phone is off the network or Wireless debugging is
+  off — not "already connected".
+
 The human can also watch, tap and drag the phone from the Harness live panel (bottom-right
 button). If the screen changes between your calls, take a fresh screenshot instead of
 assuming your last action was lost.

@@ -14,7 +14,7 @@ same adb server, the same USB device nodes.
 | Tool | What it does |
 |---|---|
 | `android_status` | Connection (USB/Wi-Fi), model, Android version, display, foreground app, screen/battery state |
-| `android_connect` | List adb devices + mDNS-discovered wireless endpoints; force a wireless reconnect |
+| `android_connect` | List adb devices, remembered wireless endpoints and mDNS-discovered endpoints; force a wireless reconnect (only reports a transport that actually came up over Wi-Fi) |
 | `android_screenshot` | Capture the screen as an image block for a vision model, plus the foreground app and exact image size |
 | `android_ui` | Compact UI tree (clickable/editable/scrollable nodes with text, bounds, center, id) |
 | `android_tap` | Tap by point (screenshot-image pixels) or by element id |
@@ -110,8 +110,12 @@ Environment overrides: `DSH_ANDROID_ADB`, `DSH_ANDROID_SERIAL`,
 
 - `transport: auto` prefers USB and falls back to Wi-Fi; `usb`/`wifi` are strict.
 - `serial` pins the device when several are connected.
-- `autoConnect` reconnects over Wi-Fi (remembered endpoint → configured endpoint →
-  mDNS `_adb-tls-connect._tcp` discovery) when no authorized device is present.
+- `autoConnect` reconnects over Wi-Fi when no authorized device is present, and a
+  30 s background `maintain()` restores every phone remembered in
+  `state.endpoints` after an adb-server restart (remembered endpoint → configured
+  endpoint → mDNS `_adb-tls-connect._tcp` services that name a known phone).
+  A phone is judged on its own transports, so one phone on Wi-Fi never blocks
+  the wireless fallback of another.
 - `allowShell: false` removes the raw shell escape hatch.
 
 State lives in `${DSH_HOME}/android-control/` (`state.json`, optional screenshots
