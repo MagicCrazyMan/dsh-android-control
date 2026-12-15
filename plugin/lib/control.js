@@ -446,4 +446,24 @@ export class ScrcpyControl {
       this.#send(encodeKeycode(KEY_ACTION_UP, keycode))
     })
   }
+
+  /**
+   * Press and release one Android keycode with modifier meta state and/or
+   * repeat count. Used by the virtual keyboard and shortcut combinations.
+   * @param {number} keycode
+   * @param {number} [metaState]
+   * @param {number} [repeat]
+   */
+  keyWithMeta(keycode, metaState = 0, repeat = 1) {
+    const count = Math.max(1, Math.min(20, Math.floor(Number(repeat) || 1)))
+    const meta = Math.max(0, Math.floor(Number(metaState) || 0))
+    return this.#enqueue(async () => {
+      for (let index = 0; index < count; index += 1) {
+        this.#send(encodeKeycode(KEY_ACTION_DOWN, keycode, index, meta))
+        await sleep(20)
+        this.#send(encodeKeycode(KEY_ACTION_UP, keycode, index, meta))
+        if (index + 1 < count) await sleep(10)
+      }
+    })
+  }
 }

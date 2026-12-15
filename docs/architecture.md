@@ -270,6 +270,32 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 - ColorOS 低电量/省电模式可能杀掉无障碍 App，需在系统电池设置中允许后台运行；
 - helper 只负责读取，写入仍走现有 `/android/input` 原子编辑路径。
 
+### 虚拟键盘浮窗与按键接口
+
+- 客户端注册第二个 `shell.overlay` 条目 `android-keyboard`（order 91，镜像面板为
+  order 90）。AndroidMirror 仍持有全部输入状态，通过模块级 `keyboardUi` 桥发布
+  状态和动作；`InputBarView` 根据 `keyboardOpen` 在镜像面板与键盘窗口之间互斥渲染，
+  同一份输入会话/草稿随之迁移。点击手机输入框仍只走 `openInputBar`，不会打开键盘窗口。
+- 布局数据在 `client.js`：104 键（含 17 键数字小键盘，共 104 键）与 84 键（75% 紧凑
+  ANSI，共 84 键），默认 104；标题栏切换写入
+  `dsh-android-control-keyboard-layout`，窗口位置写入
+  `dsh-android-control-keyboard-pos`，开合状态不持久化。
+- 收起主面板（`closePanel`）会同步调用 `closeKeyboardWindow`，因此虚拟键盘窗口、
+  自动弹出的输入条和 ADBKeyboard 备份都会一并关闭/恢复。
+- 可打印字符/退格/回车在输入条就绪时走现有 `/android/input` 的完整文本 + revision
+  同步（与手输输入条完全共享状态）；输入条关闭或仍在读取字段时回退到
+  `/android/text` 或 `/android/key`。修饰键为本地粘性状态，字符键带 Ctrl/Alt/Meta
+  时发送 `keycode + modifiers` 组合。
+- `POST /android/key` 接收 `keycode`（或 key 名字）+ `modifiers` + `repeat`：有
+  scrcpy 控制通道时用 `ScrcpyControl.keyWithMeta`，否则回退 `adb shell input keyevent`
+  / `input keycombination -t 50 <modifiers> <keycode>`。除方向键、Home/End/Page、
+  F1–F12、PrintScreen、ScrollLock、Pause、NumLock、CapsLock 外的按键都会让当前输入
+  会话失效；客户端在输入条打开时立即重新读取焦点字段。
+- `POST /android/ime`：`use-adb-keyboard` 在 ADBKeyboard 已安装且当前不是它时保存
+  原 IME 并切换；`restore-adb-keyboard` 仅在当前仍为 ADBKeyboard 且有保存值时切回，
+  如果用户手动改了输入法则不覆盖。备份保存在 Host 进程内（按 adb 序列号），
+  插件在键盘窗口打开期间重载会丢失备份。
+
 ## 状态与文件
 
 | 路径 | 内容 |
@@ -281,8 +307,8 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 ## 设计取舍
 
 - **只依赖 adb**：无 root、无端上进程；换机只改 vendor id / serial。
-- **控制仍走 adb `input`**：scrcpy 的控制通道会引入另一个协议和版本耦合；
-  截图 + `input` 对 agent 已经够用，scrcpy 只负责视频。
+- **Agent 工具走 adb `input`，面板回控走 scrcpy 控制通道**：Agent 侧保持 adb
+  简单可靠；面板回控优先 scrcpy 控制通道（毫秒级注入），没有流时回退 adb。
 - **视频先 MJPEG、后 H.264**：MJPEG 零依赖、任何浏览器都能看，作为省流/回退路径保留；
   H.264 走 WebCodecs 换取帧率和跟手感。
 - **归一化坐标**：比“相信帧尺寸元数据”更稳，踩过一次坑（ffmpeg 兜底没回填尺寸导致缩放为 1）。

@@ -1,12 +1,29 @@
 # 虚拟键盘独立窗口调研
 
-> 调研分支：`docs/virtual-keyboard`  
+> 调研分支：`docs/virtual-keyboard`（已合并到 `main`）
 > 对象：`dsh-android-control`（当前版本 `0.12.6`）  
 > 目标：新增虚拟键盘功能，且虚拟键盘作为**单独的窗口**存在  
-> 本阶段只做调研与设计，未改动运行时代码。  
+> 本文件记录调研与设计；实现状态见下方“实现状态”。
 > 2026-12-15 已按用户反馈更新：确认窗口形态、输入条互斥迁移、104/84
 > 标准布局、允许自动切换 ADBKeyboard；另附输入框同步问题专项（见
 > [input-sync.md](input-sync.md) 与第 9 节）。
+
+## 实现状态
+
+已按本设计在 `feat/virtual-keyboard` 分支实现（随后合并到 `main`）：
+
+- 第二个 `shell.overlay` 条目 `android-keyboard`、独立拖动/位置记忆、104/84 键布局切换（默认 104）；
+- 按后续反馈，收起主面板会同时关闭虚拟键盘窗口并恢复输入法（覆盖下方早期
+  “收起镜像面板不会带走它”的调研结论）；
+- 工具栏返回/主页/最近任务键，粘性 Shift/Ctrl/Alt/Win、本地 CapsLock；
+- 输入条与镜像面板互斥移动，`keyboardUi` 共享输入状态；点击手机输入框只弹输入条；
+- 打开键盘窗口时保存并切换 ADBKeyboard，关闭时恢复（备份为 Host 进程内按序列号保存）；
+- `POST /android/key`（scrcpy `keyWithMeta` + adb `input keycombination`/`keyevent` 回退）与
+  `POST /android/ime`；输入条就绪时可打印字符/退格/回车优先走 `/android/input`
+  的完整文本 + revision 同步，而不是逐个 `/android/text`。
+
+首版简化：按键不支持长按连发；数字小键盘固定按数字/运算符发送，NumLock 仅发送系统
+NumLock 键；宿主 IME 备份不跨插件重载持久化。
 
 ## 结论摘要
 
@@ -490,7 +507,7 @@ localStorage（`dsh-android-control-keyboard-layout`，默认 104 键，可改�
 
 ## 6. 实施拆分与验证
 
-建议按功能分支 `feat/virtual-keyboard` 实现（当前调研文档在 `docs/virtual-keyboard`）。
+已按功能分支 `feat/virtual-keyboard` 实现（实现状态见文档开头）。
 
 ### 阶段
 

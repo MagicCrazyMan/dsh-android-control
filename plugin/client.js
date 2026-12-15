@@ -335,6 +335,10 @@ window.__ModuleLoader__.load({
         onClick: props.onClick,
         title: props.title,
         style: {
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 5,
           border: '1px solid rgba(255,255,255,0.18)',
           background: props.active ? 'rgba(96,165,250,0.25)' : 'rgba(255,255,255,0.06)',
           color: props.active ? '#bfdbfe' : '#d8d8d8',
@@ -344,7 +348,7 @@ window.__ModuleLoader__.load({
           cursor: 'pointer',
           ...(props.style ?? {}),
         },
-      }, props.label)
+      }, props.icon ?? null, props.label)
     }
 
     function Icon(props) {
@@ -360,6 +364,52 @@ window.__ModuleLoader__.load({
           pointerEvents: 'none',
         },
       })
+    }
+
+    /**
+     * Lucide-style inline stroke icons (Lucide, ISC): arrow-left, house, copy.
+     * Keeping the same 1.8 stroke width and round joins as the header icons
+     * makes the virtual-keyboard toolbar feel native to the panel.
+     */
+    function UiIcon(props) {
+      const size = props.size ?? 14
+      const style = {
+        width: size,
+        height: size,
+        display: 'block',
+        flex: '0 0 auto',
+      }
+      const common = {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        style,
+        'aria-hidden': true,
+      }
+      if (props.name === 'arrow-left') {
+        return h('svg', common,
+          h('path', { d: 'm12 19-7-7 7-7' }),
+          h('path', { d: 'M19 12H5' }),
+        )
+      }
+      if (props.name === 'home') {
+        return h('svg', common,
+          h('path', { d: 'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8' }),
+          h('path', { d: 'M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }),
+        )
+      }
+      if (props.name === 'recent') {
+        return h('svg', common,
+          h('rect', { x: 8, y: 8, width: 14, height: 14, rx: 2 }),
+          h('path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }),
+        )
+      }
+      return null
     }
 
     /** Unicode code points, so a diff never splits a surrogate pair. */
@@ -381,6 +431,597 @@ window.__ModuleLoader__.load({
       return { backspaces: before.length - common, text: after.slice(common).join('') }
     }
 
+    const KEYBOARD_POS_KEY = 'dsh-android-control-keyboard-pos'
+    const KEYBOARD_LAYOUT_KEY = 'dsh-android-control-keyboard-layout'
+
+    function readStoredKeyboardLayout() {
+      try {
+        return window.localStorage.getItem(KEYBOARD_LAYOUT_KEY) === '84' ? '84' : '104'
+      } catch {
+        return '104'
+      }
+    }
+
+    function storeKeyboardLayout(value) {
+      try {
+        window.localStorage.setItem(KEYBOARD_LAYOUT_KEY, value)
+      } catch {
+        // Private mode: keep the in-memory choice only.
+      }
+    }
+
+    const LETTER_KEYCODES = {
+      a: 29, b: 30, c: 31, d: 32, e: 33, f: 34, g: 35, h: 36, i: 37, j: 38,
+      k: 39, l: 40, m: 41, n: 42, o: 43, p: 44, q: 45, r: 46, s: 47, t: 48,
+      u: 49, v: 50, w: 51, x: 52, y: 53, z: 54,
+    }
+    const DIGIT_KEYCODES = { 0: 7, 1: 8, 2: 9, 3: 10, 4: 11, 5: 12, 6: 13, 7: 14, 8: 15, 9: 16 }
+
+    function kbGap(width) {
+      return { kind: 'gap', width }
+    }
+
+    function kbKey(label, code, options = {}) {
+      return { kind: 'key', type: 'key', label, code, width: options.width ?? 1, ...options }
+    }
+
+    function kbChar(normal, shift, code, options = {}) {
+      return {
+        kind: 'key',
+        type: 'char',
+        normal,
+        shift: shift ?? normal,
+        label: options.label ?? normal,
+        code,
+        width: options.width ?? 1,
+        ...options,
+      }
+    }
+
+    function kbLetter(lower) {
+      return kbChar(lower, lower.toUpperCase(), LETTER_KEYCODES[lower], { label: lower.toUpperCase() })
+    }
+
+    function kbDigit(digit, shift, options = {}) {
+      return kbChar(String(digit), shift, DIGIT_KEYCODES[digit], options)
+    }
+
+    function kbBackspace(options = {}) {
+      return { kind: 'key', type: 'backspace', label: options.label ?? '⌫', code: 67, width: options.width ?? 1, ...options }
+    }
+
+    function kbEnter(options = {}) {
+      return { kind: 'key', type: 'enter', label: options.label ?? 'Enter', code: 66, width: options.width ?? 1, ...options }
+    }
+
+    function kbCaps() {
+      return { kind: 'key', type: 'capslock', label: 'Caps', code: 115, width: 1.75 }
+    }
+
+    function kbModifier(modifier, label, width) {
+      return { kind: 'key', type: 'modifier', modifier, label, width }
+    }
+
+    function kbF(number) {
+      return kbKey(`F${number}`, 130 + number)
+    }
+
+    function kbNumpad(digit, width = 1, label = String(digit)) {
+      return kbChar(String(digit), String(digit), 144 + digit, { width, label })
+    }
+
+    function buildKeyboardLayouts() {
+      const letters101 = ['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p'].map(kbLetter)
+      const letters84 = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'].map(kbLetter)
+      const lettersZ = ['z', 'x', 'c', 'v', 'b', 'n', 'm'].map(kbLetter)
+      const numberKeys = [
+        kbChar('`', '~', 68),
+        kbDigit(1, '!'), kbDigit(2, '@'), kbDigit(3, '#'), kbDigit(4, '$'), kbDigit(5, '%'),
+        kbDigit(6, '^'), kbDigit(7, '&'), kbDigit(8, '*'), kbDigit(9, '('), kbDigit(0, ')'),
+        kbChar('-', '_', 69),
+        kbChar('=', '+', 70),
+      ]
+      const functionKeys = Array.from({ length: 12 }, (_, index) => kbF(index + 1))
+      const mainBottom104 = [
+        kbModifier('ctrl', 'Ctrl', 1.25), kbModifier('meta', 'Win', 1.25), kbModifier('alt', 'Alt', 1.25),
+        kbChar(' ', ' ', 62, { width: 6.25, label: '空格' }),
+        kbModifier('alt', 'Alt', 1.25), kbModifier('meta', 'Win', 1.25), kbKey('Menu', 82, { width: 1.25 }), kbModifier('ctrl', 'Ctrl', 1.25),
+      ]
+      const mainBottom84 = [
+        kbModifier('ctrl', 'Ctrl', 1.25), kbModifier('meta', 'Win', 1.25), kbModifier('alt', 'Alt', 1.25),
+        kbChar(' ', ' ', 62, { width: 6.5, label: '空格' }),
+        kbModifier('alt', 'Alt', 1.25), kbModifier('meta', 'Win', 1.25), kbModifier('ctrl', 'Ctrl', 1.25),
+      ]
+      const numpadRow1 = [
+        kbKey('Num', 143), kbChar('/', '/', 154), kbChar('*', '*', 155), kbChar('-', '-', 156),
+      ]
+      const numpadRow2 = [kbNumpad(7), kbNumpad(8), kbNumpad(9), kbChar('+', '+', 157)]
+      const numpadRow3 = [kbNumpad(4), kbNumpad(5), kbNumpad(6), kbGap(1)]
+      const numpadRow4 = [kbNumpad(1), kbNumpad(2), kbNumpad(3), kbEnter({ label: '↵', width: 1 })]
+      const numpadRow5 = [kbNumpad(0, 2), kbChar('.', '.', 158), kbGap(1)]
+
+      const rows104 = [
+        [
+          kbKey('Esc', 111), kbGap(1), ...functionKeys.slice(0, 4), kbGap(0.5),
+          ...functionKeys.slice(4, 8), kbGap(0.5), ...functionKeys.slice(8, 12), kbGap(0.25),
+          kbKey('PrtSc', 120), kbKey('ScrLk', 116), kbKey('Pause', 121), kbGap(0.25), kbGap(4),
+        ],
+        [
+          ...numberKeys, kbBackspace({ width: 2 }), kbGap(0.25),
+          kbKey('Ins', 124), kbKey('Home', 122), kbKey('PgUp', 92), kbGap(0.25), ...numpadRow1,
+        ],
+        [
+          kbKey('Tab', 61, { width: 1.5 }), ...letters101,
+          kbChar('[', '{', 71), kbChar(']', '}', 72), kbChar('\\', '|', 73, { width: 1.5 }),
+          kbGap(0.25), kbKey('Del', 112), kbKey('End', 123), kbKey('PgDn', 93), kbGap(0.25), ...numpadRow2,
+        ],
+        [
+          kbCaps(), ...letters84, kbChar(';', ':', 74), kbChar("'", '"', 75), kbEnter({ width: 2.25 }),
+          kbGap(0.25), kbGap(3), kbGap(0.25), ...numpadRow3,
+        ],
+        [
+          kbModifier('shift', 'Shift', 2.25), ...lettersZ,
+          kbChar(',', '<', 55), kbChar('.', '>', 56), kbChar('/', '?', 76),
+          kbModifier('shift', 'Shift', 2.75), kbGap(0.25), kbGap(1), kbKey('↑', 19), kbGap(1),
+          kbGap(0.25), ...numpadRow4,
+        ],
+        [
+          ...mainBottom104, kbGap(0.25),
+          kbKey('←', 21), kbKey('↓', 20), kbKey('→', 22), kbGap(0.25), ...numpadRow5,
+        ],
+      ]
+
+      const rows84 = [
+        [
+          kbKey('Esc', 111), kbGap(0.5), ...functionKeys.slice(0, 4), kbGap(0.25),
+          ...functionKeys.slice(4, 8), kbGap(0.25), ...functionKeys.slice(8, 12),
+          kbGap(0.25), kbKey('PrtSc', 120), kbKey('Pause', 121), kbKey('Del', 112),
+        ],
+        [
+          ...numberKeys, kbBackspace({ width: 2 }), kbGap(0.25),
+          kbKey('Home', 122), kbKey('PgUp', 92),
+        ],
+        [
+          kbKey('Tab', 61, { width: 1.5 }), ...letters101,
+          kbChar('[', '{', 71), kbChar(']', '}', 72), kbChar('\\', '|', 73, { width: 1.5 }),
+          kbGap(0.25), kbKey('End', 123), kbKey('PgDn', 93),
+        ],
+        [
+          kbCaps(), ...letters84, kbChar(';', ':', 74), kbChar("'", '"', 75), kbEnter({ width: 2.25 }),
+          kbGap(0.25), kbGap(2),
+        ],
+        [
+          kbModifier('shift', 'Shift', 2.25), ...lettersZ,
+          kbChar(',', '<', 55), kbChar('.', '>', 56), kbChar('/', '?', 76),
+          kbModifier('shift', 'Shift', 2.75), kbGap(0.25), kbKey('↑', 19), kbGap(1),
+        ],
+        [
+          ...mainBottom84, kbGap(0.25), kbKey('←', 21), kbKey('↓', 20), kbKey('→', 22),
+        ],
+      ]
+
+      return {
+        '104': {
+          id: '104',
+          label: '104键',
+          units: 22.5,
+          columns: 90,
+          windowWidth: 760,
+          rows: rows104,
+        },
+        '84': {
+          id: '84',
+          label: '84键',
+          units: 17.25,
+          columns: 69,
+          windowWidth: 560,
+          rows: rows84,
+        },
+      }
+    }
+
+    const KEYBOARD_LAYOUTS = buildKeyboardLayouts()
+
+    /** Cross-window state bridge: input state stays in AndroidMirror. */
+    const keyboardUi = {
+      state: {
+        keyboardOpen: false,
+        inputOpen: false,
+        inputValue: '',
+        inputLoading: false,
+        inputReady: false,
+        inputError: '',
+        imeState: null,
+        mode: MODE.loading,
+        status: '',
+      },
+      actions: {},
+      listeners: new Set(),
+      setState(patch) {
+        let changed = false
+        for (const key of Object.keys(patch)) {
+          if (keyboardUi.state[key] !== patch[key]) {
+            keyboardUi.state[key] = patch[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          for (const listener of keyboardUi.listeners) listener()
+        }
+      },
+      subscribe(listener) {
+        keyboardUi.listeners.add(listener)
+        return () => { keyboardUi.listeners.delete(listener) }
+      },
+    }
+
+    function useKeyboardUi() {
+      const [, forceRender] = React.useState(0)
+      React.useEffect(() => keyboardUi.subscribe(() => forceRender(value => value + 1)), [])
+      return keyboardUi
+    }
+
+    function InputBarView(props) {
+      return h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
+        h('input', {
+          type: 'text',
+          value: props.value,
+          autoFocus: props.autoFocus === true,
+          spellCheck: false,
+          disabled: props.loading || !props.ready,
+          placeholder: props.loading
+            ? '正在读取手机输入框…'
+            : props.error
+              ? props.error
+              : !props.ready
+                ? '未检测到可编辑输入框'
+                : props.imeState !== null && props.imeState.editable === true
+                  ? '输入框已就绪，键入即同步…'
+                  : '输入框已同步，键入即更新手机…',
+          onChange: event => props.onChange(event.target.value),
+          onCompositionStart: props.onCompositionStart,
+          onCompositionEnd: event => props.onCompositionEnd(event.currentTarget.value),
+          onKeyDown: props.onKeyDown,
+          style: {
+            flex: 1,
+            minWidth: 0,
+            padding: '4px 8px',
+            borderRadius: 6,
+            border: '1px solid rgba(255,255,255,0.22)',
+            background: '#121212',
+            color: '#e6e6e6',
+            font: '11px/1.6 system-ui, sans-serif',
+            outline: 'none',
+            opacity: props.ready ? 1 : 0.65,
+          },
+        }),
+        h(ToolButton, {
+          label: '确认',
+          title: '发送到手机并回车',
+          style: { padding: '4px 8px' },
+          onClick: props.onSubmit,
+        }),
+        h(ToolButton, {
+          label: '×',
+          title: '关闭输入',
+          style: { padding: '4px 7px' },
+          onClick: props.onClose,
+        }),
+      )
+    }
+
+    const KEYBOARD_KEY_STYLE = {
+      margin: '1.5px',
+      minWidth: 0,
+      height: 30,
+      padding: 0,
+      borderRadius: 5,
+      border: '1px solid rgba(255,255,255,0.12)',
+      background: '#2a303b',
+      color: '#e8e8e8',
+      font: '10px/1 system-ui, -apple-system, "Segoe UI", sans-serif',
+      cursor: 'pointer',
+      userSelect: 'none',
+      overflow: 'hidden',
+      whiteSpace: 'nowrap',
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      boxSizing: 'border-box',
+    }
+    const KEYBOARD_KEY_ACTIVE_STYLE = {
+      background: 'rgba(96,165,250,0.35)',
+      borderColor: '#60a5fa',
+      color: '#dbeafe',
+    }
+    const KEYBOARD_FN_STYLE = { background: '#20252e' }
+
+    function AndroidKeyboard() {
+      const ui = useKeyboardUi()
+      const state = ui.state
+      const actions = ui.actions
+      const [layoutId, setLayoutId] = React.useState(readStoredKeyboardLayout)
+      const layout = KEYBOARD_LAYOUTS[layoutId] ?? KEYBOARD_LAYOUTS['104']
+      const [position, setPosition] = React.useState(() => readPosition(KEYBOARD_POS_KEY))
+      const [mods, setMods] = React.useState({ shift: false, caps: false, ctrl: false, alt: false, meta: false })
+      const [, setViewportTick] = React.useState(0)
+      const windowRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+
+      React.useEffect(() => {
+        const onResize = () => setViewportTick(value => value + 1)
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      React.useEffect(() => {
+        if (!state.keyboardOpen) {
+          setMods({ shift: false, caps: false, ctrl: false, alt: false, meta: false })
+          dragRef.current = null
+        }
+      }, [state.keyboardOpen])
+
+      if (!state.keyboardOpen) return null
+
+      const width = Math.min(layout.windowWidth, Math.max(280, window.innerWidth - 16))
+      const defaultPosition = {
+        x: Math.max(8, Math.round((window.innerWidth - width) / 2)),
+        y: Math.max(8, window.innerHeight - 470),
+      }
+      const effectivePosition = position ?? defaultPosition
+      const setLayout = (nextId) => {
+        setLayoutId(nextId)
+        storeKeyboardLayout(nextId)
+      }
+
+      const activeModifiers = () => {
+        const list = []
+        if (mods.shift) list.push('shift')
+        if (mods.ctrl) list.push('ctrl')
+        if (mods.alt) list.push('alt')
+        if (mods.meta) list.push('meta')
+        return list
+      }
+      const clearOneShotModifiers = () => {
+        setMods(previous => ({ ...previous, shift: false, ctrl: false, alt: false, meta: false }))
+      }
+      const handleKeyDef = (event, keyDef) => {
+        event.preventDefault()
+        if (actions === null || typeof actions.sendKey !== 'function') return
+        if (keyDef.type === 'modifier') {
+          setMods(previous => ({ ...previous, [keyDef.modifier]: !previous[keyDef.modifier] }))
+          return
+        }
+        if (keyDef.type === 'capslock') {
+          setMods(previous => ({ ...previous, caps: !previous.caps }))
+          return
+        }
+        const modifiers = activeModifiers()
+        if (keyDef.type === 'char') {
+          if (modifiers.some(name => name !== 'shift')) {
+            actions.sendKey(keyDef.code, modifiers)
+            clearOneShotModifiers()
+            return
+          }
+          let character = mods.shift ? keyDef.shift : keyDef.normal
+          if (mods.caps && /^[a-z]$/i.test(keyDef.normal)) {
+            character = mods.shift ? keyDef.normal.toLowerCase() : keyDef.normal.toUpperCase()
+          }
+          actions.typeChar(character, keyDef.code)
+          if (mods.shift) clearOneShotModifiers()
+          return
+        }
+        if (keyDef.type === 'backspace') {
+          actions.backspace(modifiers)
+          clearOneShotModifiers()
+          return
+        }
+        if (keyDef.type === 'enter') {
+          actions.enter(modifiers)
+          clearOneShotModifiers()
+          return
+        }
+        actions.sendKey(keyDef.code, modifiers)
+        clearOneShotModifiers()
+      }
+      const displayLabelFor = (keyDef) => {
+        if (keyDef.type === 'char' && mods.shift && keyDef.shift !== keyDef.normal && !/^[a-z]$/i.test(keyDef.normal)) {
+          return keyDef.shift
+        }
+        return keyDef.label ?? keyDef.normal
+      }
+      const pressToolbarKey = (keycode) => {
+        if (!actions || typeof actions.sendKey !== 'function') return
+        actions.sendKey(keycode, activeModifiers())
+        clearOneShotModifiers()
+      }
+
+      const onHeaderPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const target = event.target
+        if (target instanceof Element && target.closest('button') !== null) return
+        const rect = windowRef.current?.getBoundingClientRect()
+        if (!rect) return
+        dragRef.current = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          moved: false,
+        }
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        event.preventDefault()
+      }
+      const onHeaderPointerMove = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const height = windowRef.current?.offsetHeight ?? 380
+        const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height)
+        drag.moved = true
+        setPosition(next)
+      }
+      const onHeaderPointerUp = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (drag.moved) {
+          const height = windowRef.current?.offsetHeight ?? 380
+          const rect = windowRef.current?.getBoundingClientRect()
+          if (rect) storePosition(KEYBOARD_POS_KEY, clampPosition(rect.left, rect.top, width, height))
+        }
+      }
+
+      const inputBar = state.inputOpen && state.mode === MODE.ready
+        ? h(InputBarView, {
+          value: state.inputValue,
+          loading: state.inputLoading,
+          ready: state.inputReady,
+          error: state.inputError,
+          imeState: state.imeState,
+          onChange: actions.setInputText,
+          onCompositionStart: actions.compositionStart,
+          onCompositionEnd: actions.compositionEnd,
+          onKeyDown: actions.inputKeyDown,
+          onSubmit: actions.submitInput,
+          onClose: actions.closeInputBar,
+          autoFocus: true,
+        })
+        : null
+
+      const headerButtonStyle = {
+        padding: '3px 7px',
+        borderRadius: 6,
+        border: '1px solid rgba(255,255,255,0.16)',
+        background: 'rgba(255,255,255,0.06)',
+        color: '#d8d8d8',
+        font: '10px system-ui, sans-serif',
+        cursor: 'pointer',
+      }
+
+      return h('div', {
+        ref: windowRef,
+        style: {
+          ...panelStyle,
+          zIndex: 71,
+          width,
+          padding: 10,
+          ...floatingPosition(effectivePosition, width, 380),
+        },
+      },
+        h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            cursor: 'move',
+            touchAction: 'none',
+            userSelect: 'none',
+          },
+          onPointerDown: onHeaderPointerDown,
+          onPointerMove: onHeaderPointerMove,
+          onPointerUp: onHeaderPointerUp,
+          onPointerCancel: () => { dragRef.current = null },
+          onLostPointerCapture: () => { dragRef.current = null },
+        },
+          h('span', { style: { fontWeight: 600, flex: 1 } }, '虚拟键盘'),
+          h('button', {
+            type: 'button',
+            onClick: () => setLayout('104'),
+            title: '104键标准布局（含数字小键盘）',
+            style: { ...headerButtonStyle, ...(layout.id === '104' ? { background: 'rgba(96,165,250,0.28)', color: '#bfdbfe', borderColor: '#60a5fa' } : {}) },
+          }, '104键'),
+          h('button', {
+            type: 'button',
+            onClick: () => setLayout('84'),
+            title: '84键标准布局（无数字小键盘）',
+            style: { ...headerButtonStyle, ...(layout.id === '84' ? { background: 'rgba(96,165,250,0.28)', color: '#bfdbfe', borderColor: '#60a5fa' } : {}) },
+          }, '84键'),
+          h('button', {
+            type: 'button',
+            title: '关闭虚拟键盘',
+            'aria-label': '关闭虚拟键盘',
+            onClick: () => actions.closeKeyboardWindow && actions.closeKeyboardWindow(),
+            style: { ...headerButtonStyle, padding: '3px 6px' },
+          }, '✕'),
+        ),
+        inputBar,
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 } },
+          h(ToolButton, {
+            label: '返回',
+            icon: h(UiIcon, { name: 'arrow-left' }),
+            title: '手机返回键',
+            style: { padding: '4px 8px' },
+            onClick: () => pressToolbarKey(4),
+          }),
+          h(ToolButton, {
+            label: '主页',
+            icon: h(UiIcon, { name: 'home' }),
+            title: '手机 Home 键',
+            style: { padding: '4px 8px' },
+            onClick: () => pressToolbarKey(3),
+          }),
+          h(ToolButton, {
+            label: '最近',
+            icon: h(UiIcon, { name: 'recent' }),
+            title: '手机最近任务键',
+            style: { padding: '4px 8px' },
+            onClick: () => pressToolbarKey(187),
+          }),
+          h('span', { style: { flex: 1 } }),
+          h(ToolButton, {
+            label: '输入框',
+            active: state.inputOpen,
+            title: state.inputOpen ? '隐藏输入框' : '显示输入框',
+            style: { padding: '4px 8px' },
+            onClick: () => {
+              if (!actions.openInputBar) return
+              if (state.inputOpen) actions.closeInputBar && actions.closeInputBar()
+              else actions.openInputBar(true)
+            },
+          }),
+        ),
+        state.status
+          ? h('div', { style: { marginTop: 6, fontSize: 11, opacity: 0.72, minHeight: 14 } }, state.status)
+          : null,
+        h('div', { style: { marginTop: state.status ? 2 : 8 } },
+          layout.rows.map((row, rowIndex) => h('div', {
+            key: `row-${layout.id}-${rowIndex}`,
+            style: {
+              display: 'grid',
+              gridTemplateColumns: `repeat(${layout.columns}, minmax(0, 1fr))`,
+              marginBottom: 2,
+            },
+          }, row.map((item, itemIndex) => {
+            if (item.kind === 'gap') {
+              return h('div', {
+                key: `gap-${rowIndex}-${itemIndex}`,
+                style: { gridColumn: `span ${Math.round(item.width * 4)}` },
+              })
+            }
+            const active = (item.type === 'modifier' && mods[item.modifier] === true)
+              || (item.type === 'capslock' && mods.caps === true)
+            const isFunctionKey = item.type === 'key' && !item.label.startsWith('F')
+            const style = {
+              ...KEYBOARD_KEY_STYLE,
+              ...(isFunctionKey || item.type === 'capslock' || item.type === 'modifier' ? KEYBOARD_FN_STYLE : {}),
+              ...(active ? KEYBOARD_KEY_ACTIVE_STYLE : {}),
+              gridColumn: `span ${Math.round(item.width * 4)}`,
+              fontSize: item.width >= 2 ? 9 : 10,
+            }
+            return h('button', {
+              key: `key-${rowIndex}-${itemIndex}`,
+              type: 'button',
+              title: item.label ?? item.normal,
+              'aria-label': item.label ?? item.normal,
+              'aria-pressed': item.type === 'modifier' || item.type === 'capslock' ? active : undefined,
+              onMouseDown: event => event.preventDefault(),
+              onClick: event => handleKeyDef(event, item),
+              style,
+            }, displayLabelFor(item))
+          }))),
+        ),
+      )
+    }
+
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
       const [control, setControl] = React.useState(false)
@@ -398,6 +1039,7 @@ window.__ModuleLoader__.load({
       const [inputReady, setInputReady] = React.useState(false)
       const [inputError, setInputError] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
+      const [keyboardOpen, setKeyboardOpen] = React.useState(false)
       const [devices, setDevices] = React.useState([])
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
       const [mode, setMode] = React.useState(MODE.loading)
@@ -437,6 +1079,9 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { inputOpenRef.current = inputOpen }, [inputOpen])
       const inputValueRef = React.useRef('')
       React.useEffect(() => { inputValueRef.current = inputValue }, [inputValue])
+      const inputReadyRef = React.useRef(false)
+      React.useEffect(() => { inputReadyRef.current = inputReady }, [inputReady])
+      const keyboardAutoInputRef = React.useRef(false)
       // Stateful sync: the browser owns the full desired text plus a monotonic
       // revision; the Host computes the delta from its last applied baseline.
       const pumpRef = React.useRef(null)
@@ -1264,6 +1909,187 @@ window.__ModuleLoader__.load({
         void pumpRef.current?.()
       }, [])
 
+      const setInputText = React.useCallback((next) => {
+        setInputValue(next)
+        inputValueRef.current = next
+        if (!compositionRef.current) markInputChange(next)
+      }, [markInputChange])
+
+      const compositionStart = React.useCallback(() => {
+        compositionRef.current = true
+      }, [])
+
+      const compositionEnd = React.useCallback((next) => {
+        compositionRef.current = false
+        setInputValue(next)
+        inputValueRef.current = next
+        markInputChange(next)
+      }, [markInputChange])
+
+      const inputKeyDown = React.useCallback((event) => {
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          submitInput()
+        } else if (event.key === 'Escape') {
+          closeInputBar()
+        }
+      }, [submitInput, closeInputBar])
+
+      const sendLegacyText = React.useCallback(async (payload) => {
+        try {
+          const response = await fetch('/android/text', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+          setStatus(`已输入文本${timing}`)
+        } catch (error) {
+          setStatus(`输入失败：${error.message}`)
+        }
+      }, [])
+
+      const sendAndroidKey = React.useCallback(async (keycode, modifiers = [], repeat = 1) => {
+        try {
+          const response = await fetch('/android/key', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ keycode, modifiers, repeat }),
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+          setStatus(`已发送按键${timing}`)
+          if (body.invalidated === true && inputOpenRef.current) {
+            setInputLoading(true)
+            setInputReady(false)
+            loadingRef.current = true
+            sessionIdRef.current = null
+            void prepareInputSession()
+          }
+        } catch (error) {
+          setStatus(`按键失败：${error.message}`)
+        }
+      }, [prepareInputSession])
+
+      const virtualTypeChar = React.useCallback((character) => {
+        if (inputOpenRef.current && inputReadyRef.current && !loadingRef.current
+          && (sessionIdRef.current !== null || fallbackModeRef.current)) {
+          const next = inputValueRef.current + character
+          setInputValue(next)
+          inputValueRef.current = next
+          markInputChange(next)
+          return
+        }
+        void sendLegacyText({ text: character })
+      }, [markInputChange, sendLegacyText])
+
+      const virtualBackspace = React.useCallback((modifiers = []) => {
+        if (modifiers.length > 0) {
+          void sendAndroidKey(67, modifiers)
+          return
+        }
+        if (inputOpenRef.current && inputReadyRef.current && !loadingRef.current
+          && (sessionIdRef.current !== null || fallbackModeRef.current)) {
+          const current = inputValueRef.current
+          if (current === '') return
+          const next = codePoints(current).slice(0, -1).join('')
+          setInputValue(next)
+          inputValueRef.current = next
+          markInputChange(next)
+          return
+        }
+        void sendLegacyText({ backspaces: 1 })
+      }, [markInputChange, sendAndroidKey, sendLegacyText])
+
+      const virtualEnter = React.useCallback((modifiers = []) => {
+        if (modifiers.length > 0) {
+          void sendAndroidKey(66, modifiers)
+          return
+        }
+        if (inputOpenRef.current && !loadingRef.current
+          && (sessionIdRef.current !== null || fallbackModeRef.current)) {
+          submitInput()
+          return
+        }
+        void sendAndroidKey(66, [])
+      }, [sendAndroidKey, submitInput])
+
+      const switchKeyboardIme = React.useCallback((use) => {
+        fetch('/android/ime', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: use ? 'use-adb-keyboard' : 'restore-adb-keyboard' }),
+        }).then(async (response) => {
+          const body = await response.json().catch(() => ({}))
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          if (use && body.installed === false) {
+            setStatus('未安装 ADBKeyboard，中文/emoji 可能无法输入')
+          }
+        }).catch(() => {
+          // The keyboard still works with the current IME; do not block it.
+        })
+      }, [])
+
+      const openKeyboardWindow = React.useCallback(() => {
+        keyboardUi.setState({ keyboardOpen: true })
+        setKeyboardOpen(true)
+        void switchKeyboardIme(true)
+        if (!inputOpenRef.current) {
+          keyboardAutoInputRef.current = true
+          openInputBar(true)
+        } else {
+          keyboardAutoInputRef.current = false
+        }
+      }, [openInputBar, switchKeyboardIme])
+
+      const closeKeyboardWindow = React.useCallback(() => {
+        keyboardUi.setState({ keyboardOpen: false })
+        setKeyboardOpen(false)
+        void switchKeyboardIme(false)
+        if (keyboardAutoInputRef.current) {
+          keyboardAutoInputRef.current = false
+          closeInputBar()
+        }
+      }, [closeInputBar, switchKeyboardIme])
+
+      React.useEffect(() => {
+        keyboardUi.setState({
+          keyboardOpen,
+          inputOpen,
+          inputValue,
+          inputLoading,
+          inputReady,
+          inputError,
+          imeState,
+          mode,
+          status,
+        })
+      }, [keyboardOpen, inputOpen, inputValue, inputLoading, inputReady, inputError, imeState, mode, status])
+
+      React.useEffect(() => {
+        keyboardUi.actions = {
+          openInputBar,
+          closeInputBar,
+          setInputText,
+          compositionStart,
+          compositionEnd,
+          inputKeyDown,
+          submitInput,
+          sendKey: sendAndroidKey,
+          typeChar: virtualTypeChar,
+          backspace: virtualBackspace,
+          enter: virtualEnter,
+          closeKeyboardWindow,
+        }
+      }, [
+        openInputBar, closeInputBar, setInputText, compositionStart, compositionEnd,
+        inputKeyDown, submitInput, sendAndroidKey, virtualTypeChar, virtualBackspace,
+        virtualEnter, closeKeyboardWindow,
+      ])
+
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
         fetch(WAKE_URL, { method: 'POST' })
@@ -1564,6 +2390,7 @@ window.__ModuleLoader__.load({
           setAnchor(next)
           storePosition(ANCHOR_POS_KEY, next)
         }
+        if (keyboardOpen) closeKeyboardWindow()
         setPanelPosition(null)
         setOpen(false)
       }
@@ -1879,6 +2706,43 @@ window.__ModuleLoader__.load({
               },
             }, '⌨')
             : null,
+          mode === MODE.ready
+            ? h('button', {
+              type: 'button',
+              title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
+              'aria-label': '虚拟键盘',
+              onClick: () => {
+                if (keyboardOpen) closeKeyboardWindow()
+                else openKeyboardWindow()
+              },
+              style: {
+                width: 24,
+                height: 24,
+                padding: 0,
+                borderRadius: 6,
+                border: 'none',
+                background: keyboardOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
+                color: keyboardOpen ? '#bfdbfe' : '#c8c8c8',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              },
+            }, h('svg', {
+              width: 14,
+              height: 14,
+              viewBox: '0 0 24 24',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 2,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': true,
+            },
+              h('rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }),
+              h('path', { d: 'M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h12' }),
+            ))
+            : null,
           h('button', {
             type: 'button',
             title: '收起',
@@ -2151,71 +3015,21 @@ window.__ModuleLoader__.load({
             )),
           )
           : null,
-        inputOpen && mode === MODE.ready
-          ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
-            h('input', {
-              type: 'text',
-              value: inputValue,
-              autoFocus: true,
-              spellCheck: false,
-              disabled: inputLoading || !inputReady,
-              placeholder: inputLoading
-                ? '正在读取手机输入框…'
-                : inputError
-                  ? inputError
-                  : !inputReady
-                    ? '未检测到可编辑输入框'
-                  : imeState !== null && imeState.editable === true
-                    ? '输入框已就绪，键入即同步…'
-                    : '输入框已同步，键入即更新手机…',
-              onChange: (event) => {
-                const next = event.target.value
-                setInputValue(next)
-                inputValueRef.current = next
-                if (!compositionRef.current) markInputChange(next)
-              },
-              onCompositionStart: () => { compositionRef.current = true },
-              onCompositionEnd: (event) => {
-                compositionRef.current = false
-                const next = event.currentTarget.value
-                setInputValue(next)
-                inputValueRef.current = next
-                markInputChange(next)
-              },
-              onKeyDown: (event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  submitInput()
-                } else if (event.key === 'Escape') {
-                  closeInputBar()
-                }
-              },
-              style: {
-                flex: 1,
-                minWidth: 0,
-                padding: '4px 8px',
-                borderRadius: 6,
-                border: '1px solid rgba(255,255,255,0.22)',
-                background: '#121212',
-                color: '#e6e6e6',
-                font: '11px/1.6 system-ui, sans-serif',
-                outline: 'none',
-                opacity: inputReady ? 1 : 0.65,
-              },
-            }),
-            h(ToolButton, {
-              label: '确认',
-              title: '发送到手机并回车',
-              style: { padding: '4px 8px' },
-              onClick: submitInput,
-            }),
-            h(ToolButton, {
-              label: '×',
-              title: '关闭输入',
-              style: { padding: '4px 7px' },
-              onClick: closeInputBar,
-            }),
-          )
+        inputOpen && mode === MODE.ready && !keyboardOpen
+          ? h(InputBarView, {
+            value: inputValue,
+            loading: inputLoading,
+            ready: inputReady,
+            error: inputError,
+            imeState,
+            onChange: setInputText,
+            onCompositionStart: compositionStart,
+            onCompositionEnd: compositionEnd,
+            onKeyDown: inputKeyDown,
+            onSubmit: submitInput,
+            onClose: closeInputBar,
+            autoFocus: true,
+          })
           : null,
         mode !== MODE.ready
           ? null
@@ -2257,6 +3071,11 @@ window.__ModuleLoader__.load({
           id: 'android-mirror',
           order: 90,
         }, AndroidMirror))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'android-keyboard',
+          order: 91,
+        }, AndroidKeyboard))
       },
     }
   },

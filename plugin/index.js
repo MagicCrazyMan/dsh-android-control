@@ -14,7 +14,7 @@ import { writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { AndroidController } from './lib/device.js'
+import { AndroidController, ADB_KEYBOARD_IME, ADB_KEYBOARD_PACKAGE, KEY_CODES } from './lib/device.js'
 import { FieldHelperClient } from './lib/field-helper.js'
 import { InputSessionStore, computeTextDelta } from './lib/input.js'
 import { MirrorHub } from './lib/live.js'
@@ -65,6 +65,32 @@ const IME_PATH = '/android/ime'
 const TEXT_PATH = '/android/text'
 /** Stateful panel input: complete target text + revision, applied atomically. */
 const INPUT_PATH = '/android/input'
+/** Virtual-keyboard / shortcut key injection with modifiers. */
+const KEY_PATH = '/android/key'
+
+/** Android KeyEvent metaState bits for each semantic modifier. */
+const MODIFIER_META = {
+  shift: 0x1 | 0x40,
+  ctrl: 0x1000 | 0x2000,
+  alt: 0x2 | 0x10,
+  meta: 0x10000 | 0x20000,
+}
+/** Physical left modifier keycodes for the adb `input keycombination` fallback. */
+const MODIFIER_KEYCODES = {
+  shift: 59,
+  ctrl: 113,
+  alt: 57,
+  meta: 117,
+}
+/** Keys that do not change text or focus; they keep the input session valid. */
+const SAFE_KEYCODES = new Set([
+  19, 20, 21, 22, // arrows
+  92, 93, // PageUp / PageDown
+  115, 116, 120, 121, 122, 123, 143, // CapsLock, ScrollLock, SysRq, Break, Home, End, NumLock
+  131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, // F1-F12
+])
+/** The panel's saved IME string is passed back to `ime set`; keep it shell-safe. */
+const SAFE_IME = /^[A-Za-z0-9_./-]+$/
 
 /** Compute the Sec-WebSocket-Accept value for a client key. */
 function websocketAccept(key) {
@@ -114,6 +140,36 @@ function sendJson(res, status, payload) {
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.setHeader('cache-control', 'no-store')
   res.end(JSON.stringify(payload))
+}
+
+/** @param {number} ms */
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/**
+ * Validate semantic modifier names and return them in a stable order.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function parseModifiers(value) {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value)) throw new Error('modifiers must be an array')
+  const result = []
+  for (const item of value) {
+    if (typeof item !== 'string' || MODIFIER_META[item] === undefined) {
+      throw new Error(`unknown modifier "${String(item)}"`)
+    }
+    if (!result.includes(item)) result.push(item)
+  }
+  return result
+}
+
+/** @param {string[]} modifiers */
+function metaStateFor(modifiers) {
+  let state = 0
+  for (const modifier of modifiers) state |= MODIFIER_META[modifier]
+  return state
 }
 
 /**
@@ -242,6 +298,8 @@ export function apply(ctx) {
       maxFps: controller.config.scrcpyMaxFps,
     })
     const fieldHelper = new FieldHelperClient(controller, { logger: ctx.logger })
+    /** serial -> original IME saved while the virtual keyboard window is open */
+    const imeBackups = new Map()
     /**
      * Apply one integral text edit. With the scrcpy control channel available
      * and an ASCII insertion, all backspaces/text/Enter stay inside one
@@ -923,8 +981,71 @@ export function apply(ctx) {
       kind: 'exact',
       path: IME_PATH,
       handler: async (req, res) => {
+        if (req.method === 'POST') {
+          let body
+          try {
+            body = await readJsonBody(req, 4 * 1024)
+          } catch (error) {
+            sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+            return
+          }
+          const action = typeof body.action === 'string' ? body.action : ''
+          if (action !== 'use-adb-keyboard' && action !== 'restore-adb-keyboard') {
+            sendJson(res, 400, { ok: false, message: 'action must be use-adb-keyboard or restore-adb-keyboard' })
+            return
+          }
+          try {
+            let result = null
+            await controller.exclusive(async () => {
+              const device = await controller.resolve()
+              const serial = device.serial
+              const current = (await controller.shell(serial, 'settings get secure default_input_method')).trim()
+              if (action === 'use-adb-keyboard') {
+                const installed = (await controller.shell(serial, `ime list -s | grep -c ${ADB_KEYBOARD_PACKAGE}`)).trim() !== '0'
+                if (!installed) {
+                  result = { ok: true, action, installed: false, changed: false, current }
+                  return
+                }
+                if (current === ADB_KEYBOARD_IME) {
+                  result = { ok: true, action, installed: true, changed: false, already: true, current }
+                  return
+                }
+                if (!imeBackups.has(serial)) imeBackups.set(serial, current)
+                await controller.shell(serial, `ime set ${ADB_KEYBOARD_IME}`)
+                controller.imeCache = undefined
+                await delay(180)
+                const after = (await controller.shell(serial, 'settings get secure default_input_method')).trim()
+                result = { ok: true, action, installed: true, changed: true, current: after, previous: current }
+                return
+              }
+              const backup = imeBackups.get(serial) ?? ''
+              if (backup === '' || !SAFE_IME.test(backup)) {
+                imeBackups.delete(serial)
+                result = { ok: true, action, restored: false, current, reason: 'no saved IME' }
+                return
+              }
+              if (current !== ADB_KEYBOARD_IME) {
+                // The user changed the IME manually while the keyboard was
+                // open; do not overwrite their choice.
+                imeBackups.delete(serial)
+                result = { ok: true, action, restored: false, current, reason: 'IME changed externally' }
+                return
+              }
+              await controller.shell(serial, `ime set ${backup}`)
+              imeBackups.delete(serial)
+              controller.imeCache = undefined
+              await delay(180)
+              const after = (await controller.shell(serial, 'settings get secure default_input_method')).trim()
+              result = { ok: true, action, restored: true, current: after, previous: ADB_KEYBOARD_IME }
+            })
+            sendJson(res, 200, result)
+          } catch (error) {
+            sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+          }
+          return
+        }
         if (req.method !== 'GET' && req.method !== 'HEAD') {
-          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          res.writeHead(405, { allow: 'GET, HEAD, POST' }).end()
           return
         }
         if (req.method === 'HEAD') {
@@ -937,7 +1058,88 @@ export function apply(ctx) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
       },
-    }, `android-control: GET ${IME_PATH}`)
+    }, `android-control: GET/POST ${IME_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: KEY_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, 4 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        let keycode
+        if (typeof body.keycode === 'number') {
+          keycode = body.keycode
+        } else if (typeof body.key === 'string') {
+          const name = body.key.toLowerCase()
+          keycode = /^\d+$/.test(name) ? Number(name) : KEY_CODES[name]
+        }
+        if (!Number.isInteger(keycode) || keycode <= 0 || keycode > 400) {
+          sendJson(res, 400, { ok: false, message: 'valid keycode (1-400) or key name required' })
+          return
+        }
+        let modifiers
+        try {
+          modifiers = parseModifiers(body.modifiers)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const repeat = Math.max(1, Math.min(20, Math.round(Number(body.repeat) || 1)))
+        const metaState = metaStateFor(modifiers)
+        // Modifier combinations and editing/navigation/focus keys may change
+        // the text field; invalidate the cached baseline so the next panel
+        // edit re-reads it. Pure cursor/function keys keep the baseline.
+        const invalidated = !(modifiers.length === 0 && SAFE_KEYCODES.has(keycode))
+        const startedAt = Date.now()
+        try {
+          const resolved = await controller.resolve()
+          const serial = resolved.serial
+          if (invalidated) inputSessions.invalidate(serial)
+          const control = scrcpy.control
+          let via
+          if (control !== null && control.ready) {
+            await control.keyWithMeta(keycode, metaState, repeat)
+            via = 'scrcpy'
+          } else {
+            await controller.exclusive(async () => {
+              const device = await controller.resolve()
+              await controller.ensureAwake(device.serial)
+              if (modifiers.length === 0) {
+                const codes = Array.from({ length: repeat }, () => String(keycode)).join(' ')
+                await controller.shell(device.serial, `input keyevent ${codes}`)
+              } else {
+                const modKeys = modifiers.map(name => MODIFIER_KEYCODES[name]).join(' ')
+                for (let index = 0; index < repeat; index += 1) {
+                  await controller.shell(device.serial, `input keycombination -t 50 ${modKeys} ${keycode}`)
+                }
+              }
+            })
+            via = 'adb'
+          }
+          sendJson(res, 200, {
+            ok: true,
+            via,
+            keycode,
+            metaState,
+            modifiers,
+            repeat,
+            invalidated,
+            latencyMs: Date.now() - startedAt,
+          })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${KEY_PATH}`)
 
     register({
       kind: 'exact',

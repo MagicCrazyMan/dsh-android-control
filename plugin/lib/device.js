@@ -18,8 +18,8 @@ const OVERLAY_WINDOW = /OplusChargeAnimationView|NotificationShade|Keyguard/i
 /** SystemUI windows such as the ColorOS "USB used for" sheet need BACK. */
 const SYSTEM_UI_WINDOW = /com\.android\.systemui/i
 
-const ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME'
-const ADB_KEYBOARD_PACKAGE = 'com.android.adbkeyboard'
+export const ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME'
+export const ADB_KEYBOARD_PACKAGE = 'com.android.adbkeyboard'
 
 /** Android key names the model may use, mapped to `input keyevent` codes. */
 export const KEY_CODES = {
