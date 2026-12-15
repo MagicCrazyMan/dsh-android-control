@@ -362,6 +362,25 @@ window.__ModuleLoader__.load({
       })
     }
 
+    /** Unicode code points, so a diff never splits a surrogate pair. */
+    function codePoints(value) {
+      return Array.from(String(value ?? ''))
+    }
+
+    /**
+     * Minimal suffix edit for the compatibility path (when the phone field
+     * cannot be read and the Host has no baseline). The normal path lets the
+     * Host compute this from its last applied text.
+     */
+    function computeTextDelta(previous, next) {
+      const before = codePoints(previous)
+      const after = codePoints(next)
+      const limit = Math.min(before.length, after.length)
+      let common = 0
+      while (common < limit && before[common] === after[common]) common += 1
+      return { backspaces: before.length - common, text: after.slice(common).join('') }
+    }
+
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
       const [control, setControl] = React.useState(false)
@@ -375,6 +394,9 @@ window.__ModuleLoader__.load({
       const [details, setDetails] = React.useState(false)
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
+      const [inputLoading, setInputLoading] = React.useState(false)
+      const [inputReady, setInputReady] = React.useState(false)
+      const [inputError, setInputError] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
       const [devices, setDevices] = React.useState([])
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
@@ -406,8 +428,8 @@ window.__ModuleLoader__.load({
       const [debugOn, setDebugOn] = React.useState(false)
       const [bitrate, setBitrate] = React.useState(0)
       const bytesRef = React.useRef(0)
-      const sentTextRef = React.useRef('')
       const syncTimerRef = React.useRef(null)
+      const prepareTimerRef = React.useRef(null)
       const compositionRef = React.useRef(false)
       const imePollRef = React.useRef(null)
       const inputOpenRef = React.useRef(false)
@@ -415,9 +437,30 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { inputOpenRef.current = inputOpen }, [inputOpen])
       const inputValueRef = React.useRef('')
       React.useEffect(() => { inputValueRef.current = inputValue }, [inputValue])
+      // Stateful sync: the browser owns the full desired text plus a monotonic
+      // revision; the Host computes the delta from its last applied baseline.
+      const pumpRef = React.useRef(null)
+      const sessionIdRef = React.useRef(null)
+      const preparedFieldIdRef = React.useRef('')
+      const desiredTextRef = React.useRef('')
+      const desiredRevisionRef = React.useRef(0)
+      const ackedRevisionRef = React.useRef(0)
+      const inFlightRef = React.useRef(false)
+      const dirtyRef = React.useRef(false)
+      const pendingSubmitRef = React.useRef(false)
+      const loadingRef = React.useRef(false)
+      const prepareTokenRef = React.useRef(0)
+      const epochRef = React.useRef(0)
+      const retryAttemptRef = React.useRef(0)
+      const imeCheckPendingRef = React.useRef(false)
+      const fallbackModeRef = React.useRef(false)
+      const fallbackTextRef = React.useRef('')
       React.useEffect(() => () => {
         if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
+        if (prepareTimerRef.current !== null) clearTimeout(prepareTimerRef.current)
         if (imePollRef.current !== null) clearTimeout(imePollRef.current)
+        epochRef.current += 1
+        prepareTokenRef.current += 1
       }, [])
       const [codec, setCodec] = React.useState(readStoredCodec)
       const h265RetriesRef = React.useRef(0)
@@ -873,48 +916,304 @@ window.__ModuleLoader__.load({
         if (retryRef.current !== null) clearTimeout(retryRef.current)
       }, [])
 
+      const schedulePump = React.useCallback((delay = 30) => {
+        if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = setTimeout(() => {
+          syncTimerRef.current = null
+          void pumpRef.current?.()
+        }, Math.max(0, delay))
+      }, [])
+
+      /**
+       * Read the phone's focused field and initialize a stateful input session.
+       * While this is pending the input box is disabled so the user cannot race
+       * a read that would otherwise be silently discarded.
+       */
+      const activateFallback = React.useCallback((message) => {
+        const alreadyFallback = fallbackModeRef.current
+        sessionIdRef.current = null
+        fallbackModeRef.current = true
+        if (!alreadyFallback) {
+          fallbackTextRef.current = ''
+          desiredTextRef.current = inputValueRef.current
+          desiredRevisionRef.current = 0
+          ackedRevisionRef.current = 0
+        }
+        dirtyRef.current = false
+        pendingSubmitRef.current = false
+        retryAttemptRef.current = 0
+        loadingRef.current = false
+        setInputLoading(false)
+        setInputReady(true)
+        setInputError(message)
+        setStatus(message)
+      }, [])
+
+      const prepareInputSession = React.useCallback(async () => {
+        const token = ++prepareTokenRef.current
+        epochRef.current += 1
+        const epoch = epochRef.current
+        loadingRef.current = true
+        setInputLoading(true)
+        setInputReady(false)
+        setInputError('')
+        sessionIdRef.current = null
+        preparedFieldIdRef.current = ''
+        if (syncTimerRef.current !== null) {
+          clearTimeout(syncTimerRef.current)
+          syncTimerRef.current = null
+        }
+        if (prepareTimerRef.current !== null) {
+          clearTimeout(prepareTimerRef.current)
+          prepareTimerRef.current = null
+        }
+        dirtyRef.current = false
+        pendingSubmitRef.current = false
+        inFlightRef.current = false
+        try {
+          const response = await fetch('/android/field', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cursorEnd: true }),
+          })
+          const data = await response.json().catch(() => ({}))
+          if (token !== prepareTokenRef.current || epoch !== epochRef.current || !inputOpenRef.current) return
+          if (!response.ok) throw new Error(data.message ?? `HTTP ${response.status}`)
+          if (data.found === true && data.masked !== true && typeof data.sessionId === 'string') {
+            const text = typeof data.text === 'string' ? data.text : ''
+            sessionIdRef.current = data.sessionId
+            fallbackModeRef.current = false
+            fallbackTextRef.current = ''
+            preparedFieldIdRef.current = (typeof data.fieldId === 'string' ? data.fieldId : '')
+              || (typeof data.view === 'string' ? data.view : '')
+            desiredTextRef.current = text
+            desiredRevisionRef.current = 0
+            ackedRevisionRef.current = 0
+            retryAttemptRef.current = 0
+            inputValueRef.current = text
+            setInputValue(text)
+            setInputReady(true)
+            setInputLoading(false)
+            loadingRef.current = false
+            setInputError('')
+            if (text !== '') setStatus(`已载入输入框内容（${[...text].length} 字）`)
+            else setStatus('输入框已就绪')
+          } else {
+            const message = data.masked === true
+              ? '密码输入框无法读取内容，使用兼容输入'
+              : data.error
+                ? '读取手机输入框失败，使用兼容输入'
+                : '未检测到可编辑输入框，使用兼容输入'
+            activateFallback(message)
+          }
+        } catch (error) {
+          if (token !== prepareTokenRef.current || epoch !== epochRef.current || !inputOpenRef.current) return
+          activateFallback(`读取输入框失败：${error.message}（使用兼容输入）`)
+        }
+      }, [activateFallback])
+
+      /**
+       * Single-flight sender: only the newest desired text is sent, always with
+       * a higher revision. A failed request keeps the target state and retries;
+       * it never rolls the baseline back to an older text.
+       */
+      const pump = React.useCallback(async () => {
+        if (inFlightRef.current) {
+          dirtyRef.current = true
+          return
+        }
+        // A mirror tap just moved focus/cursor somewhere else; wait for the
+        // IME check to either confirm the same field or prepare a new session
+        // before sending edits against the old baseline.
+        if (imeCheckPendingRef.current) {
+          dirtyRef.current = true
+          return
+        }
+        const sessionId = sessionIdRef.current
+        const fallback = sessionId === null && fallbackModeRef.current === true
+        if ((sessionId === null && !fallback) || loadingRef.current) return
+        const revision = desiredRevisionRef.current
+        const submit = pendingSubmitRef.current === true
+        if (revision <= ackedRevisionRef.current && !submit) return
+        const text = desiredTextRef.current
+        const epoch = epochRef.current
+        inFlightRef.current = true
+        dirtyRef.current = false
+        if (submit) pendingSubmitRef.current = false
+        let retryDelay = 0
+        try {
+          let response
+          if (fallback) {
+            const delta = computeTextDelta(fallbackTextRef.current, text)
+            response = await fetch('/android/text', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ backspaces: delta.backspaces, text: delta.text, submit }),
+            })
+          } else {
+            response = await fetch('/android/input', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId, revision, text, submit }),
+            })
+          }
+          const body = await response.json().catch(() => ({}))
+          if (epoch !== epochRef.current) return
+          if (fallback) {
+            if (!fallbackModeRef.current) return
+            if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+            fallbackTextRef.current = text
+            ackedRevisionRef.current = Math.max(ackedRevisionRef.current, revision)
+            retryAttemptRef.current = 0
+            setInputError('')
+            const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+            const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
+            setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`)
+            if (submit && desiredRevisionRef.current === revision) {
+              fallbackTextRef.current = ''
+              desiredTextRef.current = ''
+              desiredRevisionRef.current = 0
+              ackedRevisionRef.current = 0
+              inputValueRef.current = ''
+              setInputValue('')
+            }
+            return
+          }
+          if (sessionId !== sessionIdRef.current) return
+          if (body.needResync === true) {
+            sessionIdRef.current = null
+            setInputReady(false)
+            setInputError('手机输入框已变化，正在重新读取…')
+            setStatus('输入框已变化，正在重新同步…')
+            void prepareInputSession()
+            return
+          }
+          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          ackedRevisionRef.current = Math.max(ackedRevisionRef.current, Number(body.appliedRevision) || 0)
+          retryAttemptRef.current = 0
+          setInputError('')
+          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+          const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
+          if (body.stale !== true) setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`)
+          if (submit && body.resync === true) {
+            // A submit may clear or change the app's field; read it again
+            // before accepting another edit.
+            sessionIdRef.current = null
+            setInputReady(false)
+            setInputLoading(true)
+            if (prepareTimerRef.current !== null) clearTimeout(prepareTimerRef.current)
+            prepareTimerRef.current = setTimeout(() => {
+              prepareTimerRef.current = null
+              if (!inputOpenRef.current || epoch !== epochRef.current) return
+              void prepareInputSession()
+            }, 250)
+          }
+        } catch (error) {
+          if (epoch !== epochRef.current) return
+          if (submit) pendingSubmitRef.current = true
+          setInputError(String(error.message ?? error))
+          setStatus(`输入失败：${error.message}`)
+          retryDelay = Math.min(3000, 300 * (2 ** retryAttemptRef.current))
+          retryAttemptRef.current += 1
+        } finally {
+          if (epoch === epochRef.current) {
+            inFlightRef.current = false
+            if (inputOpenRef.current && (sessionIdRef.current !== null || fallbackModeRef.current)) {
+              const pending = pendingSubmitRef.current === true
+              const unacked = desiredRevisionRef.current > ackedRevisionRef.current || pending
+              if (unacked) schedulePump(retryDelay > 0 ? retryDelay : 0)
+              else if (dirtyRef.current) schedulePump(0)
+            }
+          }
+        }
+      }, [prepareInputSession, schedulePump])
+      pumpRef.current = pump
+
       const openInputBar = React.useCallback((auto) => {
         autoInputRef.current = auto === true
-        sentTextRef.current = ''
+        inputOpenRef.current = true
+        epochRef.current += 1
+        if (syncTimerRef.current !== null) {
+          clearTimeout(syncTimerRef.current)
+          syncTimerRef.current = null
+        }
+        if (prepareTimerRef.current !== null) {
+          clearTimeout(prepareTimerRef.current)
+          prepareTimerRef.current = null
+        }
+        sessionIdRef.current = null
+        fallbackModeRef.current = false
+        fallbackTextRef.current = ''
+        desiredTextRef.current = ''
+        desiredRevisionRef.current = 0
+        ackedRevisionRef.current = 0
+        inputValueRef.current = ''
+        compositionRef.current = false
         setInputValue('')
+        setInputError('')
+        setInputLoading(true)
+        setInputReady(false)
         setInputOpen(true)
-      }, [])
+        void prepareInputSession()
+      }, [prepareInputSession])
 
       const closeInputBar = React.useCallback(() => {
         autoInputRef.current = false
+        inputOpenRef.current = false
+        epochRef.current += 1
+        prepareTokenRef.current += 1
+        if (syncTimerRef.current !== null) {
+          clearTimeout(syncTimerRef.current)
+          syncTimerRef.current = null
+        }
+        if (prepareTimerRef.current !== null) {
+          clearTimeout(prepareTimerRef.current)
+          prepareTimerRef.current = null
+        }
+        sessionIdRef.current = null
+        imeCheckPendingRef.current = false
+        fallbackModeRef.current = false
+        fallbackTextRef.current = ''
+        loadingRef.current = false
+        setInputLoading(false)
+        setInputReady(false)
         setInputOpen(false)
       }, [])
 
-      const loadFieldText = React.useCallback(async () => {
-        try {
-          const response = await fetch('/android/field', { cache: 'no-store' })
-          if (!response.ok) return
-          const data = await response.json()
-          if (data.found !== true || data.masked === true) return
-          const text = typeof data.text === 'string' ? data.text : ''
-          if (text === '' || inputValueRef.current !== '') return
-          // Empty fields expose their placeholder as text; skip those.
-          if (/^(搜索|请输入|输入|Search|Type|Enter|Message|说点什么|备注|添加)/i.test(text) || /(…|\.\.\.)$/.test(text)) return
-          setInputValue(text)
-          sentTextRef.current = text
-          setStatus(`已载入输入框内容（${[...text].length} 字）`)
-        } catch {
-          // Prefill is best effort.
-        }
-      }, [])
-
       const refreshIme = React.useCallback(async (attempt = 0) => {
+        const finishImeCheck = () => {
+          imeCheckPendingRef.current = false
+          if (inputOpenRef.current && (sessionIdRef.current !== null || fallbackModeRef.current) && !loadingRef.current
+            && (desiredRevisionRef.current > ackedRevisionRef.current || pendingSubmitRef.current)) {
+            schedulePump(0)
+          }
+        }
         try {
           const response = await fetch('/android/ime', { cache: 'no-store' })
-          if (!response.ok) return
+          if (!response.ok) {
+            finishImeCheck()
+            return
+          }
           const data = await response.json()
           setImeState(data)
           if (data.editable === true) {
             if (!inputOpenRef.current) {
               openInputBar(true)
-              void loadFieldText()
+              setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
+              finishImeCheck()
+              return
+            }
+            const fieldId = (typeof data.fieldId === 'string' ? data.fieldId : '')
+              || (typeof data.view === 'string' ? data.view : '')
+            const fieldChanged = fieldId !== '' && preparedFieldIdRef.current !== '' && fieldId !== preparedFieldIdRef.current
+            if (!loadingRef.current && (fieldChanged || (!fallbackModeRef.current && sessionIdRef.current === null))) {
+              setInputLoading(true)
+              setInputReady(false)
+              loadingRef.current = true
+              void prepareInputSession()
             }
             setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
+            finishImeCheck()
             return
           }
           if (attempt === 0) {
@@ -925,13 +1224,16 @@ window.__ModuleLoader__.load({
             }, 500)
             return
           }
+          finishImeCheck()
           if (autoInputRef.current) closeInputBar()
         } catch {
           // Detection is best effort; the input button stays available.
+          finishImeCheck()
         }
-      }, [closeInputBar, loadFieldText, openInputBar])
+      }, [closeInputBar, openInputBar, prepareInputSession, schedulePump])
 
       const scheduleImeCheck = React.useCallback(() => {
+        imeCheckPendingRef.current = true
         if (imePollRef.current !== null) clearTimeout(imePollRef.current)
         imePollRef.current = setTimeout(() => {
           imePollRef.current = null
@@ -939,47 +1241,28 @@ window.__ModuleLoader__.load({
         }, 250)
       }, [refreshIme])
 
-      const sendTextDelta = React.useCallback((next, options = {}) => {
-        const previous = sentTextRef.current
-        if (next === previous && options.submit !== true) return
-        let common = 0
-        while (common < previous.length && common < next.length && previous[common] === next[common]) common += 1
-        const backspaces = previous.length - common
-        const text = next.slice(common)
-        sentTextRef.current = next
-        if (backspaces === 0 && text === '' && options.submit !== true) return
-        fetch('/android/text', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ backspaces, text, submit: options.submit === true }),
-        }).then(async (response) => {
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-          const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
-          setStatus(`${options.submit === true ? '已提交输入' : '已同步输入'}${method}${timing}`)
-        }).catch((error) => {
-          // Keep the baseline in sync with what the phone really received.
-          sentTextRef.current = previous
-          setStatus(`输入失败：${error.message}`)
-        })
-      }, [])
-
-      const scheduleSync = React.useCallback((next) => {
-        if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
-        syncTimerRef.current = setTimeout(() => {
-          syncTimerRef.current = null
-          sendTextDelta(next)
-        }, 30)
-      }, [sendTextDelta])
+      const markInputChange = React.useCallback((next) => {
+        inputValueRef.current = next
+        if (!inputOpenRef.current || loadingRef.current) return
+        if (sessionIdRef.current === null && !fallbackModeRef.current) return
+        desiredTextRef.current = next
+        desiredRevisionRef.current += 1
+        setInputError('')
+        schedulePump(30)
+      }, [schedulePump])
 
       const submitInput = React.useCallback(() => {
+        if (!inputOpenRef.current || loadingRef.current) return
+        if (sessionIdRef.current === null && !fallbackModeRef.current) return
         if (syncTimerRef.current !== null) {
           clearTimeout(syncTimerRef.current)
           syncTimerRef.current = null
         }
-        sendTextDelta(inputValue, { submit: true })
-      }, [inputValue, sendTextDelta])
+        desiredTextRef.current = inputValueRef.current
+        desiredRevisionRef.current += 1
+        pendingSubmitRef.current = true
+        void pumpRef.current?.()
+      }, [])
 
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
@@ -1581,7 +1864,6 @@ window.__ModuleLoader__.load({
                   return
                 }
                 openInputBar(false)
-                void loadFieldText()
                 void refreshIme()
               },
               style: {
@@ -1876,20 +2158,29 @@ window.__ModuleLoader__.load({
               value: inputValue,
               autoFocus: true,
               spellCheck: false,
-              placeholder: imeState !== null && imeState.editable === true
-                ? '输入框已就绪，键入即同步…'
-                : '输入后点确认发送到手机…',
+              disabled: inputLoading || !inputReady,
+              placeholder: inputLoading
+                ? '正在读取手机输入框…'
+                : inputError
+                  ? inputError
+                  : !inputReady
+                    ? '未检测到可编辑输入框'
+                  : imeState !== null && imeState.editable === true
+                    ? '输入框已就绪，键入即同步…'
+                    : '输入框已同步，键入即更新手机…',
               onChange: (event) => {
                 const next = event.target.value
                 setInputValue(next)
-                if (!compositionRef.current) scheduleSync(next)
+                inputValueRef.current = next
+                if (!compositionRef.current) markInputChange(next)
               },
               onCompositionStart: () => { compositionRef.current = true },
               onCompositionEnd: (event) => {
                 compositionRef.current = false
                 const next = event.currentTarget.value
                 setInputValue(next)
-                scheduleSync(next)
+                inputValueRef.current = next
+                markInputChange(next)
               },
               onKeyDown: (event) => {
                 if (event.key === 'Enter') {
@@ -1909,6 +2200,7 @@ window.__ModuleLoader__.load({
                 color: '#e6e6e6',
                 font: '11px/1.6 system-ui, sans-serif',
                 outline: 'none',
+                opacity: inputReady ? 1 : 0.65,
               },
             }),
             h(ToolButton, {

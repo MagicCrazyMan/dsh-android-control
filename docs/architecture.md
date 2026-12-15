@@ -246,11 +246,29 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   或指针取消（会话关闭时 `detach()` 会补发 UP，避免手指卡住）。没有控制通道时回退
   `input draganddrop x1 y1 x2 y2 <ms>`。
 - **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`。
-- **文本输入**：面板输入条对焦输入框后，把内容与已发送内容的公共前缀做增量
-  （KEYCODE_DEL × N + `TEXT` 追加），因此删除/追加都能同步；`POST /android/text`
-  在一次请求里完成退格→文本→回车，避免多次请求乱序。检测用
+- **文本输入**：面板输入条先 `POST /android/field` 读取焦点字段（`uiautomator dump`，
+  可移动光标到末尾；若安装并启用了可选字段读取助手则优先通过它读取）并建立
+  Host 侧会话；之后每次变化发送**完整目标文本 + 单调
+  revision** 到 `POST /android/input`。Host 按上次成功应用的文本计算最小 diff
+  （`KEYCODE_DEL × N + TEXT`），把整次编辑放进同一个 `ScrcpyControl.applyTextEdit`
+  队列任务或一个 adb `exclusive` 段内，丢弃旧 revision，失败标记 unknown 要求重读；
+  因此快速输入/删除不会交错，也不会用旧基线回滚。`android_key/text/tap` 等外部
+  写入或提交后会让会话失效，下次编辑自动重新读取。读取失败（UiAutomation 被
+  GKD 等占用、或设备限制）时客户端退回兼容输入：仍走
+  `/android/text` 的单请求原子发送与串行队列，但无法载入手机已有内容。检测用
   `dumpsys input_method`：`mIsInputViewShown` + `mInputEditorInfo`（`inputType` 非 0
   才算已连接编辑器），`imeOptions & 0xff` 为 2–6 表示可用回车确认。
+
+### 可选字段读取助手（AccessibilityService）
+
+`plugin/assets/dsh-field-helper.apk`（源码在 `helper/`）是一个可选的无障碍辅助
+App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突）：
+
+- 普通 `AccessibilityService` 只读当前焦点可编辑节点，不占 UiAutomation、不抓屏；
+- Host 通过 `adb forward tcp:0 tcp:17321` 连接手机 `127.0.0.1:17321`，用 adb
+  broadcast 配置的随机 token 鉴权；读取优先级 helper → uiautomator → 兼容输入；
+- ColorOS 低电量/省电模式可能杀掉无障碍 App，需在系统电池设置中允许后台运行；
+- helper 只负责读取，写入仍走现有 `/android/input` 原子编辑路径。
 
 ## 状态与文件
 

@@ -5,6 +5,9 @@ state-*/
 .scrcpy/
 *.log
 *.tmp
+.android-sdk-tmp/
+helper/.build/
+helper/.signing/
 
 # Editors / OS
 .DS_Store

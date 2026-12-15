@@ -403,6 +403,39 @@ export class ScrcpyControl {
   }
 
   /**
+   * Apply one complete panel edit inside a single queue task, so another
+   * request cannot interleave its KEYCODE_DEL/TEXT messages between our
+   * backspaces and inserted text.
+   * @param {{ backspaces?: number, text?: string, submit?: boolean }} edit
+   */
+  applyTextEdit(edit = {}) {
+    const backspaces = Math.max(0, Math.floor(Number(edit.backspaces) || 0))
+    const text = String(edit.text ?? '')
+    const submit = edit.submit === true
+    const moveEnd = edit.moveEnd === true
+    return this.#enqueue(async () => {
+      if (moveEnd) {
+        this.#send(encodeKeycode(KEY_ACTION_DOWN, 123)) // KEYCODE_MOVE_END
+        await sleep(20)
+        this.#send(encodeKeycode(KEY_ACTION_UP, 123))
+      }
+      for (let index = 0; index < backspaces; index += 1) {
+        this.#send(encodeKeycode(KEY_ACTION_DOWN, 67))
+        await sleep(20)
+        this.#send(encodeKeycode(KEY_ACTION_UP, 67))
+      }
+      if (text !== '') {
+        for (const chunk of textChunks(text)) this.#send(encodeText(chunk))
+      }
+      if (submit) {
+        this.#send(encodeKeycode(KEY_ACTION_DOWN, 66))
+        await sleep(20)
+        this.#send(encodeKeycode(KEY_ACTION_UP, 66))
+      }
+    })
+  }
+
+  /**
    * Press and release one Android keycode.
    * @param {number} keycode
    */

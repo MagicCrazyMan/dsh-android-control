@@ -15,6 +15,8 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AndroidController } from './lib/device.js'
+import { FieldHelperClient } from './lib/field-helper.js'
+import { InputSessionStore, computeTextDelta } from './lib/input.js'
 import { MirrorHub } from './lib/live.js'
 import { ScrcpyStream, SCRCPY_VERSION } from './lib/scrcpy.js'
 import { createAndroidTools } from './lib/tools.js'
@@ -61,6 +63,8 @@ const SELECT_PATH = '/android/select'
 const IME_PATH = '/android/ime'
 /** Panel text input: append text, delete N characters, or press Enter. */
 const TEXT_PATH = '/android/text'
+/** Stateful panel input: complete target text + revision, applied atomically. */
+const INPUT_PATH = '/android/input'
 
 /** Compute the Sec-WebSocket-Accept value for a client key. */
 function websocketAccept(key) {
@@ -170,10 +174,35 @@ function devicePoint(frame, x, y, normalized) {
  */
 export function apply(ctx) {
   const controller = new AndroidController({ stateDir: resolveStateDir(), logger: ctx.logger })
+  const inputSessions = new InputSessionStore()
 
+  const mutatingTools = new Set([
+    'android_screenshot',
+    'android_tap',
+    'android_swipe',
+    'android_key',
+    'android_text',
+    'android_app',
+    'android_screen',
+    'android_shell',
+  ])
   for (const definition of createAndroidTools(ctx, controller, {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
   })) {
+    if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
+      const execute = definition.execute
+      definition.execute = async (...args) => {
+        // Agent tools mutate focus/text behind the panel's back; drop the
+        // cached field baseline before and after so the next panel edit
+        // asks the client to resync instead of applying a stale diff.
+        inputSessions.invalidate()
+        try {
+          return await execute(...args)
+        } finally {
+          inputSessions.invalidate()
+        }
+      }
+    }
     ctx.tools.register(definition)
   }
 
@@ -212,6 +241,41 @@ export function apply(ctx) {
       bitRate: controller.config.scrcpyBitRate,
       maxFps: controller.config.scrcpyMaxFps,
     })
+    const fieldHelper = new FieldHelperClient(controller, { logger: ctx.logger })
+    /**
+     * Apply one integral text edit. With the scrcpy control channel available
+     * and an ASCII insertion, all backspaces/text/Enter stay inside one
+     * control-queue task; otherwise the whole edit runs inside one adb
+     * exclusive section. Callers serialize edits through inputSessions.run().
+     * @param {{ backspaces?: number, text?: string, submit?: boolean }} edit
+     * @returns {Promise<'scrcpy'|'adb'>}
+     */
+    const applyTextEdit = async (edit = {}) => {
+      const backspaces = Math.max(0, Math.floor(Number(edit.backspaces) || 0))
+      const text = String(edit.text ?? '')
+      const submit = edit.submit === true
+      const ensureEnd = edit.ensureEnd === true
+      const asciiOnly = /^[\x20-\x7E\n]*$/.test(text)
+      const control = scrcpy.control
+      if (control !== null && control.ready && asciiOnly) {
+        await control.applyTextEdit({ backspaces, text, submit, moveEnd: ensureEnd })
+        return 'scrcpy'
+      }
+      await controller.exclusive(async () => {
+        const device = await controller.resolve()
+        await controller.ensureAwake(device.serial)
+        if (ensureEnd) await controller.shell(device.serial, 'input keyevent 123')
+        let remaining = backspaces
+        while (remaining > 0) {
+          const count = Math.min(remaining, 100)
+          await controller.shell(device.serial, `input keyevent ${Array.from({ length: count }, () => '67').join(' ')}`)
+          remaining -= count
+        }
+        if (text !== '') await controller.inputText(device.serial, text)
+        if (submit) await controller.shell(device.serial, 'input keyevent 66')
+      })
+      return 'adb'
+    }
     const register = (route, label) => scope.effect(() => {
       try {
         const dispose = webServer.register(route)
@@ -464,16 +528,20 @@ export function apply(ctx) {
     }, `android-control: GET ${INFO_PATH}`)
 
     let imeCache = null
-    const readImeState = async () => {
-      if (imeCache !== null && Date.now() - imeCache.at < 400) return imeCache.data
+    const readImeState = async (force = false) => {
+      if (!force && imeCache !== null && Date.now() - imeCache.at < 400) return imeCache.data
       const device = await controller.resolve()
       const serial = device.serial
       const dump = String(await controller.shell(serial, 'dumpsys input_method') ?? '')
       const shown = /mIsInputViewShown=true/.test(dump)
       const editor = /mInputEditorInfo:\s*inputType=(0x[0-9a-f]+)\s+imeOptions=(0x[0-9a-f]+)/i.exec(dump)
+      const dedicated = /mInputEditorInfo:[^\n]*\bfieldId=(0x[0-9a-f]+)/i.exec(dump)
+      const named = /mInputEditorInfo:[^\n]*\bfieldName=([^\s]+)/i.exec(dump)
       const servedView = /mServedView=([^\s},]+)/.exec(dump)
       const inputType = editor === null ? 0 : Number.parseInt(editor[1], 16)
       const imeOptions = editor === null ? 0 : Number.parseInt(editor[2], 16)
+      const servedName = servedView === null || servedView[1] === 'null' ? '' : servedView[1]
+      const fieldName = named === null || named[1] === 'null' ? '' : named[1]
       const action = imeOptions & 0xff
       // inputType 0 means the IME window is visible but no editor is connected
       // (the keyboard can stay up after the field loses focus).
@@ -487,8 +555,10 @@ export function apply(ctx) {
         action,
         confirmable: editable && action >= 2 && action <= 6,
         multiline: (inputType & 0x00020000) !== 0,
-        view: servedView === null ? '' : servedView[1],
+        view: servedName,
         ime: (/mCurMethodId=([^\s]+)/.exec(dump) ?? [])[1] ?? '',
+        fieldId: dedicated === null ? '' : dedicated[1],
+        fieldName,
       }
       imeCache = { at: Date.now(), data }
       return data
@@ -502,6 +572,108 @@ export function apply(ctx) {
       }
     }
 
+    /**
+     * Read the focused field and make it the panel's editable baseline.
+     * Optionally moves the cursor to the end first/afterwards so the panel's
+     * end-of-field model matches the phone.
+     */
+    const prepareInputField = async (req, res) => {
+      let body
+      try {
+        body = await readJsonBody(req, 4 * 1024)
+      } catch (error) {
+        sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+        return
+      }
+      const cursorEnd = body.cursorEnd !== false
+      const startedAt = Date.now()
+      try {
+        const resolved = await controller.resolve()
+        const serial = resolved.serial
+        const result = await inputSessions.run(serial, () => controller.exclusive(async () => {
+          const active = await controller.resolve()
+          if (active.serial !== serial) throw new Error('active device changed while preparing input')
+          await controller.ensureAwake(serial)
+          const ime = await readImeState(true)
+          const helperField = await fieldHelper.readField(serial)
+          let field
+          let fieldReader = 'uiautomator'
+          if (helperField !== null) {
+            field = helperField
+            fieldReader = 'helper'
+            // If the helper sees no field while the IME reports an editor,
+            // let the legacy path have a chance (some apps hide accessibility
+            // nodes while still exposing them to UiAutomation).
+            if (!helperField.found && helperField.masked !== true && ime.inputType !== 0) {
+              const legacy = await controller.focusedFieldText(serial, { allowFocusedFallback: true })
+              if (legacy.found) {
+                field = legacy
+                fieldReader = 'uiautomator'
+              }
+            }
+          } else {
+            field = await controller.focusedFieldText(serial, { allowFocusedFallback: ime.inputType !== 0 })
+          }
+          let cursorEnded = false
+          if (field.found && field.masked !== true && cursorEnd) {
+            const control = scrcpy.control
+            if (control !== null && control.ready) await control.key(123) // KEYCODE_MOVE_END
+            else await controller.shell(serial, 'input keyevent 123')
+            cursorEnded = true
+          }
+          if (field.found && field.masked !== true) {
+            const session = inputSessions.prepare(serial, { text: field.text, fieldKey: field.fieldKey })
+            return {
+              ok: true,
+              found: true,
+              masked: false,
+              text: field.text,
+              class: field.class,
+              fieldKey: field.fieldKey,
+              fieldId: ime.fieldId ?? '',
+              view: ime.view ?? '',
+              error: field.error ?? '',
+              reader: fieldReader,
+              selectionStart: typeof field.selectionStart === 'number' ? field.selectionStart : -1,
+              selectionEnd: typeof field.selectionEnd === 'number' ? field.selectionEnd : -1,
+              packageName: field.packageName ?? '',
+              editable: ime.editable === true,
+              inputType: ime.inputType,
+              cursorEnded,
+              sessionId: session.id,
+              revision: session.revision,
+              latencyMs: Date.now() - startedAt,
+            }
+          }
+          inputSessions.invalidate(serial)
+          return {
+            ok: true,
+            found: field.found === true,
+            masked: field.masked === true,
+            text: '',
+            class: field.class ?? '',
+            fieldKey: field.fieldKey ?? '',
+            fieldId: ime.fieldId ?? '',
+            view: ime.view ?? '',
+            error: field.error ?? '',
+            reader: fieldReader,
+            selectionStart: -1,
+            selectionEnd: -1,
+            packageName: field.packageName ?? '',
+            editable: ime.editable === true,
+            inputType: ime.inputType,
+            cursorEnded: false,
+            sessionId: null,
+            revision: 0,
+            latencyMs: Date.now() - startedAt,
+          }
+        }))
+        sendJson(res, 200, result)
+      } catch (error) {
+        sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+      }
+    }
+
     register({
       kind: 'exact',
       path: WAKE_PATH,
@@ -510,6 +682,7 @@ export function apply(ctx) {
           res.writeHead(405, { allow: 'POST' }).end()
           return
         }
+        inputSessions.invalidate()
         const startedAt = Date.now()
         try {
           let state = null
@@ -530,8 +703,12 @@ export function apply(ctx) {
       kind: 'exact',
       path: FIELD_PATH,
       handler: async (req, res) => {
+        if (req.method === 'POST') {
+          await prepareInputField(req, res)
+          return
+        }
         if (req.method !== 'GET' && req.method !== 'HEAD') {
-          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          res.writeHead(405, { allow: 'GET, HEAD, POST' }).end()
           return
         }
         if (req.method === 'HEAD') {
@@ -588,6 +765,7 @@ export function apply(ctx) {
         }
         try {
           const point = await readControlPoint(req)
+          inputSessions.invalidate()
           await control.holdNormalized(point.x, point.y)
           sendJson(res, 200, { ok: true, via: 'scrcpy' })
         } catch (error) {
@@ -663,6 +841,7 @@ export function apply(ctx) {
         const toX = Math.min(1, Math.max(0, Number(body.toX) || 0))
         const toY = Math.min(1, Math.max(0, Number(body.toY) || 0))
         const durationMs = Math.max(600, Math.min(5000, Number(body.durationMs) || 1000))
+        inputSessions.invalidate()
         const startedAt = Date.now()
         try {
           let points = null
@@ -731,6 +910,7 @@ export function apply(ctx) {
         }
         try {
           const device = await controller.selectDevice(serial)
+          inputSessions.invalidate()
           ctx.logger?.info?.(`[android-control] active device → ${serial} (${device.transport})`)
           sendJson(res, 200, { ok: true, serial: device.serial, transport: device.transport })
         } catch (error) {
@@ -782,34 +962,94 @@ export function apply(ctx) {
           return
         }
         const startedAt = Date.now()
-        // scrcpy's TEXT message uses KeyCharacterMap events, which only cover
-        // ASCII: CJK and emoji must go through ADBKeyboard instead.
-        const asciiOnly = /^[\x20-\x7E\n]*$/.test(text)
-        const control = scrcpy.control
         try {
-          if (control !== null && control.ready && asciiOnly) {
-            for (let index = 0; index < backspaces; index += 1) await control.key(67) // KEYCODE_DEL
-            if (text !== '') await control.text(text)
-            if (submit) await control.key(66) // KEYCODE_ENTER
-            sendJson(res, 200, { ok: true, via: 'scrcpy', latencyMs: Date.now() - startedAt })
-            return
-          }
-          // adb path: backspaces via key events, text via ADBKeyboard when needed.
-          await controller.exclusive(async () => {
-            const device = await controller.resolve()
-            await controller.ensureAwake(device.serial)
-            if (backspaces > 0) {
-              await controller.shell(device.serial, `input keyevent ${Array.from({ length: backspaces }, () => '67').join(' ')}`)
-            }
-            if (text !== '') await controller.inputText(device.serial, text)
-            if (submit) await controller.shell(device.serial, 'input keyevent 66')
+          const resolved = await controller.resolve()
+          const via = await inputSessions.run(resolved.serial, async () => {
+            // Legacy callers bypass the stateful session; any existing panel
+            // baseline is stale after this write.
+            inputSessions.invalidate(resolved.serial)
+            return applyTextEdit({ backspaces, text, submit })
           })
-          sendJson(res, 200, { ok: true, via: 'adb', latencyMs: Date.now() - startedAt })
+          sendJson(res, 200, { ok: true, via, latencyMs: Date.now() - startedAt })
         } catch (error) {
           sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
         }
       },
     }, `android-control: POST ${TEXT_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: INPUT_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, 256 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+        const revision = Number(body.revision)
+        const text = typeof body.text === 'string' ? body.text : null
+        const submit = body.submit === true
+        if (sessionId === '' || !Number.isInteger(revision) || revision < 0 || text === null || text.length > 200_000) {
+          sendJson(res, 400, { ok: false, message: 'sessionId, non-negative integer revision and text are required' })
+          return
+        }
+        const startedAt = Date.now()
+        try {
+          const resolved = await controller.resolve()
+          const serial = resolved.serial
+          const outcome = await inputSessions.run(serial, async () => {
+            const session = inputSessions.get(serial)
+            if (session === null || session.id !== sessionId) {
+              return { status: 409, payload: { ok: false, needResync: true, message: 'input session changed; resync required' } }
+            }
+            if (!session.known) {
+              return { status: 409, payload: { ok: false, needResync: true, message: 'phone input field changed; resync required' } }
+            }
+            if (revision <= session.revision) {
+              return { status: 200, payload: { ok: true, stale: true, appliedRevision: session.revision, via: 'none' } }
+            }
+            const delta = computeTextDelta(session.text, text)
+            let via = 'none'
+            try {
+              if (delta.backspaces > 0 || delta.text !== '' || submit) {
+                via = await applyTextEdit({ backspaces: delta.backspaces, text: delta.text, submit, ensureEnd: true })
+              }
+            } catch (error) {
+              // The phone may have received part of the edit; force a resync
+              // before accepting more panel input.
+              session.known = false
+              return { status: 500, payload: { ok: false, needResync: true, message: String(error?.message ?? error) } }
+            }
+            session.text = text
+            session.revision = revision
+            session.updatedAt = Date.now()
+            // A submit may clear or change the field in the app (chat send,
+            // search action); the next panel edit must read the field again.
+            if (submit) session.known = false
+            return {
+              status: 200,
+              payload: {
+                ok: true,
+                appliedRevision: revision,
+                via,
+                ...(submit ? { resync: true } : {}),
+                latencyMs: Date.now() - startedAt,
+              },
+            }
+          })
+          sendJson(res, outcome.status, outcome.payload)
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: POST ${INPUT_PATH}`)
 
     register({
       kind: 'exact',

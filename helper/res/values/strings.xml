@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DSH 字段读取助手</string>
+    <string name="service_label">DSH 字段读取服务</string>
+    <string name="app_subtitle">为 DeepSeek Harness 安卓面板提供焦点输入框读取（可选组件）</string>
+    <string name="open_accessibility">打开无障碍设置</string>
+    <string name="open_battery">电池优化设置</string>
+    <string name="open_app_info">应用信息</string>
+    <string name="refresh">刷新状态</string>
+    <string name="endpoint_line">监听地址：127.0.0.1:17321（仅经 adb forward 访问）</string>
+    <string name="coloros_title">ColorOS / 低电量提醒</string>
+    <string name="coloros_warning">ColorOS 在低电量、省电模式或后台清理时，可能自动停止无障碍应用，导致本助手停止工作、面板读取输入框失败。\n\n建议：点击“电池优化设置”将本应用设为“不优化”，并在应用信息中允许自启动/后台运行。DSH 面板读取输入框失败时，请回到本页面确认无障碍服务仍为“已开启并连接”，必要时重新开关或重新打开本应用。</string>
+    <string name="about_title">这个应用做什么</string>
+    <string name="about_body">本应用仅响应本机 DSH 面板通过 adb forward 发来的请求，读取当前焦点输入框的文本、光标/选区和字段身份，用于和手机输入框同步。\n\n它不抓屏、不监听或记录按键、不保存输入内容；密码框只返回 masked 标记，不返回内容。配对 token 由 DSH 插件通过 adb 广播自动设置。\n\n未安装、未启用或被系统停止时，DSH 插件会自动回退到 uiautomator dump / 兼容输入。</string>
+    <string name="footer">可选组件 · v1.0</string>
+    <string name="a11y_description">仅供 DeepSeek Harness 安卓远程控制面板使用：响应本机面板请求，读取当前焦点输入框的文本和选区；不抓屏、不记录按键。</string>
+</resources>

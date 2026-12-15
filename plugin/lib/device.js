@@ -331,33 +331,58 @@ export class AndroidController {
   /**
    * Text currently inside the focused editable field (via the UI dump).
    * @param {string} serial
-   * @returns {Promise<{ found: boolean, text: string, masked: boolean, class: string }>}
+   * @param {{ allowFocusedFallback?: boolean }} [options]
+   * @returns {Promise<{ found: boolean, text: string, masked: boolean, class: string, fieldKey: string, error?: string }>}
    */
-  async focusedFieldText(serial) {
+  async focusedFieldText(serial, options = {}) {
     // Read the raw XML: the parsed UI nodes truncate text to 120 characters.
     const path = '/data/local/tmp/dsh-field.xml'
     let dumped = ''
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      dumped = await this.shell(serial, `uiautomator dump ${path} 2>&1`)
+      // uiautomator spawns a heavyweight process; on low-memory devices/ROMs
+      // it can be killed. Treat that as a failed read, not as a hard error,
+      // so the panel can still fall back to compatibility input.
+      dumped = await this.shell(serial, `uiautomator dump ${path} 2>&1`).catch(() => '')
       if (/dumped to/i.test(dumped)) break
       await sleep(350)
     }
-    if (!/dumped to/i.test(dumped)) return { found: false, text: '', masked: false, class: '' }
-    const { stdout } = await this.adb.must(['-s', serial, 'exec-out', 'cat', path], { timeoutMs: 20_000, maxBytes: 32 * 1024 * 1024 })
+    if (!/dumped to/i.test(dumped)) {
+      return { found: false, text: '', masked: false, class: '', fieldKey: '', error: 'uiautomator dump failed' }
+    }
+    let stdout
+    try {
+      ({ stdout } = await this.adb.must(['-s', serial, 'exec-out', 'cat', path], { timeoutMs: 20_000, maxBytes: 32 * 1024 * 1024 }))
+    } catch {
+      return { found: false, text: '', masked: false, class: '', fieldKey: '', error: 'field dump unreadable' }
+    }
     const xml = stdout.toString('utf8')
-    const candidates = []
+    const focused = []
     for (const match of xml.matchAll(/<node\b([^>]*?)\/?>/g)) {
       const attributes = {}
       for (const attribute of match[1].matchAll(/([\w:-]+)="([^"]*)"/g)) attributes[attribute[1]] = xmlDecode(attribute[2])
       if (attributes.focused !== 'true') continue
-      if (!/EditText|AutoCompleteTextView|SearchAutoComplete/i.test(attributes.class ?? '')) continue
-      candidates.push(attributes)
+      focused.push(attributes)
     }
-    const node = candidates[0]
-    if (node === undefined) return { found: false, text: '', masked: false, class: '' }
+    const editableClass = /EditText|AutoCompleteTextView|SearchAutoComplete|TextInputEditText/i
+    const node = focused.find(attributes => editableClass.test(attributes.class ?? '') || attributes.editable === 'true')
+      // Compose/WebView/custom editors may use a generic class; when the IME
+      // says an editor is connected, fall back to the focused non-password node.
+      ?? (options.allowFocusedFallback === true
+        ? focused.find(attributes => attributes.password !== 'true')
+        : undefined)
+    if (node === undefined) return { found: false, text: '', masked: false, class: '', fieldKey: '' }
     const text = node.text ?? ''
     const masked = node.password === 'true' || (text !== '' && /^[•·*]+$/.test(text))
-    return { found: true, text, masked, class: (node.class ?? '').replace(/^android\.widget\./, '') }
+    const fieldKey = [node.package, node['resource-id'], node.class, node.bounds]
+      .filter(value => typeof value === 'string' && value !== '')
+      .join('|')
+    return {
+      found: true,
+      text,
+      masked,
+      class: (node.class ?? '').replace(/^android\.widget\./, ''),
+      fieldKey,
+    }
   }
 
   /**
