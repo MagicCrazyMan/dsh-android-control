@@ -39,6 +39,9 @@ export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 
 node tools/smoke.mjs        # status + 截图 + UI dump
 node tools/validate.mjs     # 11 个工具的 schema/定义校验
+node tools/channel-test.mjs # 面板 WebSocket 帧/lane/旧按键帧/断线 release 离线测试
+node tools/ops-test.mjs     # 共享操作层 mock 设备离线测试
+node tools/panel-ws-test.mjs # 面板 WS 集成/并发/大文本/高延迟代理/断线清理测试
 node tools/awake-test.mjs   # 锁屏 → ensureAwake → 截图
 node tools/boot-test.mjs    # 重启后计时到首张可用截图
 node tools/fallback-test.mjs# 无线 tcpip 兜底（需要 USB）

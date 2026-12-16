@@ -60,11 +60,16 @@ window.__ModuleLoader__.load({
     const MOVE_URL = '/android/move'
     const RELEASE_URL = '/android/release'
     const DRAG_URL = '/android/drag'
-    const KEYS_WS_PATH = '/android/keys.ws'
+    const PANEL_WS_PATH = '/android/panel.ws'
+    const WS_RECONNECT_BASE_MS = 300
+    const WS_RECONNECT_MAX_MS = 5000
+    const WS_REQUEST_TIMEOUT_MS = 60_000
     /** Hold this long without moving to trigger a long press. */
     const LONG_PRESS_TRIGGER_MS = 550
     /** How long the finger stays down for the injected long press. */
     const LONG_PRESS_HOLD_MS = 650
+    /** Minimum interval between live-drag move frames. */
+    const LIVE_MOVE_INTERVAL_MS = 28
     const H264_URL = '/android/live.h264'
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
@@ -107,6 +112,277 @@ window.__ModuleLoader__.load({
       } catch {
         // Diagnostics must never affect playback.
       }
+    }
+
+    /** HTTP fallback routes for operations carried by the panel WebSocket. */
+    const OP_HTTP = {
+      key: { url: '/android/key', method: 'POST' },
+      tap: { url: TAP_URL, method: 'POST' },
+      swipe: { url: SWIPE_URL, method: 'POST' },
+      hold: { url: HOLD_URL, method: 'POST' },
+      move: { url: MOVE_URL, method: 'POST' },
+      release: { url: RELEASE_URL, method: 'POST' },
+      drag: { url: DRAG_URL, method: 'POST' },
+      wake: { url: WAKE_URL, method: 'POST' },
+      text: { url: '/android/text', method: 'POST' },
+      input: { url: '/android/input', method: 'POST' },
+      'field.prepare': { url: '/android/field', method: 'POST' },
+      'field.read': { url: '/android/field', method: 'GET' },
+      'ime.get': { url: '/android/ime', method: 'GET' },
+      'ime.set': { url: '/android/ime', method: 'POST' },
+      'secure.get': { url: '/android/secure', method: 'GET' },
+    }
+
+    /**
+     * Shared panel WebSocket: one connection for the mirror and virtual
+     * keyboard overlays, with correlated requests and automatic reconnect.
+     * Callers fall back to the original HTTP routes whenever it is not open.
+     */
+    const panelChannel = (() => {
+      let socket = null
+      let state = 'closed'
+      let refs = 0
+      let nextId = 1
+      let reconnectAttempt = 0
+      let reconnectTimer = null
+      const pending = new Map()
+      const stateListeners = new Set()
+      const errorListeners = new Set()
+
+      function setState(next) {
+        if (state === next) return
+        state = next
+        for (const listener of stateListeners) {
+          try { listener(state) } catch { /* listener errors never break the channel */ }
+        }
+      }
+
+      function rejectPending(message) {
+        const entries = [...pending.values()]
+        pending.clear()
+        for (const entry of entries) {
+          if (entry.timer !== null) clearTimeout(entry.timer)
+          const error = new Error(message)
+          error.status = 503
+          error.transport = true
+          entry.reject(error)
+        }
+      }
+
+      function handleMessage(raw) {
+        let message
+        try { message = JSON.parse(String(raw)) } catch { return }
+        if (message === null || typeof message !== 'object') return
+        if (typeof message.id === 'number' || typeof message.id === 'string') {
+          const entry = pending.get(message.id)
+          if (entry === undefined) return
+          pending.delete(message.id)
+          if (entry.timer !== null) clearTimeout(entry.timer)
+          if (message.ok === false) {
+            const text = typeof message.message === 'string' && message.message !== ''
+              ? message.message
+              : `WebSocket 错误 ${message.status ?? ''}`.trim()
+            const error = new Error(text)
+            error.status = typeof message.status === 'number' ? message.status : 500
+            error.body = message
+            entry.reject(error)
+          } else {
+            const { id: _id, ...payload } = message
+            entry.resolve(payload)
+          }
+          return
+        }
+        if (typeof message.error === 'string' && message.error !== '') {
+          for (const listener of errorListeners) {
+            try { listener(message.error) } catch { /* ignore listener errors */ }
+          }
+        }
+      }
+
+      function scheduleReconnect() {
+        if (reconnectTimer !== null || refs <= 0) return
+        const delay = Math.min(WS_RECONNECT_MAX_MS, WS_RECONNECT_BASE_MS * (2 ** reconnectAttempt))
+        reconnectAttempt += 1
+        setState('connecting')
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null
+          if (refs > 0) openSocket()
+        }, delay)
+      }
+
+      function openSocket() {
+        if (socket !== null) return
+        if (typeof WebSocket !== 'function') {
+          setState('closed')
+          return
+        }
+        let ws
+        try {
+          const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
+          ws = new WebSocket(`${scheme}://${window.location.host}${PANEL_WS_PATH}`)
+        } catch {
+          scheduleReconnect()
+          return
+        }
+        socket = ws
+        setState('connecting')
+        ws.onopen = () => {
+          if (socket !== ws) return
+          reconnectAttempt = 0
+          setState('open')
+        }
+        ws.onmessage = (event) => {
+          if (socket !== ws) return
+          handleMessage(event.data)
+        }
+        ws.onerror = () => {
+          // `onclose` rejects pending requests and schedules a reconnect.
+        }
+        ws.onclose = () => {
+          if (socket !== ws) return
+          socket = null
+          rejectPending('面板 WebSocket 已断开')
+          if (refs > 0) scheduleReconnect()
+          else setState('closed')
+        }
+      }
+
+      function retain() {
+        refs += 1
+        if (refs !== 1) return
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = null
+        }
+        if (socket === null) openSocket()
+      }
+
+      function release() {
+        if (refs === 0) return
+        refs -= 1
+        if (refs !== 0) return
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer)
+          reconnectTimer = null
+        }
+        reconnectAttempt = 0
+        const ws = socket
+        socket = null
+        rejectPending('面板 WebSocket 已关闭')
+        if (ws !== null) {
+          try { ws.close() } catch { /* ignore */ }
+        }
+        setState('closed')
+      }
+
+      function isOpen() {
+        return socket !== null && typeof WebSocket === 'function' && socket.readyState === WebSocket.OPEN
+      }
+
+      function request(op, params = {}) {
+        if (!isOpen()) {
+          const error = new Error('面板 WebSocket 不可用')
+          error.unsent = true
+          error.transport = true
+          return Promise.reject(error)
+        }
+        const id = nextId
+        nextId += 1
+        let message
+        try {
+          message = JSON.stringify({ id, op, params })
+        } catch (error) {
+          const failure = new Error(String(error?.message ?? error))
+          failure.unsent = true
+          return Promise.reject(failure)
+        }
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            if (!pending.has(id)) return
+            pending.delete(id)
+            const error = new Error(`WebSocket 请求超时（${op}）`)
+            error.status = 504
+            error.transport = true
+            reject(error)
+          }, WS_REQUEST_TIMEOUT_MS)
+          pending.set(id, { resolve, reject, timer })
+          try {
+            socket.send(message)
+          } catch {
+            pending.delete(id)
+            clearTimeout(timer)
+            const error = new Error('面板 WebSocket 发送失败')
+            error.unsent = true
+            error.transport = true
+            reject(error)
+          }
+        })
+      }
+
+      function trySend(op, params = {}) {
+        if (!isOpen()) return false
+        try {
+          socket.send(JSON.stringify({ op, params }))
+          return true
+        } catch {
+          return false
+        }
+      }
+
+      function subscribe(listener) {
+        stateListeners.add(listener)
+        return () => { stateListeners.delete(listener) }
+      }
+
+      function subscribeError(listener) {
+        errorListeners.add(listener)
+        return () => { errorListeners.delete(listener) }
+      }
+
+      return { retain, release, isOpen, request, trySend, subscribe, subscribeError }
+    })()
+
+    /** Original HTTP route used whenever the shared WebSocket is not open. */
+    async function requestHttpOp(op, params = {}) {
+      const spec = OP_HTTP[op]
+      if (spec === undefined) throw new Error(`unsupported android operation "${String(op)}"`)
+      const init = spec.method === 'GET'
+        ? { cache: 'no-store' }
+        : {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(params ?? {}),
+          }
+      const response = await fetch(spec.url, init)
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        const text = typeof data.message === 'string' && data.message !== ''
+          ? data.message
+          : `HTTP ${response.status}`
+        const error = new Error(text)
+        error.status = response.status
+        error.body = data
+        throw error
+      }
+      return data
+    }
+
+    /**
+     * Run one panel operation over the shared WebSocket, falling back to the
+     * matching HTTP route when the socket is unavailable before sending.
+     * Errors received after a frame was sent are never retried over HTTP
+     * (duplicating a tap or key press would be worse than surfacing failure).
+     */
+    async function requestPanelOp(op, params = {}) {
+      if (panelChannel.isOpen()) {
+        try {
+          return await panelChannel.request(op, params)
+        } catch (error) {
+          if (error?.unsent === true) return requestHttpOp(op, params)
+          throw error
+        }
+      }
+      return requestHttpOp(op, params)
     }
 
     // Single source of truth: the floating button anchor. The panel is placed
@@ -904,10 +1180,6 @@ window.__ModuleLoader__.load({
       const captureActiveRef = React.useRef(false)
       const captureWasInputOpenRef = React.useRef(false)
       const captureQueueRef = React.useRef(Promise.resolve())
-      const captureSocketRef = React.useRef(null)
-      const captureSocketReadyRef = React.useRef(false)
-      const captureSocketBufferRef = React.useRef([])
-      const fallbackCaptureRef = React.useRef(null)
       const keyboardLockGenerationRef = React.useRef(0)
       const exitCaptureRef = React.useRef(null)
       const enqueueCaptureRef = React.useRef(null)
@@ -938,6 +1210,12 @@ window.__ModuleLoader__.load({
       }, [state.keyboardOpen])
 
       React.useEffect(() => {
+        if (!state.keyboardOpen) return undefined
+        panelChannel.retain()
+        return () => panelChannel.release()
+      }, [state.keyboardOpen])
+
+      React.useEffect(() => {
         if (!captureActive || !state.keyboardOpen) return undefined
         const root = windowRef.current
         if (!root || typeof root.focus !== 'function') return undefined
@@ -957,67 +1235,18 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (!captureActive || !state.keyboardOpen) return undefined
-        if (typeof WebSocket !== 'function') return undefined
-        const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-        let socket
-        try {
-          socket = new WebSocket(`${scheme}://${window.location.host}${KEYS_WS_PATH}`)
-        } catch {
-          return undefined
-        }
-        captureSocketRef.current = socket
-        captureSocketReadyRef.current = false
-        captureSocketBufferRef.current = []
-        setCaptureTransport('http')
-        socket.onopen = () => {
-          if (captureSocketRef.current !== socket) return
-          captureSocketReadyRef.current = true
-          setCaptureTransport('websocket')
-          setCaptureError('')
-          const pending = captureSocketBufferRef.current
-          captureSocketBufferRef.current = []
-          for (const message of pending) {
-            try {
-              if (socket.readyState === WebSocket.OPEN) socket.send(message)
-            } catch {
-              // Fall through to the HTTP fallback for later keys.
-            }
-          }
-        }
-        socket.onmessage = (event) => {
-          try {
-            const data = JSON.parse(String(event.data))
-            if (typeof data?.error === 'string' && data.error !== '') setCaptureError(data.error)
-          } catch {
-            // Non-JSON server frames are ignored.
-          }
-        }
-        socket.onerror = () => {
-          // `onclose` handles fallback to the HTTP key route.
-        }
-        socket.onclose = () => {
-          if (captureSocketRef.current !== socket) return
-          captureSocketReadyRef.current = false
-          captureSocketRef.current = null
-          setCaptureTransport('http')
-          const pending = captureSocketBufferRef.current
-          captureSocketBufferRef.current = []
-          if (pending.length > 0 && typeof fallbackCaptureRef.current === 'function') {
-            for (const message of pending) {
-              try {
-                const item = JSON.parse(message)
-                fallbackCaptureRef.current(item.keycode, item.modifiers ?? [], item.repeat ?? 1)
-              } catch {
-                // Ignore malformed buffered messages.
-              }
-            }
-          }
-        }
+        setCaptureTransport(panelChannel.isOpen() ? 'websocket' : 'http')
+        const unsubscribeState = panelChannel.subscribe(() => {
+          const open = panelChannel.isOpen()
+          setCaptureTransport(open ? 'websocket' : 'http')
+          if (open) setCaptureError('')
+        })
+        const unsubscribeError = panelChannel.subscribeError((message) => {
+          setCaptureError(message)
+        })
         return () => {
-          captureSocketReadyRef.current = false
-          captureSocketBufferRef.current = []
-          if (captureSocketRef.current === socket) captureSocketRef.current = null
-          try { socket.close() } catch { /* ignore */ }
+          unsubscribeState()
+          unsubscribeError()
         }
       }, [captureActive, state.keyboardOpen])
 
@@ -1148,23 +1377,8 @@ window.__ModuleLoader__.load({
           .then(() => currentActions.sendKey(keycode, modifiers, repeat, { silent: true }))
           .catch(() => {})
       }
-      fallbackCaptureRef.current = enqueueCaptureHttp
       const sendCaptureKey = (keycode, modifiers = [], repeat = 1) => {
-        const message = JSON.stringify({ keycode, modifiers, repeat })
-        const socket = captureSocketRef.current
-        if (socket !== null && captureActiveRef.current) {
-          if (captureSocketReadyRef.current && socket.readyState === WebSocket.OPEN) {
-            try {
-              socket.send(message)
-              return
-            } catch {
-              // Fall through to HTTP fallback.
-            }
-          } else if (socket.readyState === WebSocket.CONNECTING) {
-            captureSocketBufferRef.current.push(message)
-            return
-          }
-        }
+        if (captureActiveRef.current && panelChannel.trySend('key', { keycode, modifiers, repeat })) return
         enqueueCaptureHttp(keycode, modifiers, repeat)
       }
       enqueueCaptureRef.current = sendCaptureKey
@@ -1190,6 +1404,7 @@ window.__ModuleLoader__.load({
         captureActiveRef.current = true
         setCaptureActive(true)
         setCapturePressed(new Set())
+        setCaptureTransport(panelChannel.isOpen() ? 'websocket' : 'http')
         setCaptureError('')
         setMods({ shift: false, caps: false, ctrl: false, alt: false, meta: false })
         keyboardLockGenerationRef.current += 1
@@ -1713,6 +1928,12 @@ window.__ModuleLoader__.load({
         return undefined
       }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
 
+      React.useEffect(() => {
+        if (!open) return undefined
+        panelChannel.retain()
+        return () => panelChannel.release()
+      }, [open])
+
       // FLAG_SECURE windows render black in the mirror; surface that state.
       React.useEffect(() => {
         if (!open || mode !== MODE.ready) {
@@ -1721,8 +1942,7 @@ window.__ModuleLoader__.load({
         }
         let cancelled = false
         const tick = () => {
-          fetch('/android/secure', { cache: 'no-store' })
-            .then(response => (response.ok ? response.json() : null))
+          requestPanelOp('secure.get', {})
             .then((data) => { if (!cancelled && data) setSecureWindow(data.secure === true) })
             .catch(() => {})
         }
@@ -2116,14 +2336,8 @@ window.__ModuleLoader__.load({
         pendingSubmitRef.current = false
         inFlightRef.current = false
         try {
-          const response = await fetch('/android/field', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ cursorEnd: true }),
-          })
-          const data = await response.json().catch(() => ({}))
+          const data = await requestPanelOp('field.prepare', { cursorEnd: true })
           if (token !== prepareTokenRef.current || epoch !== epochRef.current || !inputOpenRef.current) return
-          if (!response.ok) throw new Error(data.message ?? `HTTP ${response.status}`)
           if (data.found === true && data.masked !== true && typeof data.sessionId === 'string') {
             const text = typeof data.text === 'string' ? data.text : ''
             sessionIdRef.current = data.sessionId
@@ -2187,26 +2401,16 @@ window.__ModuleLoader__.load({
         if (submit) pendingSubmitRef.current = false
         let retryDelay = 0
         try {
-          let response
+          let body
           if (fallback) {
             const delta = computeTextDelta(fallbackTextRef.current, text)
-            response = await fetch('/android/text', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ backspaces: delta.backspaces, text: delta.text, submit }),
-            })
+            body = await requestPanelOp('text', { backspaces: delta.backspaces, text: delta.text, submit })
           } else {
-            response = await fetch('/android/input', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ sessionId, revision, text, submit }),
-            })
+            body = await requestPanelOp('input', { sessionId, revision, text, submit })
           }
-          const body = await response.json().catch(() => ({}))
           if (epoch !== epochRef.current) return
           if (fallback) {
             if (!fallbackModeRef.current) return
-            if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
             fallbackTextRef.current = text
             ackedRevisionRef.current = Math.max(ackedRevisionRef.current, revision)
             retryAttemptRef.current = 0
@@ -2225,15 +2429,6 @@ window.__ModuleLoader__.load({
             return
           }
           if (sessionId !== sessionIdRef.current) return
-          if (body.needResync === true) {
-            sessionIdRef.current = null
-            setInputReady(false)
-            setInputError('手机输入框已变化，正在重新读取…')
-            setStatus('输入框已变化，正在重新同步…')
-            void prepareInputSession()
-            return
-          }
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
           ackedRevisionRef.current = Math.max(ackedRevisionRef.current, Number(body.appliedRevision) || 0)
           retryAttemptRef.current = 0
           setInputError('')
@@ -2255,6 +2450,14 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           if (epoch !== epochRef.current) return
+          if (!fallback && sessionId === sessionIdRef.current && error?.body?.needResync === true) {
+            sessionIdRef.current = null
+            setInputReady(false)
+            setInputError('手机输入框已变化，正在重新读取…')
+            setStatus('输入框已变化，正在重新同步…')
+            void prepareInputSession()
+            return
+          }
           if (submit) pendingSubmitRef.current = true
           setInputError(String(error.message ?? error))
           setStatus(`输入失败：${error.message}`)
@@ -2333,48 +2536,45 @@ window.__ModuleLoader__.load({
             schedulePump(0)
           }
         }
+        let data
         try {
-          const response = await fetch('/android/ime', { cache: 'no-store' })
-          if (!response.ok) {
-            finishImeCheck()
-            return
-          }
-          const data = await response.json()
-          setImeState(data)
-          if (data.editable === true) {
-            if (!inputOpenRef.current) {
-              openInputBar(true)
-              setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
-              finishImeCheck()
-              return
-            }
-            const fieldId = (typeof data.fieldId === 'string' ? data.fieldId : '')
-              || (typeof data.view === 'string' ? data.view : '')
-            const fieldChanged = fieldId !== '' && preparedFieldIdRef.current !== '' && fieldId !== preparedFieldIdRef.current
-            if (!loadingRef.current && (fieldChanged || (!fallbackModeRef.current && sessionIdRef.current === null))) {
-              setInputLoading(true)
-              setInputReady(false)
-              loadingRef.current = true
-              void prepareInputSession()
-            }
+          data = await requestPanelOp('ime.get', {})
+        } catch {
+          // Detection is best effort; the input button stays available.
+          finishImeCheck()
+          return
+        }
+        setImeState(data)
+        if (data.editable === true) {
+          if (!inputOpenRef.current) {
+            openInputBar(true)
             setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
             finishImeCheck()
             return
           }
-          if (attempt === 0) {
-            if (imePollRef.current !== null) clearTimeout(imePollRef.current)
-            imePollRef.current = setTimeout(() => {
-              imePollRef.current = null
-              void refreshIme(1)
-            }, 500)
-            return
+          const fieldId = (typeof data.fieldId === 'string' ? data.fieldId : '')
+            || (typeof data.view === 'string' ? data.view : '')
+          const fieldChanged = fieldId !== '' && preparedFieldIdRef.current !== '' && fieldId !== preparedFieldIdRef.current
+          if (!loadingRef.current && (fieldChanged || (!fallbackModeRef.current && sessionIdRef.current === null))) {
+            setInputLoading(true)
+            setInputReady(false)
+            loadingRef.current = true
+            void prepareInputSession()
           }
+          setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
           finishImeCheck()
-          if (autoInputRef.current) closeInputBar()
-        } catch {
-          // Detection is best effort; the input button stays available.
-          finishImeCheck()
+          return
         }
+        if (attempt === 0) {
+          if (imePollRef.current !== null) clearTimeout(imePollRef.current)
+          imePollRef.current = setTimeout(() => {
+            imePollRef.current = null
+            void refreshIme(1)
+          }, 500)
+          return
+        }
+        finishImeCheck()
+        if (autoInputRef.current) closeInputBar()
       }, [closeInputBar, openInputBar, prepareInputSession, schedulePump])
 
       const scheduleImeCheck = React.useCallback(() => {
@@ -2439,13 +2639,7 @@ window.__ModuleLoader__.load({
 
       const sendLegacyText = React.useCallback(async (payload) => {
         try {
-          const response = await fetch('/android/text', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(payload),
-          })
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          const body = await requestPanelOp('text', payload)
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
           setStatus(`已输入文本${timing}`)
         } catch (error) {
@@ -2455,13 +2649,7 @@ window.__ModuleLoader__.load({
 
       const sendAndroidKey = React.useCallback(async (keycode, modifiers = [], repeat = 1, options = {}) => {
         try {
-          const response = await fetch('/android/key', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ keycode, modifiers, repeat }),
-          })
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+          const body = await requestPanelOp('key', { keycode, modifiers, repeat })
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
           if (options.silent !== true) setStatus(`已发送按键${timing}`)
           if (body.invalidated === true && inputOpenRef.current) {
@@ -2520,19 +2708,15 @@ window.__ModuleLoader__.load({
       }, [sendAndroidKey, submitInput])
 
       const switchKeyboardIme = React.useCallback((use) => {
-        fetch('/android/ime', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ action: use ? 'use-adb-keyboard' : 'restore-adb-keyboard' }),
-        }).then(async (response) => {
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          if (use && body.installed === false) {
-            setStatus('未安装 ADBKeyboard，中文/emoji 可能无法输入')
-          }
-        }).catch(() => {
-          // The keyboard still works with the current IME; do not block it.
-        })
+        requestPanelOp('ime.set', { action: use ? 'use-adb-keyboard' : 'restore-adb-keyboard' })
+          .then((body) => {
+            if (use && body.installed === false) {
+              setStatus('未安装 ADBKeyboard，中文/emoji 可能无法输入')
+            }
+          })
+          .catch(() => {
+            // The keyboard still works with the current IME; do not block it.
+          })
       }, [])
 
       const openKeyboardWindow = React.useCallback(() => {
@@ -2594,10 +2778,8 @@ window.__ModuleLoader__.load({
 
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
-        fetch(WAKE_URL, { method: 'POST' })
-          .then(async (response) => {
-            const body = await response.json().catch(() => ({}))
-            if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
+        requestPanelOp('wake', {})
+          .then((body) => {
             const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
             if (body.locked === true) {
               setStatus(`设备已唤醒，但仍停留在安全锁屏（需要在手机上解锁）${timing}`)
@@ -2617,89 +2799,57 @@ window.__ModuleLoader__.load({
         setStatus('发送点击…')
         // Normalized coordinates: independent of how the frame was scaled or
         // letterboxed, so the host never has to trust its own frame metadata.
-        fetch(TAP_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ normalized: true, x, y }),
-        }).then(async (response) => {
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          const where = body.x === undefined ? '' : ` ${body.x}, ${body.y}`
-          const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-          setStatus(`已点击${where}${timing}`)
-          scheduleImeCheck()
-        }).catch((error) => {
-          setStatus(`点击失败：${error.message}`)
-        })
+        requestPanelOp('tap', { normalized: true, x, y })
+          .then((body) => {
+            const where = body.x === undefined ? '' : ` ${body.x}, ${body.y}`
+            const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
+            setStatus(`已点击${where}${timing}`)
+            scheduleImeCheck()
+          })
+          .catch((error) => {
+            setStatus(`点击失败：${error.message}`)
+          })
       }, [scheduleImeCheck])
 
-      const postControl = (url, payload) => fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-      }).then(async (response) => {
-        const body = await response.json().catch(() => ({}))
-        if (!response.ok) {
-          const error = new Error(body.message ?? `HTTP ${response.status}`)
-          error.status = response.status
-          throw error
-        }
-        return body
-      })
-
-      const beginLiveDrag = React.useCallback((normalizedX, normalizedY, localX, localY) => {
-        setMarker({ x: localX, y: localY })
-        setStatus('长按中…')
-        const state = {
-          active: true,
-          fallback: false,
-          moved: false,
-          lastX: normalizedX,
-          lastY: normalizedY,
-          lastSentAt: 0,
-          chain: Promise.resolve(),
-        }
-        liveDragRef.current = state
-        state.chain = state.chain
-          .then(() => postControl(HOLD_URL, { normalized: true, x: normalizedX, y: normalizedY }))
-          .catch((error) => {
-            if (error.status === 409) {
-              // No control session (image mode): fall back to `input draganddrop`.
-              state.fallback = true
-              return
-            }
-            setStatus(`长按失败：${error.message}`)
-          })
-      }, [])
-
-      const moveLiveDrag = React.useCallback((normalizedX, normalizedY) => {
-        const state = liveDragRef.current
-        if (state === null || state.active !== true) return
-        state.lastX = normalizedX
-        state.lastY = normalizedY
-        if (state.fallback) return
-        const now = Date.now()
-        if (now - state.lastSentAt < 28) return
-        state.lastSentAt = now
+      const flushLiveMove = (state) => {
+        if (state === null || state.active !== true || state.fallback || !state.holdDone) return
+        state.lastSentAt = Date.now()
         state.moved = true
         setStatus('拖动中…')
+        const payload = { normalized: true, x: state.lastX, y: state.lastY }
+        if (panelChannel.trySend('move', payload)) return
         state.chain = state.chain
-          .then(() => postControl(MOVE_URL, { normalized: true, x: normalizedX, y: normalizedY }))
+          .then(() => requestPanelOp('move', payload))
           .catch((error) => { setStatus(`拖动失败：${error.message}`) })
-      }, [])
+      }
 
-      const endLiveDrag = React.useCallback((normalizedX, normalizedY, startX, startY, durationMs) => {
-        const state = liveDragRef.current
-        liveDragRef.current = null
-        if (state === null) return
+      const queueLiveMove = (state) => {
+        if (state === null || state.active !== true || state.fallback || !state.holdDone) return
+        if (state.timer !== null) return
+        const wait = Math.max(0, LIVE_MOVE_INTERVAL_MS - (Date.now() - state.lastSentAt))
+        if (wait === 0) {
+          flushLiveMove(state)
+          return
+        }
+        state.timer = setTimeout(() => {
+          state.timer = null
+          if (liveDragRef.current !== state || state.active !== true) return
+          flushLiveMove(state)
+        }, wait)
+      }
+
+      const completeLiveRelease = (state) => {
+        if (state === null || state.release === null) return
+        const { x, y, startX, startY, durationMs } = state.release
+        state.release = null
         if (state.fallback) {
           setStatus('拖放中…')
-          postControl(DRAG_URL, {
+          requestPanelOp('drag', {
             normalized: true,
             fromX: startX,
             fromY: startY,
-            toX: normalizedX,
-            toY: normalizedY,
+            toX: x,
+            toY: y,
             durationMs: Math.max(800, Math.min(2000, durationMs)),
           })
             .then((body) => {
@@ -2709,28 +2859,105 @@ window.__ModuleLoader__.load({
             .catch((error) => setStatus(`拖放失败：${error.message}`))
           return
         }
+        if (state.holdFailed) return
+        if (state.moved) {
+          const movePayload = { normalized: true, x, y }
+          if (!panelChannel.trySend('move', movePayload)) {
+            state.chain = state.chain
+              .then(() => requestPanelOp('move', movePayload))
+              .catch(() => {})
+          }
+        }
         state.chain = state.chain
-          .then(() => postControl(RELEASE_URL, { normalized: true, x: normalizedX, y: normalizedY }))
+          .then(() => requestPanelOp('release', { normalized: true, x, y }))
           .then(() => setStatus(state.moved ? '已拖动' : '已长按'))
           .catch((error) => setStatus(`释放失败：${error.message}`))
+      }
+
+      const beginLiveDrag = React.useCallback((normalizedX, normalizedY, localX, localY) => {
+        setMarker({ x: localX, y: localY })
+        setStatus('长按中…')
+        const state = {
+          active: true,
+          fallback: false,
+          holdDone: false,
+          holdFailed: false,
+          moved: false,
+          lastX: normalizedX,
+          lastY: normalizedY,
+          lastSentAt: 0,
+          timer: null,
+          chain: Promise.resolve(),
+          release: null,
+        }
+        liveDragRef.current = state
+        requestPanelOp('hold', { normalized: true, x: normalizedX, y: normalizedY }).then(
+          () => {
+            state.holdDone = true
+            if (state.release !== null) {
+              completeLiveRelease(state)
+              return
+            }
+            if (state.active && (state.lastX !== normalizedX || state.lastY !== normalizedY)) {
+              queueLiveMove(state)
+            }
+          },
+          (error) => {
+            state.holdDone = true
+            if (error?.status === 409) {
+              // No control session (image mode): fall back to `input draganddrop`.
+              state.fallback = true
+            } else {
+              state.holdFailed = true
+              setStatus(`长按失败：${error.message}`)
+            }
+            if (state.release !== null) completeLiveRelease(state)
+          },
+        )
+      }, [])
+
+      const moveLiveDrag = React.useCallback((normalizedX, normalizedY) => {
+        const state = liveDragRef.current
+        if (state === null || state.active !== true || state.fallback) return
+        if (normalizedX !== state.lastX || normalizedY !== state.lastY) state.moved = true
+        state.lastX = normalizedX
+        state.lastY = normalizedY
+        if (!state.holdDone) return
+        queueLiveMove(state)
+      }, [])
+
+      const endLiveDrag = React.useCallback((normalizedX, normalizedY, startX, startY, durationMs) => {
+        const state = liveDragRef.current
+        liveDragRef.current = null
+        if (state === null) return
+        state.active = false
+        if (state.timer !== null) {
+          clearTimeout(state.timer)
+          state.timer = null
+        }
+        state.release = { x: normalizedX, y: normalizedY, startX, startY, durationMs }
+        if (state.holdDone) completeLiveRelease(state)
       }, [])
 
       const sendSwipe = React.useCallback((from, to, durationMs) => {
         setStatus('发送滑动…')
-        fetch(SWIPE_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ normalized: true, fromX: from.x, fromY: from.y, toX: to.x, toY: to.y, durationMs }),
-        }).then(async (response) => {
-          const body = await response.json().catch(() => ({}))
-          if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          const span = body.from === undefined ? '' : ` ${body.from.x},${body.from.y} → ${body.to.x},${body.to.y}`
-          const duration = body.durationMs === undefined ? '' : ` · ${body.durationMs} ms`
-          const timing = body.latencyMs === undefined ? '' : ` · 注入 ${body.latencyMs} ms`
-          setStatus(`已滑动${span}${duration}${timing}`)
-        }).catch((error) => {
-          setStatus(`滑动失败：${error.message}`)
+        requestPanelOp('swipe', {
+          normalized: true,
+          fromX: from.x,
+          fromY: from.y,
+          toX: to.x,
+          toY: to.y,
+          durationMs,
         })
+          .then((body) => {
+            const span = body.from === undefined ? '' : ` ${body.from.x},${body.from.y} → ${body.to.x},${body.to.y}`
+            const duration = body.durationMs === undefined ? '' : ` · ${body.durationMs} ms`
+            const timing = body.latencyMs === undefined ? '' : ` · 注入 ${body.latencyMs} ms`
+            setStatus(`已滑动${span}${duration}${timing}`)
+          })
+          .catch((error) => {
+            setStatus(`滑动失败：${error.message}`)
+          })
       }, [])
 
       const gestureRef = React.useRef(null)

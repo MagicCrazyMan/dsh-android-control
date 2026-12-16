@@ -304,7 +304,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   强制带 shift）；捕获期间在 `window` 捕获阶段监听 `keydown`/`keyup`，`preventDefault` +
   `stopImmediatePropagation`，修饰键只更新状态并合成到非修饰键的 metaState（CapsLock 与
   Shift 异或；不发送独立修饰键/CapsLock/NumLock）。按键事件优先经持久
-  `WS /android/keys.ws` 按序发送，WebSocket 不可用时回退 Promise FIFO 队列调用
+  `WS /android/panel.ws` 共享通道按序发送，WebSocket 不可用时回退 Promise FIFO 队列调用
   `actions.sendKey` -> `POST /android/key`；`capturePressed` Set 在 `keydown` 加入事件
   code、`keyup` 移除，布局按事件 code/修饰键 code 集合高亮对应键帽，长按/重复事件期间
   保持高亮、松开即熄灭（无定时器/闪烁状态）。进入捕获保存
@@ -312,13 +312,12 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   点击键盘窗口外、`window.blur`、页面隐藏、关闭键盘/主面板或卸载时自动退出并清理监听与
   按键状态。复用现有 `/android/key` 与 scrcpy/adb 注入路径；浏览器保留快捷键
   仍无法在基础模式下捕获（P2 才考虑 `navigator.keyboard.lock`，且不实现全屏）。
-- **捕获按键 WebSocket**：捕获开启时客户端建立 `WS /android/keys.ws`（复用与
-  `/android/live.ws` 相同的 carrier 鉴权/fence）；按键以 `{keycode, modifiers, repeat}`
-  JSON 帧发送，不等待逐键响应，依赖 WebSocket 顺序保证与 Host 端 Promise 链串行注入。
-  Host 用内置的最小帧解码器处理 masked client frame（支持分片 TCP、多帧、ping/pong/
-  close），复用 `injectKey` 与 scrcpy/adb 两条注入路径；出错时回发 `{error}` 文本帧。
-  连接建立前的按键先缓存，打开后按序发送；WebSocket 不可用或中途断开时回退 HTTP
-  `POST /android/key` 队列并冲掉缓存，状态行显示 `WebSocket` / `HTTP`。
+- **捕获按键通道**：捕获复用共享面板 WebSocket（`WS /android/panel.ws`，旧
+  `/android/keys.ws` 保留为别名），发送不带 `id` 的 `{op:"key", params:{keycode,
+  modifiers, repeat}}` 帧，不等待逐键响应，依赖 WebSocket 顺序与 Host 端 input lane /
+  `ScrcpyControl.#enqueue` 串行注入；成功不回包，出错时回发 `{error}` 文本帧显示在
+  捕获错误行。通道未打开时按键直接回退 HTTP `POST /android/key` 的 FIFO 队列，
+  状态行按通道连接状态显示 `WebSocket` / `HTTP`。
 - **P2 Keyboard Lock（不主动全屏）**：开启捕获时在用户点击手势内检测
   `navigator.keyboard.lock`；不存在时直接提示“当前浏览器不支持键盘锁定”，不调用
   `requestFullscreen`。存在时直接调用 `lock()`（仍不请求/退出全屏，不监听
@@ -328,6 +327,59 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 - 虚拟键盘按钮点击高亮走 CSS `:active`（按下高亮、松开恢复），不再维护点击闪烁状态；
   键帽样式设置 `outline: none`、`!important` 边框覆盖、`tabIndex=-1` 且焦点即失，
   避免浏览器焦点描边或 Chrome 深色 color-scheme 原生边框残留。
+
+### 面板 WebSocket 通道（P1–P3）
+
+- **共享操作层**：`plugin/lib/ops.js` 提供 `createOps()`，把 `key`、`tap`、`swipe`、
+  `hold`、`move`、`release`、`drag`、`wake`、`text`、`input`、`field.prepare`、
+  `field.read`、`ime.get`、`ime.set`、`secure.get` 从 HTTP handler 中抽出；HTTP 路由
+  与 WebSocket 分发共用同一套校验、锁、scrcpy/adb 回退和响应形状。失败抛 `OpError`
+  （`status` + 可选 `extra`，如 `/android/input` 的 `needResync`），HTTP 仍输出原
+  `{ok:false,message}` JSON，WS 额外带 `status`。
+- **通道注册**：`WS /android/panel.ws` 为通用面板通道；`/android/keys.ws` 是兼容别名，
+  两者共用 `plugin/lib/channel.js`，沿用 DSH carrier 对 upgrade 路由的 Host/Origin +
+  会话鉴权。`info`、`devices`、`select`、`debug`、`diag` 等低频路由仍只在 HTTP。
+- **消息协议**：JSON 文本帧
+  `{id, op, params}` → `{id, ok:true, ...result}`；失败 →
+  `{id, ok:false, status, ...extra, message}`。`id` 可省略（fire-and-forget，失败回
+  `{error}`）。无 `op` 的旧按键帧 `{keycode, modifiers, repeat}` 仍按 `key` 处理，
+  成功不回包，保持现有捕获模式客户端兼容。
+- **分发 lane**：`OP_LANES` 定义两条保序 FIFO 链：
+  `input`（`key`/`tap`/`swipe`/`hold`/`move`/`release`/`drag`/`wake`）、
+  `text`（`text`/`input`）；`field.*`/`ime.*`/`secure.get` 等查询操作不进入链，
+  各自独立分发。同一 lane 内严格保序，不同 lane 与查询之间并发；慢的
+  `field.prepare`/`ime.get` 不会阻塞回控和按键。设备级同步仍由
+  `inputSessions.run()`、`controller.exclusive()`、`ScrcpyControl.#enqueue()` 负责。
+- **帧解码与心跳**：`plugin/lib/ws.js` 的 `ClientFrameDecoder` 支持分片/continuation、
+  ping/pong/close 控制帧和 256 KiB 消息上限（与 `/android/input` HTTP body 上限一致）；
+  `channel.js` 每 30 s 发送 ping，收不到 pong 时销毁连接，并处理协议错误与 close。
+- **断线清理**：`channel.js` 记录本连接是否处于 `hold` 状态；socket 关闭/出错/对端
+  半关闭（`end`，覆盖客户端异常断开未发 close 帧的情况）或 hold 在途期间断开时会调用
+  `ops.release()` 补发抬起事件，避免手机手指卡住。
+- **客户端接入（P3）**：`client.js` 模块级 `panelChannel` 维护页面内唯一连接：
+  AndroidMirror 面板打开与虚拟键盘窗口打开各 retain 一次，全部关闭时 release 并断开；
+  请求带递增 `id` 关联响应，60 s 超时；断开后 300 ms 起指数退避重连（上限 5 s）。
+  `requestPanelOp()` 在通道打开时走 WebSocket，否则直接走对应的原 HTTP 路由；帧已发出
+  后连接断开的错误不会自动改走 HTTP（避免重复点击/按键）。`info`、`devices`、
+  `select`、`debug`、`diag` 仍只在 HTTP；Agent 侧 `android_*` 工具走 adb，不在本通道范围。
+- **回控拖拽**：`hold` 仍带 `id` 等待结果（409 时回退 `drag` 即 adb
+  `input draganddrop`）；拖动期间的 `move` 在通道打开时以不带 `id` 的帧发送，
+  28 ms 节流并保留 trailing 最新坐标，不再逐帧等待 HTTP 响应；结束时先补发最终
+  `move`（若已移动）再发 `release`，同一 lane 保证顺序。通道不可用时 move/release
+  仍回退到原有 HTTP 串行链。
+- **其它面板操作**：`tap`/`swipe`/`key`/`text`/`input`/`wake`/`ime.get`/`ime.set`/
+  `field.prepare`/`field.read`/`secure.get` 均经 `requestPanelOp()` 迁移；输入同步继续
+  使用 revision + needResync 语义（`needResync` 通过 WS 错误帧的 `body` 传递）。
+- **验证与压测（P4）**：`tools/panel-ws-test.mjs` 用真实 `createOps()` + `channel.js`
+  加 mock 设备/scrcpy 控制通道覆盖：`secure/ime/field` 查询与慢 `field.prepare` 并发
+  不互相阻塞；30 个连续 `input` revision、stale revision、`needResync` 冲突错误；
+  180 KB 大文本成功同步，超过 256 KiB 的帧只断开该连接且新连接可正常工作；多连接
+  共享输入会话；正常关闭、TCP 异常断开和 hold 在途断开都会补发 release；在 100 ms
+  模拟 RTT（50 ms 单向延迟代理）下，20 个不带 id 的 move + release 约 103 ms 完成
+  （逐帧等待响应约 2000 ms），服务端处理顺序仍为 hold → move×20 → release。
+  另用真实 OnePlus 8T 通过本地 WebSocket 对 `secure.get`、`ime.get`、`field.read`
+  做过只读验证。浏览器端仍建议按以下清单手动确认：重载插件并 Ctrl+F5 后 WS 返回 101、
+  长按拖拽与 swipe 跟手、虚拟键盘/捕获/输入条同步正常、断开后自动重连并回退 HTTP。
 
 ## 状态与文件
 

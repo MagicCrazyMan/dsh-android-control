@@ -147,8 +147,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   Home/End、PgUp/PgDn、F1–F12、Insert/Delete 及小键盘（CapsLock 合成 Shift，
   小键盘按 NumLock 状态映射）。开启时隐藏并关闭输入条（捕获期间禁用「输入框」），
   退出后恢复原状态；点击键盘窗口外、窗口失焦、切换页面或关闭键盘/主面板都会自动退出，
-  捕获模式优先通过持久 WebSocket（`/android/keys.ws`）按顺序发送按键，避免逐键 HTTP
-  往返；连接中缓存按键，不可用时自动回退 HTTP `/android/key`，状态行显示当前通道。
+  捕获模式优先通过共享面板 WebSocket（`/android/panel.ws`）按顺序发送按键，避免逐键
+  HTTP 往返；通道不可用时自动回退 HTTP `/android/key`，状态行显示当前通道。
   基础捕获无法拦截浏览器保留快捷键（Ctrl+W/T/N/L/R、F5 等），
   捕获开启时会检测 `navigator.keyboard.lock`：不存在时直接提示不支持键盘锁定；存在时
   尝试 Keyboard Lock（不请求全屏），成功则状态行显示「完整捕获」，权限被拒或失败时
