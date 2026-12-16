@@ -3,7 +3,20 @@
 > 调研分支：`docs/version-display`
 > 对象：`dsh-android-control`（当前版本 `0.12.6`）的 Web 面板 `plugin/client.js` 与 Host 插件 `plugin/index.js`
 > 目标：面板新增 info 图标，hover 或点击弹出 tooltip，同时显示 Client 版本与 Host 版本；Host 新增接口报告当前 Host 版本。
-> 本文只记录调研与设计，未改动运行时代码；实现状态待后续补充。
+> 本文记录调研与设计，已在 `feat/version-display` 分支实现（见下方“实现状态”）。
+
+## 实现状态
+
+- Host：`plugin/index.js` 模块加载时读取 `plugin/package.json` 的 `version`，
+  新增 `GET /android/version` 只读路由（`GET`/`HEAD`，其他方法 405，响应
+  `{ name: 'dsh-android-control', version }`，不依赖手机连接）。
+- Client：`plugin/client.js` 内嵌 `CLIENT_VERSION = '0.12.6'`；标题栏新增 info 图标
+  （20×24，标题栏 gap 6→4 以容纳标题），hover/点击固定/键盘 focus 弹出 tooltip，
+  每次打开请求 `/android/version`，显示 Host 与 Client 版本及加载/失败状态；版本不一致时
+  显示 Ctrl+F5 提示；Escape、点击外部、收起面板都会关闭/重置；Host 请求失败不影响面板其他功能。
+- 校验与文档：`tools/validate.mjs` 增加 `CLIENT_VERSION` 与 `package.json.version`
+  一致性断言；README、`docs/architecture.md`、`plugin/README.md`、`docs/development.md`
+  已同步。
 
 ## 结论摘要
 

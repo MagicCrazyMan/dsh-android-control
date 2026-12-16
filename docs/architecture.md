@@ -103,6 +103,11 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 - `GET /android/live.mjpg`：`multipart/x-mixed-replace`，每帧带 `content-length`；
   设置 `x-accel-buffering: no` 以防止反向代理缓冲。
 - `POST /android/tap`：`{normalized: true, x, y}`，0..1 坐标。
+- `GET /android/version`：只读版本接口（`GET`/`HEAD`，其他方法 405），返回
+  `{ name: 'dsh-android-control', version }`，`version` 来自当前 Host 加载的
+  `plugin/package.json`；不调用 `controller.resolve()`、不依赖手机连接，供面板版本
+  tooltip 显示 Host 版本（Client 版本是 `client.js` 内嵌的 `CLIENT_VERSION`，由
+  `tools/validate.mjs` 校验与 `package.json` 一致）。
 - 鉴权由 DSH 的 web carrier 统一完成：`webServer.register`/`registerUpgrade` 的每条路由
   默认 `auth: 'required'`，投递到 handler 前会跑 `webserver/authorize`，由 connection
   服务做 Host/Origin fence + 会话 Cookie 校验，未认证请求在 handler 之前就被拒（401/403）。

@@ -43,6 +43,8 @@ const DIAG_PATH = '/android/diag'
 const WS_PATH = '/android/live.ws'
 /** Device information for the panel's details view. */
 const INFO_PATH = '/android/info'
+/** Current Host plugin version for the panel's version tooltip (no device needed). */
+const VERSION_PATH = '/android/version'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
 /** Wake the screen and dismiss a non-secure keyguard. */
@@ -86,6 +88,22 @@ function resolveStateDir() {
   const home = process.env.DSH_HOME?.trim()
   return join(home && home !== '' ? home : join(homedir(), '.dsh'), 'android-control')
 }
+
+/**
+ * Read this plugin package's version from its manifest beside index.js.
+ * @returns {string | null} semantic version, or null when the manifest is unreadable
+ */
+function readHostVersion() {
+  try {
+    const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+    return typeof pkg?.version === 'string' && pkg.version !== '' ? pkg.version : null
+  } catch {
+    return null
+  }
+}
+
+/** Cached when the Host module loads; reload the plugin after a release to refresh it. */
+const HOST_VERSION = readHostVersion()
 
 /**
  * @param {import('node:http').ServerResponse} res
@@ -381,6 +399,22 @@ export function apply(ctx) {
       infoCache = { at: Date.now(), data }
       return data
     }
+
+    register({
+      kind: 'exact',
+      path: VERSION_PATH,
+      handler: (req, res) => {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          res.writeHead(405, { allow: 'GET, HEAD' }).end()
+          return
+        }
+        if (req.method === 'HEAD') {
+          res.writeHead(200, { 'content-type': 'application/json' }).end()
+          return
+        }
+        sendJson(res, 200, { name: 'dsh-android-control', version: HOST_VERSION })
+      },
+    }, `android-control: GET ${VERSION_PATH}`)
 
     register({
       kind: 'exact',

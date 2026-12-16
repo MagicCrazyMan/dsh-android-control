@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_WIDTH = 288
+    /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
+    const CLIENT_VERSION = '0.12.6'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
     const ZOOM_KEY = 'dsh-android-control-zoom'
     /** Last device picked in the panel (adb serial / Wi-Fi endpoint). */
@@ -1765,6 +1767,12 @@ window.__ModuleLoader__.load({
         y: window.innerHeight - 52 - 112,
       })
       const [panelPosition, setPanelPosition] = React.useState(null)
+      const [versionHover, setVersionHover] = React.useState(false)
+      const [versionFocus, setVersionFocus] = React.useState(false)
+      const [versionPinned, setVersionPinned] = React.useState(false)
+      const [hostVersion, setHostVersion] = React.useState(null)
+      const [hostVersionStatus, setHostVersionStatus] = React.useState('idle')
+      const versionTooltipOpen = versionHover || versionFocus || versionPinned
       const panelWidth = Math.min(Math.round(PANEL_WIDTH * zoom), Math.max(200, window.innerWidth - 16))
       const applyZoom = React.useCallback((next) => {
         const clamped = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)) * 10) / 10
@@ -1776,6 +1784,7 @@ window.__ModuleLoader__.load({
       const buttonRef = React.useRef(null)
       const panelRef = React.useRef(null)
       const panelHeaderRef = React.useRef(null)
+      const versionWrapRef = React.useRef(null)
       const buttonDragRef = React.useRef(null)
       const panelDragRef = React.useRef(null)
       const panelMovedRef = React.useRef(false)
@@ -1927,6 +1936,53 @@ window.__ModuleLoader__.load({
         void resolveDeviceGate()
         return undefined
       }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
+
+      // The Host reports its own package version; fetch on each tooltip open so a
+      // reloaded Host is reflected without a page refresh.
+      React.useEffect(() => {
+        if (!open || !versionTooltipOpen) return undefined
+        let cancelled = false
+        setHostVersionStatus(previous => (previous === 'ready' ? previous : 'loading'))
+        fetch('/android/version', { cache: 'no-store' })
+          .then(async (response) => {
+            if (!response.ok) throw new Error(`version request failed: ${response.status}`)
+            const data = await response.json()
+            if (cancelled) return
+            const next = typeof data?.version === 'string' && data.version !== '' ? data.version : null
+            setHostVersion(next)
+            setHostVersionStatus('ready')
+          })
+          .catch(() => {
+            if (cancelled) return
+            setHostVersionStatus('error')
+          })
+        return () => { cancelled = true }
+      }, [open, versionTooltipOpen])
+
+      React.useEffect(() => {
+        if (!open || !versionTooltipOpen) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setVersionPinned(false)
+          setVersionHover(false)
+          setVersionFocus(false)
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [open, versionTooltipOpen])
+
+      React.useEffect(() => {
+        if (!open || !versionPinned) return undefined
+        const onPointerDown = (event) => {
+          const wrap = versionWrapRef.current
+          if (wrap !== null && event.target instanceof Node && wrap.contains(event.target)) return
+          setVersionPinned(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return () => document.removeEventListener('pointerdown', onPointerDown, true)
+      }, [open, versionPinned])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -3121,6 +3177,9 @@ window.__ModuleLoader__.load({
         }
         if (keyboardOpen) closeKeyboardWindow()
         setPanelPosition(null)
+        setVersionHover(false)
+        setVersionFocus(false)
+        setVersionPinned(false)
         setOpen(false)
       }
 
@@ -3274,6 +3333,15 @@ window.__ModuleLoader__.load({
         ['调试日志', debugOn ? '开' : '关'],
       ]
 
+      const hostVersionText = hostVersionStatus === 'ready'
+        ? (hostVersion === null ? '未知' : hostVersion)
+        : hostVersionStatus === 'error'
+          ? '无法获取'
+          : '获取中…'
+      const versionMismatch = hostVersionStatus === 'ready'
+        && hostVersion !== null
+        && hostVersion !== CLIENT_VERSION
+
       return h('div', {
         ref: panelRef,
         style: { ...panelStyle, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
@@ -3288,7 +3356,7 @@ window.__ModuleLoader__.load({
           style: {
             display: 'flex',
             alignItems: 'center',
-            gap: 6,
+            gap: 4,
             cursor: 'move',
             touchAction: 'none',
             userSelect: 'none',
@@ -3472,6 +3540,99 @@ window.__ModuleLoader__.load({
               h('path', { d: 'M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h12' }),
             ))
             : null,
+          h('div', {
+            ref: versionWrapRef,
+            style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
+            onMouseEnter: () => setVersionHover(true),
+            onMouseLeave: () => setVersionHover(false),
+          },
+            h('button', {
+              type: 'button',
+              'aria-label': '版本信息',
+              'aria-expanded': versionTooltipOpen,
+              'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
+              onClick: () => {
+                if (versionPinned) {
+                  setVersionPinned(false)
+                  setVersionFocus(false)
+                } else {
+                  setVersionPinned(true)
+                }
+              },
+              onFocus: (event) => {
+                if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
+              },
+              onBlur: () => setVersionFocus(false),
+              style: {
+                width: 20,
+                height: 24,
+                padding: 0,
+                borderRadius: 6,
+                border: 'none',
+                background: versionTooltipOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
+                color: versionTooltipOpen ? '#bfdbfe' : '#c8c8c8',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              },
+            }, h('svg', {
+              width: 13,
+              height: 13,
+              viewBox: '0 0 24 24',
+              fill: 'none',
+              stroke: 'currentColor',
+              strokeWidth: 2,
+              strokeLinecap: 'round',
+              strokeLinejoin: 'round',
+              'aria-hidden': true,
+            },
+              h('circle', { cx: 12, cy: 12, r: 10 }),
+              h('path', { d: 'M12 16v-4' }),
+              h('path', { d: 'M12 8h.01' }),
+            )),
+            versionTooltipOpen
+              ? h('div', {
+                id: 'android-version-tooltip',
+                role: 'tooltip',
+                style: {
+                  position: 'absolute',
+                  top: 'calc(100% + 6px)',
+                  right: 0,
+                  zIndex: 5,
+                  minWidth: 150,
+                  padding: '6px 8px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(255,255,255,0.18)',
+                  background: 'rgba(18,20,24,0.98)',
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                  pointerEvents: 'none',
+                  font: '11px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif',
+                  color: '#e8e8e8',
+                  whiteSpace: 'nowrap',
+                },
+              },
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+                  h('span', { style: { opacity: 0.6 } }, 'Host 版本'),
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
+                h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+                  h('span', { style: { opacity: 0.6 } }, 'Client 版本'),
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
+                versionMismatch
+                  ? h('div', {
+                    style: {
+                      marginTop: 4,
+                      paddingTop: 4,
+                      borderTop: '1px solid rgba(255,255,255,0.12)',
+                      color: '#fcd34d',
+                      whiteSpace: 'normal',
+                      maxWidth: 180,
+                    },
+                  }, '版本不一致，请强制刷新页面（Ctrl+F5）')
+                  : null,
+              )
+              : null,
+          ),
           h('button', {
             type: 'button',
             title: '收起',
