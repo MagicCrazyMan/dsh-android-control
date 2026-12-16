@@ -4,7 +4,7 @@ Drive a **physical Android phone** from DeepSeek Harness over adb — USB or Wi-
 No root, no on-device agent, no APK (except the optional ADBKeyboard IME for
 Unicode text input).
 
-The plugin registers eleven `android_*` tools, an `android-control` skill (loaded
+The plugin registers fourteen `android_*` tools, an `android-control` skill (loaded
 on demand), and a short prompt section. It runs in the Harness Host process, so
 `adb` sees exactly what your terminal sees: the same `~/.android` keypair, the
 same adb server, the same USB device nodes.
@@ -24,6 +24,9 @@ same adb server, the same USB device nodes.
 | `android_app` | Launch / force-stop / list packages, report the foreground activity |
 | `android_screen` | wake, sleep, unlock, stay-awake, brightness, headless, restore |
 | `android_shell` | Raw `adb shell` escape hatch (can be disabled) |
+| `android_push_file` | Copy one regular file from the Session workspace to the phone (no overwrite by default) |
+| `android_pull_file` | Copy one regular file from the phone into the Session workspace (no overwrite by default) |
+| `android_list_files` | List an allowed phone directory (default `/sdcard`) to locate a file |
 
 ## Live mirror in the Web UI
 
@@ -60,6 +63,46 @@ never changes the phone's Developer options → "Stay awake while charging"
 setting. The user toggles it manually in the standalone 详细信息 (Details)
 floating window opened from the panel; the state is synced from the phone on
 connect, on device switch, and whenever the details window opens.
+
+## File transfer
+
+The panel's bottom toolbar adds a folder button that opens a draggable **文件传输**
+floating window (closed with the panel, the window's ✕, or when the active device
+switches). It browses `/sdcard` by default, supports parent/breadcrumb navigation and
+switching to `/data/local/tmp`, shows hidden files on request, and rejects symbolic
+links and non-regular files.
+
+- **Upload**: pick multiple files or drag them onto the window; they upload to the
+  current directory through a per-device queue. The panel shows browser→host progress,
+  then an indeterminate "writing to phone" phase. Conflicts offer overwrite/skip per
+  file; queued/running jobs can be cancelled, failed jobs retried. While the window is
+  open it claims external file drags in the capture phase: only drops on the window
+  upload, drops elsewhere are ignored, and the host's session drop mask/attachment
+  intake is bypassed (so one drag cannot also attach a copy to the chat). Closing the
+  window restores the host's normal drag-and-drop behavior.
+- **Download**: files stream through `POST /android/files/download`. Chromium/Edge
+  with the File System Access API prompt for a save location and stream directly to
+  disk with progress/cancel. Other browsers fall back to an in-memory `Blob` download
+  and reject files above 256 MiB with a browser hint.
+- **Routes** (registered on the Harness web server with the same session + Host/Origin
+  admission as the mirror): `POST /android/files/list` `{path, includeHidden?}`,
+  `POST /android/files/upload?dir=...&name=...&overwrite=0|1` (raw request body), and
+  `POST /android/files/download` `{path}` (binary response).
+- **Agent tools**: `android_list_files`, `android_push_file`, `android_pull_file` use
+  the same transfer engine. Host paths must resolve inside the Session working
+  directory after `realpath`; remote paths must be under `fileRoots`. Overwrite is
+  opt-in and the skill asks the user first. Transfers are pinned to the device active
+  when the call starts and run one at a time per device without blocking the mirror or
+  input tools.
+
+Staging is atomic: uploads go to a hidden sibling `.dsh-part-*` file on the phone and
+are renamed after size verification; downloads go to
+`${DSH_HOME}/android-control/transfers/` (mode 0700, cleaned on startup and after each
+request) before streaming or atomic host publication. Cancel/failure removes staging
+files and never leaves a truncated target. Only regular files are supported (no
+directory transfer, delete, rename, mkdir, resume, or APK installation), all operations
+run as the shell user without root, and `transferMaxBytes` (default 2 GiB) /
+`transferTimeoutMs` (default 30 min) bound each transfer.
 
 ## Prerequisites (one-time, per computer + phone)
 
@@ -110,7 +153,10 @@ Optional `${DSH_HOME}/android-control/config.json` (defaults shown):
   "maxNodes": 120,
   "wifiEndpoint": "",
   "wirelessFallback": "off",
-  "tcpipPort": 5555
+  "tcpipPort": 5555,
+  "fileRoots": ["/sdcard", "/data/local/tmp"],
+  "transferMaxBytes": 2147483648,
+  "transferTimeoutMs": 1800000
 }
 ```
 
@@ -126,9 +172,13 @@ Environment overrides: `DSH_ANDROID_ADB`, `DSH_ANDROID_SERIAL`,
   A phone is judged on its own transports, so one phone on Wi-Fi never blocks
   the wireless fallback of another.
 - `allowShell: false` removes the raw shell escape hatch.
+- `fileRoots` lists the allowed remote directories (defaults to internal shared
+  storage and `/data/local/tmp`); `transferMaxBytes` caps one file transfer and
+  `transferTimeoutMs` caps one adb transfer. Reverse proxies must allow the upload
+  body size, otherwise the route answers 413.
 
 State lives in `${DSH_HOME}/android-control/` (`state.json`, optional screenshots
-under `shots/`).
+under `shots/`, transient transfer staging under `transfers/`).
 
 ## Coordinates
 
@@ -168,3 +218,10 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
 - Wi-Fi adb is exposed to the LAN: both TLS pairing and `tcpip 5555` only accept
   hosts holding an authorized key, but 5555 is plaintext — enable the fallback only
   on a trusted network.
+- **File transfer is file-only**: directories are browse/upload targets, not
+  recursive transfers; no delete/rename/mkdir/resume; symbolic links and special
+  files are rejected; only configured writable roots are reachable (no `/data/data`,
+  SAF `content://` URIs, or cloud providers). Agent tool host paths stay inside the
+  Session workspace. Downloads in browsers without the File System Access API are
+  buffered in memory and capped at 256 MiB. The adb phase reports phases, not exact
+  byte progress.

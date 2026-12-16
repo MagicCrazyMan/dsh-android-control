@@ -4,9 +4,11 @@
 
 ```
 plugin/index.js          apply()：注册工具、skill、提示词、镜像路由、自愈定时器
-├── lib/tools.js         ToolDefinition[]（11 个工具）
+├── lib/tools.js         ToolDefinition[]（14 个工具）
 ├── lib/device.js        AndroidController：连接、互斥、截图、输入、UI、应用、屏幕
 │   └── lib/adb.js       Adb：进程执行、设备解析、mDNS 发现
+├── lib/files.js         文件传输引擎：根目录校验、按设备队列、原子推拉
+├── lib/file-routes.js   面板文件接口：列表 / 上传 / 下载（流式）
 ├── lib/live.js          MirrorHub：共享采集循环 + JPEG 编码 + 广播
 └── client.js            Web 面板（shell.overlay）
 ```
@@ -353,8 +355,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   虚拟键盘 91）。AndroidMirror 仍持有详细信息数据和操作，通过模块级 `detailsUi` 桥
   发布状态与动作；主面板只保留底部工具栏的「详细信息」图标按钮，不再在画面下方内嵌
   详情区块。主面板底栏从左到右为 回控、输入框、虚拟键盘、切换视频流（或图片流）、
-  刷新视频流、详细信息、唤醒，全部为 `IconButton`；标题栏只保留品牌图标、切换设备、
-  版本信息与收起。
+  刷新视频流、文件传输、详细信息、唤醒，全部为 `IconButton`；标题栏只保留品牌图标、
+  切换设备、版本信息与收起。文件传输浮窗 `android-files` 注册为 order 93（见下一节），
+  同样通过模块级 `filesUi` 桥同步开合、设备标签和面板位置。
 - 浮窗沿用面板样式，宽度最多 288px（窄视口自动收窄），标题栏可拖动；位置写入
   `dsh-android-control-details-pos`，首次打开默认贴在主面板左侧（空间不足则右侧，
   再退回视口居中），并限制在视口内。开合状态不持久化。
@@ -416,6 +419,87 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   做过只读验证。浏览器端仍建议按以下清单手动确认：重载插件并 Ctrl+F5 后 WS 返回 101、
   长按拖拽与 swipe 跟手、虚拟键盘/捕获/输入条同步正常、断开后自动重连并回退 HTTP。
 
+## 文件传输
+
+面板底栏文件夹按钮打开独立 `shell.overlay` 浮窗 `android-files`（order 93，
+z-index 69，可拖动并记忆位置 `dsh-android-control-files-pos`）。关闭主面板、关闭浮窗
+或成功切换活动设备都会关闭它；浮窗组件在 `filesOpen=false` 或主面板未就绪时中止所有
+面板发起的 XHR/fetch 传输并清空队列。
+
+### 传输引擎
+
+`plugin/lib/files.js` 的 `FileTransferManager` 被 Agent 工具和 HTTP 路由共用：
+
+- 每次操作开始时 `controller.resolve()` 并**固定 serial**；后续 `adb -s <serial> push/pull`
+  与 `exec-out` 检查都带该序列号。切换活动设备不会改变进行中/排队任务的设备。
+- 每台设备一条 FIFO（`DeviceQueue`），同一设备同一时刻只有一个传输；等待中的任务被
+  取消会立即出队，运行中的通过 `AbortSignal` 杀掉 adb 子进程。传输**不占
+  `controller.exclusive()`**，镜像采集、回控和输入继续工作。超时取
+  `config.transferTimeoutMs`（默认 30 分钟），大小上限 `transferMaxBytes`（默认 2 GiB）。
+- 路径：远程必须是绝对路径、不能含控制字符，先经本地别名替换和远程 `cd … && pwd -P`
+  解析父目录真实路径，再要求结果位于 `fileRoots` 对应的真实根目录内；默认
+  `/sdcard`（真实路径 `/storage/emulated/0`）与 `/data/local/tmp`。最终目标是符号
+  链接或非普通文件时拒绝。浏览器文件名再做单段名校验（拒绝 `/`、`\`、`.`,`..`、
+  控制字符、>255 字节）。
+- **原子发布**：
+  - 推送到手机：`adb push` 到目标目录的隐藏同级临时名 `.dsh-part-<hex>`，远程 stat
+    核对字节数后用 `mv` 改名；`overwrite=false` 在改名脚本里再检查目标不存在，
+    返回 `exists` 标记则报 409。失败/取消在 `finally` 里 `rm -f` 远程临时文件。
+  - 拉取到工具目标：`adb pull` 到同目录隐藏临时名，校验大小后 `overwrite=true` 用
+    `rename`，否则用 `link`（`EEXIST` → 409；不支持硬链接时回退 `copyFile` + `COPYFILE_EXCL`）
+    再删除临时名。
+  - 面板上传：请求体流式写入 `${stateDir}/transfers/upload-<uuid>.part`（先按
+    `Content-Length` 预检上限，读取时再次计数），上传完再入队推送，`finally` 删除。
+  - 面板下载：`pullToTemp` 入队 `adb pull` 到 `download-<uuid>.part`，校验后由路由流式
+    `createReadStream → res`，`content-length`/`content-disposition`（UTF-8
+    `filename*`）/`no-store`/`nosniff`；响应关闭或结束即删除。`transfers/` 目录 0700，
+    文件 0600，首次使用时清空残留。
+- 错误统一为 `FileTransferError(code, message)`，状态码映射：`INVALID_PATH` 400、
+  `OUTSIDE_ROOTS` 403、`NOT_FOUND` 404、`NOT_FILE` 400、`ALREADY_EXISTS` 409、
+  `TOO_LARGE` 413、`PERMISSION_DENIED` 403、`NO_SPACE` 507、`ABORTED` 499、
+  `TIMEOUT` 504、`ADB_FAILED` 500。adb stderr 里的空间不足/权限/不存在等会被归类。
+- 目录列表优先用一次 `exec-out` 内的 toybox `find -printf '%M|%s|%T@|%f\0'` 单进程
+  批量输出 NUL 分隔记录（类型取 `%M` 首字符，`name` 可含 `|`/空格/Unicode/换行），
+  避免每项启动两次 `stat` 进程：真机 `/sdcard` 154 项从约 13 s 降到约 0.12 s（预热）/
+  0.22 s（首次）；旧版 toybox 不支持 `-printf` 时回退到 `find … -exec sh -c` + `stat`
+  的兼容脚本。解析后按目录优先排序、最多 5000 项并标记 `truncated`；返回显示别名路径、
+  `parent`、`roots` 与条目。配置根目录的真实路径按 serial 缓存 60 秒（`fileRoots` 配置
+  变化即失效），减少每次列表的额外根路径解析。
+
+### 面板 HTTP 路由
+
+`plugin/lib/file-routes.js` 提供 handler，`index.js` 在 `installMirror` 作用域内注册：
+
+| 路由 | 请求 | 响应 |
+|---|---|---|
+| `POST /android/files/list` | JSON `{path, includeHidden?}` | 目录列表 JSON |
+| `POST /android/files/upload?dir=…&name=…&overwrite=0\|1` | 原始字节流 | JSON 结果或错误 |
+| `POST /android/files/download` | JSON `{path}` | `application/octet-stream` 流 |
+
+不用 multipart、不经过 256 KiB 的 panel WebSocket。上传/下载的取消依赖 HTTP 连接：
+`res.on('close')` 在 `writableEnded` 为 false 时触发 `AbortSignal`，或 `req.on('aborted')`；
+上传在预检失败或超限且请求体未读完时先返回 JSON 再关闭连接。路由仍只依赖 DSH carrier
+的统一鉴权，不再自行 fence。
+
+### 面板与工具
+
+- 客户端文件浮窗用 XHR 上传（`upload.onprogress` 显示“上传到宿主 x%”，随后切到
+  “写入手机…”），下载用 `fetch` + `ReadableStream`：支持 `showSaveFilePicker` 时
+  先让用户选保存位置再流式写盘并显示进度/取消；否则收集为 `Blob` 触发浏览器下载，
+  超过 256 MiB 拒绝并提示更换浏览器。上传 409 标为冲突，可逐项覆盖或跳过；成功刷新
+  当前目录。拖放时若检测到目录条目则跳过并提示打包。
+- **拖拽隔离**：DSH 会话输入框在 `document` 冒泡阶段监听文件拖放（`ui-attachment`），
+  会把外部文件拖到页面任意位置都显示全页遮罩并附加到会话。文件浮窗打开时客户端在
+  `document` **捕获阶段**注册 `dragenter`/`dragover`/`dragleave`/`drop` 监听并用
+  `stopImmediatePropagation` 截住 `types` 含 `Files` 的外部拖拽：只有落在浮窗内的
+  drag/drop 会更新高亮并交给 `enqueueUploads`，浮窗外的 drag/drop 事件一律阻止默认行为且忽略；浮窗关闭时移除监听，DSH 原有拖放行为恢复。`enqueueUploads` 通过 ref 取最新
+  回调，避免事件监听器闭包住旧目录。`dataTransfer.items` 里的目录条目仍跳过并提示
+  打包。
+- `android_push_file` / `android_pull_file` / `android_list_files` 复用同一个管理器；
+  本机路径通过 `workingDirectory.ensure(exec.agent)` 解析到 Session 工作目录，
+  `realpath` 后必须仍在该目录内，覆盖默认 false（skill 要求先征得用户同意）。
+  工具超时上限 1 小时，内部仍受 `transferTimeoutMs` 约束。
+
 ## 状态与文件
 
 | 路径 | 内容 |
@@ -433,3 +517,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   H.264 走 WebCodecs 换取帧率和跟手感。
 - **归一化坐标**：比“相信帧尺寸元数据”更稳，踩过一次坑（ffmpeg 兜底没回填尺寸导致缩放为 1）。
 - **路由放在 `ctx.inject` 作用域**：与 DSH 的服务启动顺序解耦。
+- **文件传输选 `adb push/pull`**：不依赖 scrcpy 会话，无 root、无端上进程，二进制由
+  adb 原生 sync 协议搬运；面板与工具共用同一套固定序列号/队列/原子落盘逻辑。不用
+  scrcpy 拖放（必须先有控制会话）、`shell cat/base64`（编码与内存开销）或自写 sync
+  协议（重复且易错）。

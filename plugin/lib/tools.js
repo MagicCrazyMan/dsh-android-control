@@ -8,6 +8,9 @@
  * @module dsh-android-control/tools
  */
 
+import { lstat, realpath, stat } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+
 const TEXT_OUTPUT = {
   schema: {},
   render: (_args, value) => [{
@@ -43,6 +46,67 @@ function requireString(value, name) {
   return value
 }
 
+/** @param {string} root @param {string} target */
+function isInside(root, target) {
+  const rel = relative(root, target)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
+}
+
+/** Resolve the Session working directory through DSH's working-directory service. */
+async function sessionWorkspace(ctx, exec) {
+  const workingDirectory = ctx.get?.('workingDirectory')
+  if (!workingDirectory || typeof workingDirectory.ensure !== 'function' || !exec?.agent) {
+    throw new Error('file transfer tools require a Session working-directory service and Agent context')
+  }
+  const cwd = await workingDirectory.ensure(exec.agent, exec.signal)
+  if (typeof cwd !== 'string' || cwd === '') throw new Error('Session working directory is unavailable')
+  return realpath(cwd)
+}
+
+/** Resolve an existing regular host file inside the Session workspace. */
+async function workspaceSourceFile(ctx, exec, input) {
+  const cwd = await sessionWorkspace(ctx, exec)
+  const candidate = isAbsolute(input) ? input : resolve(cwd, input)
+  let real
+  try {
+    real = await realpath(candidate)
+  } catch {
+    throw new Error(`local file not found: ${input}`)
+  }
+  if (!isInside(cwd, real)) throw new Error(`local path is outside the Session workspace: ${input}`)
+  const info = await stat(real)
+  if (!info.isFile()) throw new Error(`local path is not a regular file: ${input}`)
+  return real
+}
+
+/** Resolve a host destination inside the Session workspace (parent must exist). */
+async function workspaceDestFile(ctx, exec, input, remotePath) {
+  const cwd = await sessionWorkspace(ctx, exec)
+  let raw
+  if (input === undefined) {
+    const remoteName = posix.basename(String(remotePath).replace(/\/+$/, ''))
+    if (remoteName === '' || remoteName === '.' || remoteName === '..') throw new Error('remotePath has no usable filename; pass localPath')
+    raw = join(cwd, remoteName)
+  } else {
+    raw = isAbsolute(input) ? input : resolve(cwd, input)
+  }
+  const parent = dirname(raw)
+  let realParent
+  try {
+    realParent = await realpath(parent)
+  } catch {
+    throw new Error(`local destination directory not found: ${input ?? raw}`)
+  }
+  if (!isInside(cwd, realParent)) throw new Error(`local path is outside the Session workspace: ${input ?? raw}`)
+  const name = basename(raw)
+  if (name === '' || name === '.' || name === '..') throw new Error('localPath must name a file')
+  const target = join(realParent, name)
+  if (!isInside(cwd, target)) throw new Error(`local path is outside the Session workspace: ${input ?? raw}`)
+  const existing = await lstat(target).catch(() => null)
+  if (existing?.isSymbolicLink()) throw new Error(`refusing to overwrite a local symbolic link: ${input ?? raw}`)
+  return target
+}
+
 /**
  * Build every tool definition for one controller.
  * @param {object} ctx Cordis plugin context (tools, attachments, llm, ...).
@@ -51,6 +115,7 @@ function requireString(value, name) {
  * @returns {object[]} tool definitions.
  */
 export function createAndroidTools(ctx, controller, options) {
+  const transfers = options?.transfers
   /** @param {any} exec */
   const agentId = exec => exec?.agent?.id ?? 'default'
 
@@ -453,6 +518,103 @@ export function createAndroidTools(ctx, controller, options) {
           const output = await controller.shell(device.serial, command, { timeoutMs: timeout })
           return { command, output, serial: device.serial }
         })
+      },
+    }),
+
+    tool({
+      name: 'android_push_file',
+      description: 'Copy one regular file from the Session workspace to the Android phone. Only configured writable roots such as /sdcard are accessible; existing remote files are not overwritten unless overwrite is true.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          localPath: { type: 'string', description: 'Host file path, relative to the Session working directory or absolute inside it.' },
+          remotePath: { type: 'string', description: 'Absolute destination file path on the phone under an allowed root, e.g. /sdcard/Download/report.pdf. Its parent directory must exist.' },
+          overwrite: { type: 'boolean', description: 'Replace an existing remote file. Defaults to false; ask the user before overwriting.' },
+        },
+        required: ['localPath', 'remotePath'],
+      },
+      timeoutMs: 60 * 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (!transfers) throw new Error('file transfer service is unavailable')
+        const localInput = requireString(args.localPath, 'localPath')
+        const remotePath = requireString(args.remotePath, 'remotePath')
+        const source = await workspaceSourceFile(ctx, exec, localInput)
+        const result = await transfers.pushLocalFile({
+          localPath: source,
+          remotePath,
+          overwrite: args.overwrite === true,
+          signal: exec.signal,
+        })
+        return {
+          ok: true,
+          serial: result.serial,
+          localPath: source,
+          remotePath: result.path,
+          bytes: result.bytes,
+          durationMs: result.durationMs,
+        }
+      },
+    }),
+
+    tool({
+      name: 'android_pull_file',
+      description: 'Copy one regular file from the Android phone into the Session workspace. Fails if the local destination exists unless overwrite is true; directories and symbolic links are rejected.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          remotePath: { type: 'string', description: 'Absolute source file path on the phone under an allowed root, e.g. /sdcard/Download/photo.jpg.' },
+          localPath: { type: 'string', description: 'Destination path relative to the Session working directory or absolute inside it. Defaults to the remote filename in the working directory.' },
+          overwrite: { type: 'boolean', description: 'Replace an existing local file. Defaults to false; ask the user before overwriting.' },
+        },
+        required: ['remotePath'],
+      },
+      timeoutMs: 60 * 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (!transfers) throw new Error('file transfer service is unavailable')
+        const remotePath = requireString(args.remotePath, 'remotePath')
+        const inputLocal = args.localPath === undefined ? undefined : requireString(args.localPath, 'localPath')
+        const localPath = await workspaceDestFile(ctx, exec, inputLocal, remotePath)
+        const result = await transfers.pullLocalFile({
+          remotePath,
+          localPath,
+          overwrite: args.overwrite === true,
+          signal: exec.signal,
+        })
+        return {
+          ok: true,
+          serial: result.serial,
+          remotePath: result.path,
+          localPath: result.localPath,
+          bytes: result.bytes,
+          durationMs: result.durationMs,
+        }
+      },
+    }),
+
+    tool({
+      name: 'android_list_files',
+      description: 'List directories and files in one allowed directory on the Android phone (default /sdcard). Use it to locate a file before android_pull_file. Only regular files can be transferred; symbolic links are listed but rejected.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          path: { type: 'string', description: 'Absolute phone directory under an allowed root; defaults to /sdcard.' },
+          includeHidden: { type: 'boolean', description: 'Include dot-prefixed hidden entries. Defaults to false.' },
+        },
+      },
+      timeoutMs: 90_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (!transfers) throw new Error('file transfer service is unavailable')
+        const path = args.path === undefined ? '/sdcard' : requireString(args.path, 'path')
+        return transfers.listFiles({
+          path,
+          includeHidden: args.includeHidden === true,
+        }, { signal: exec.signal })
       },
     }),
   ]

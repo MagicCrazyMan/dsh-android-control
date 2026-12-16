@@ -3,7 +3,7 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
-- 11 个 `android_*` 工具 + 内置 `android-control` skill
+- 14 个 `android_*` 工具 + 内置 `android-control` skill
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
   无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码）与图片流（MJPEG）、点击/拖拽回控
@@ -25,7 +25,9 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   cordis.patch.yml      bundle 入口
   lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
-  lib/tools.js          11 个模型工具的 schema 与实现
+  lib/tools.js          14 个模型工具的 schema 与实现
+  lib/files.js          文件传输引擎：路径限制、按设备排队、原子推拉
+  lib/file-routes.js    面板文件接口：目录列表、流式上传/下载
   lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
   lib/scrcpy.js         低延迟 H.264 流（scrcpy-server 生命周期与协议解析）
   assets/               随包分发的 scrcpy-server v5.0.1（Apache-2.0）
@@ -110,6 +112,9 @@ CHANGELOG.md
 | `android_app` | 启动 / 停止 / 列出应用、查询前台 Activity |
 | `android_screen` | wake / sleep / unlock / stay-awake / brightness / headless / restore |
 | `android_shell` | 原始 adb shell 逃生舱（可在配置中关闭） |
+| `android_push_file` | 将 Session 工作区内一个普通文件复制到手机（默认不覆盖已存在目标） |
+| `android_pull_file` | 将手机上一个普通文件复制到 Session 工作区（默认下载到工作区内、同目录重名不覆盖） |
+| `android_list_files` | 列出手机允许目录（默认 `/sdcard`），定位要拉取的文件 |
 
 ## 实时画面面板
 
@@ -119,8 +124,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   canvas，最高 60 fps、静止画面约 10 fps
 - **图片流**：切到 MJPEG（2–3 fps，WebCodecs 不可用时自动回退）
 - **底部工具栏**：从左到右依次为回控、输入框、虚拟键盘、切换视频流（或图片流）、
-  刷新视频流、详细信息（打开独立浮窗）、唤醒；全部是图标按钮，悬停显示提示，窄面板
-  自动换行
+  刷新视频流、文件传输（打开独立浮窗）、详细信息（打开独立浮窗）、唤醒；全部是图标
+  按钮，悬停显示提示，窄面板自动换行
 - **输入**：底栏「输入框」图标按钮打开输入条；点击画面命中输入框时会自动弹出输入条。
   输入条打开时先读取手机当前输入框内容并填入（密码框不载入），光标移到末尾；
   同步采用“完整目标文本 + 单调 revision”：客户端串行只发最新状态，Host 按上次
@@ -202,6 +207,31 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   位置反推按钮位置；面板尺寸变化（首帧到达、切换视图）会自动重新摆放，避免被视口
   裁掉；详细信息浮窗可拖动标题栏，位置独立记忆。
 
+### 文件传输
+
+面板底栏的文件夹按钮打开独立的「文件传输」浮窗（可拖动、记住位置，与键盘/详情一样
+在收起主面板、关闭浮窗或切换设备时关闭）：
+
+- **浏览手机目录**：默认从 `/sdcard` 开始，支持上一级、面包屑、根目录切换
+  （`/sdcard` 与 `/data/local/tmp`）、显示隐藏文件、刷新；目录按目录优先排序，文件显示
+  大小/时间。符号链接与特殊文件只展示、不可传输，超出 5000 项的目录会截断提示。
+- **上传**：点击「选择文件」多选或把文件拖入浮窗，按队列上传到当前目录。浏览器先显示
+  上传到宿主的百分比，随后显示「写入手机…」（adb 阶段不伪造百分比）；手机已有同名
+  文件时在该项上选择「覆盖 / 跳过」，支持取消、重试与移除。文件浮窗打开期间会在捕获
+  阶段接管外部文件拖拽：拖到浮窗内才会上传，拖到页面其他位置会被忽略，不会触发 DSH
+  会话的拖放遮罩，也不会把文件同时附加到当前会话；关闭浮窗后恢复 DSH 原有拖拽行为。
+- **下载**：文件行右侧下载按钮。支持 `showSaveFilePicker` 的 Chromium/Edge（HTTPS）
+  会先选择保存位置，再流式写盘并显示进度/取消；不支持时退回内存 `Blob` 下载，超过
+  256 MiB 会提示使用支持流式写盘的浏览器。
+- **取消与清理**：关闭浮窗、收起主面板或切换设备会中止面板排队/进行中的传输；Host
+  先写临时文件、校验字节数后再原子改名，失败/取消不会留下半截目标文件。面板关闭
+  传输时通过 HTTP 连接关闭触发取消，远端临时文件（`.dsh-part-*`）会被清理。
+- **Agent 工具**：`android_push_file` / `android_pull_file` / `android_list_files`。
+  远程路径必须在 `fileRoots` 内（默认 `/sdcard`、`/data/local/tmp`），本机路径必须
+  在 Session 工作区内；仅普通文件，不能传输整个目录（请先打包）、不删除、不重命名、
+  不自动安装 APK。覆盖已有文件默认关闭，开启前应先征得用户同意。传输启动时固定当前
+  设备序列号，运行期间切换活动设备不会串机；按设备独占排队，不阻塞截图、镜像与回控。
+
 实现细节见 [docs/architecture.md](docs/architecture.md)。
 
 ## Skill
@@ -214,6 +244,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 - 中文输入与 ADBKeyboard 的行为
 - 锁屏 / `locked: true` / 息屏 / headless 的处理
 - 应用与 intent 操作，`android_shell` 的边界
+- 文件传输的目录/根目录限制、工作区约束、覆盖前确认与取消清理
 - FLAG_SECURE、多点触控等限制
 - 安全边界（支付、发消息、卸载、关闭开发者选项前必须确认）
 
@@ -236,14 +267,23 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   "tcpipPort": 5555,
   "scrcpyMaxSize": 1080,
   "scrcpyBitRate": 8000000,
-  "scrcpyMaxFps": 60
+  "scrcpyMaxFps": 60,
+  "fileRoots": ["/sdcard", "/data/local/tmp"],
+  "transferMaxBytes": 2147483648,
+  "transferTimeoutMs": 1800000
 }
 ```
 
 环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
 
 运行状态（每台手机记忆的无线端点 `endpoints`、最近端点、无线兜底结果、镜像首帧编码信息）
-保存在 `${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。
+保存在 `${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。文件传输的宿主
+临时文件位于 `${DSH_HOME}/android-control/transfers/`（启动时清理、每次结束后删除）。
+
+文件传输配置：`fileRoots` 是允许浏览/写入的手机根目录（默认 `/sdcard` 与
+`/data/local/tmp`）；`transferMaxBytes` 是单文件上限（默认 2 GiB）；`transferTimeoutMs`
+是单次 adb 传输超时（默认 30 分钟）。实际部署若经反向代理，还需代理允许相应请求体大小，
+超限时服务端返回 413。
 
 ## 实测数据（OnePlus 8T / ColorOS 14）
 
@@ -257,6 +297,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | adb server 重启 → 两台手机无线恢复（按身份记忆的端点） | ≈2 s，下一轮 `maintain` |
 | 镜像帧（MJPEG 回退） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
 | 视频流（scrcpy H.264/H.265） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
+| 文件目录列表（USB，`/sdcard` 154 项） | 优化前 ≈13 s（逐项 `stat`）→ 优化后 0.12 s（预热）/ 0.22 s（首次） |
 
 ## 已知限制
 
@@ -284,6 +325,11 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则自动回退 MJPEG。
 - **真息屏采集仍未实现**：scrcpy 的 `power_off` 模式可以关屏继续编码，但目前插件
   只做了镜像；息屏时画面仍会中断。
+- **文件传输仅支持普通文件**：不支持上传/下载整个目录、断点续传、删除、重命名或新建
+  目录；目标父目录必须已存在。只能访问 shell 用户可读写的 `fileRoots`，不支持
+  `/data/data`、SAF `content://` URI 或云盘；符号链接不可传输。Agent 工具的本机路径
+  限制在 Session 工作区内。File System Access API 不可用时下载会退化为内存 `Blob`，
+  超过 256 MiB 会拒绝并提示更换浏览器。adb 阶段没有精确进度百分比。
 
 ## 故障排查
 

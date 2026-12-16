@@ -109,6 +109,12 @@ const DEFAULT_CONFIG = {
   scrcpyBitRate: 8_000_000,
   /** H.264 capture frame rate cap. */
   scrcpyMaxFps: 60,
+  /** Remote directories the file transfer feature may browse/write (absolute paths). */
+  fileRoots: ['/sdcard', '/data/local/tmp'],
+  /** Maximum bytes for one file transfer (upload or download), default 2 GiB. */
+  transferMaxBytes: 2 * 1024 * 1024 * 1024,
+  /** Abort one adb file transfer after this many milliseconds, default 30 minutes. */
+  transferTimeoutMs: 30 * 60_000,
   /** Verbose diagnostics (stream.log, client stage reports). Off by default. */
   debug: false,
 }

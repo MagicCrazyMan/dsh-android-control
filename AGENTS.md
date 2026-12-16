@@ -7,7 +7,7 @@
 DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-Fi）控制一台
 真实 Android 手机，并提供 Web 实时画面面板。
 
-- 11 个 `android_*` 工具 + 内置 `android-control` skill；
+- 14 个 `android_*` 工具 + 内置 `android-control` skill（含文件传输）；
 - 无 root，手机端不常驻 agent（临时用 `app_process` 跑 scrcpy-server）；
 - 面板：WebSocket H.264/H.265 视频流 + MJPEG 图片流，点击/拖拽回控；
 - 已在 OnePlus 8T（Android 14 / ColorOS）上验证。
@@ -19,9 +19,11 @@ plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   index.js        工具/skill/路由注册、镜像与设备信息接口
   client.js       Web 面板（shell.overlay 槽，图标内联）
   lib/device.js   连接管理 + 截图/输入/UI 等设备原语
+  lib/files.js    文件传输引擎（根目录限制、队列、原子推拉）
+  lib/file-routes.js 面板文件列表/上传/下载路由
   lib/scrcpy.js   scrcpy-server 生命周期 + 视频协议解析
   lib/live.js     MJPEG 采集循环（图片流/回退）
-  lib/tools.js    11 个工具定义
+  lib/tools.js    14 个工具定义
   lib/skill.md    模型侧技能说明（运行时注册）
   assets/         scrcpy-server 5.0.1（Apache-2.0）
 docs/              architecture.md / development.md
@@ -31,7 +33,8 @@ tools/             开发冒烟脚本（不参与运行时）
 ## 常用命令
 
 ```bash
-node tools/validate.mjs                        # 校验 11 个工具定义
+node tools/validate.mjs                        # 校验 14 个工具定义
+node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
 node --check plugin/index.js                   # 语法检查（client/lib 同理）
 ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 node tools/smoke.mjs   # 冒烟（沙箱内需此 env）
 ```

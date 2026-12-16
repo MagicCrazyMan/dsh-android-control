@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
      * 66-68 keeps them clear of the host chrome scale (60/65/70/71) if the
      * slot is ever portalled to the document body.
      */
-    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68 })
+    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
     const CLIENT_VERSION = '0.14.0'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
@@ -871,6 +871,104 @@ window.__ModuleLoader__.load({
   line-height: 1.5;
 }
 .dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }
+.dsh-android-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 0;
+}
+.dsh-android-files-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+.dsh-android-files-crumb {
+  flex: 0 0 auto !important;
+  width: auto !important;
+  min-height: 20px !important;
+  padding: 1px 3px !important;
+  font-size: var(--ac-font-caption) !important;
+}
+.dsh-android-files-root {
+  flex: 0 1 112px;
+  min-width: 78px;
+  padding: 2px 4px;
+  font-size: var(--ac-font-caption);
+}
+.dsh-android-files-list {
+  margin-top: 6px;
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-control-bg);
+  padding: 2px;
+}
+.dsh-android-file-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 4px;
+  border-radius: var(--ac-radius-xs);
+  font-size: var(--ac-font-small);
+  line-height: 1.4;
+}
+.dsh-android-file-row:hover { background: var(--ac-hover); }
+.dsh-android-file-row.is-disabled { opacity: 0.5; }
+.dsh-android-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }
+.dsh-android-drop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 7px 8px;
+  border: 1px dashed var(--ac-border-strong);
+  border-radius: var(--ac-radius-sm);
+  color: var(--ac-text-secondary);
+  font-size: var(--ac-font-caption);
+  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }
+.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }
+.dsh-android-job {
+  margin-top: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-xs);
+  background: var(--ac-control-bg);
+  font-size: var(--ac-font-caption);
+}
+.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }
+.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }
+.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }
+.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }
+.dsh-android-job-status.is-conflict { color: var(--ac-warn); }
+.dsh-android-progress {
+  position: relative;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--ac-border);
+  overflow: hidden;
+}
+.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }
+.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }
+@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }
 .dsh-android-secure {
   position: absolute;
   left: 6px;
@@ -907,7 +1005,8 @@ window.__ModuleLoader__.load({
     transition: none;
   }
   .dsh-android-fab:active { transform: none; }
-  .dsh-android-spinner { animation: none; }
+  .dsh-android-spinner,
+  .dsh-android-progress.is-indeterminate > div { animation: none; }
 }
 `
 
@@ -1007,6 +1106,23 @@ window.__ModuleLoader__.load({
         ['path', { d: 'M12 4v16' }],
         ['path', { d: 'M4 7V4h16v3' }],
         ['path', { d: 'M9 20h6' }],
+      ],
+      folder: [
+        ['path', { d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' }],
+      ],
+      file: [
+        ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+        ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+      ],
+      download: [
+        ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+        ['path', { d: 'm7 10 5 5 5-5' }],
+        ['path', { d: 'M12 15V3' }],
+      ],
+      upload: [
+        ['path', { d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4' }],
+        ['path', { d: 'm17 8-5-5-5 5' }],
+        ['path', { d: 'M12 3v12' }],
       ],
       x: [
         ['path', { d: 'M18 6 6 18' }],
@@ -1382,6 +1498,82 @@ window.__ModuleLoader__.load({
       const [, forceRender] = React.useState(0)
       React.useEffect(() => detailsUi.subscribe(() => forceRender(value => value + 1)), [])
       return detailsUi
+    }
+
+    const FILES_POS_KEY = 'dsh-android-control-files-pos'
+    const FILES_WIDTH = 328
+    const BLOB_DOWNLOAD_LIMIT = 256 * 1024 * 1024
+    const FILES_LIST_URL = '/android/files/list'
+    const FILES_UPLOAD_URL = '/android/files/upload'
+    const FILES_DOWNLOAD_URL = '/android/files/download'
+
+    /** Cross-window state bridge: file transfer window data and actions. */
+    const filesUi = {
+      state: {
+        filesOpen: false,
+        mode: MODE.loading,
+        deviceLabel: '未连接',
+        serial: null,
+        panelBounds: null,
+      },
+      actions: {},
+      listeners: new Set(),
+      setState(patch) {
+        let changed = false
+        for (const key of Object.keys(patch)) {
+          if (filesUi.state[key] !== patch[key]) {
+            filesUi.state[key] = patch[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          for (const listener of filesUi.listeners) listener()
+        }
+      },
+      subscribe(listener) {
+        filesUi.listeners.add(listener)
+        return () => { filesUi.listeners.delete(listener) }
+      },
+    }
+
+    function useFilesUi() {
+      const [, forceRender] = React.useState(0)
+      React.useEffect(() => filesUi.subscribe(() => forceRender(value => value + 1)), [])
+      return filesUi
+    }
+
+    function formatBytes(value) {
+      const bytes = Number(value)
+      if (!Number.isFinite(bytes) || bytes < 0) return '—'
+      if (bytes < 1024) return `${bytes} B`
+      const units = ['KB', 'MB', 'GB', 'TB']
+      let size = bytes / 1024
+      let index = 0
+      while (size >= 1024 && index < units.length - 1) {
+        size /= 1024
+        index += 1
+      }
+      return `${size >= 100 ? Math.round(size) : size.toFixed(1)} ${units[index]}`
+    }
+
+    function formatFileTime(ms) {
+      if (!Number.isFinite(ms) || ms <= 0) return ''
+      const date = new Date(ms)
+      const pad = value => String(value).padStart(2, '0')
+      return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+    }
+
+    function isAbortError(error) {
+      return error?.name === 'AbortError' || error?.code === 'ABORTED' || error?.code === 'ERR_CANCELED'
+    }
+
+    async function readErrorResponse(response) {
+      let body = {}
+      try { body = await response.json() } catch { /* non-JSON error */ }
+      const error = new Error(typeof body.message === 'string' && body.message !== '' ? body.message : `请求失败（HTTP ${response.status}）`)
+      error.code = body.code
+      error.status = response.status
+      return error
     }
 
     function InputBarView(props) {
@@ -2271,6 +2463,707 @@ window.__ModuleLoader__.load({
       )
     }
 
+
+    function AndroidFiles() {
+      const ui = useFilesUi()
+      const state = ui.state
+      const actions = ui.actions ?? {}
+      const [position, setPosition] = React.useState(() => readPosition(FILES_POS_KEY))
+      const [, setViewportTick] = React.useState(0)
+      const windowRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+      const fileInputRef = React.useRef(null)
+      const [listingPath, setListingPath] = React.useState('')
+      const [parent, setParent] = React.useState(null)
+      const [roots, setRoots] = React.useState([])
+      const [entries, setEntries] = React.useState([])
+      const [truncated, setTruncated] = React.useState(false)
+      const [loading, setLoading] = React.useState(false)
+      const [listError, setListError] = React.useState('')
+      const [includeHidden, setIncludeHidden] = React.useState(false)
+      const [jobs, setJobs] = React.useState([])
+      const [notice, setNotice] = React.useState('')
+      const [dragActive, setDragActive] = React.useState(false)
+      const listSeqRef = React.useRef(0)
+      const listAbortRef = React.useRef(null)
+      const includeHiddenRef = React.useRef(false)
+      const viewRef = React.useRef({ path: '', includeHidden: false })
+      const controllersRef = React.useRef(new Map())
+      const jobSeqRef = React.useRef(0)
+      const enqueueUploadsRef = React.useRef(null)
+      viewRef.current = { path: listingPath, includeHidden }
+
+      React.useEffect(() => {
+        const onResize = () => setViewportTick(value => value + 1)
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      React.useEffect(() => () => {
+        listSeqRef.current += 1
+        listAbortRef.current?.abort()
+        for (const controller of controllersRef.current.values()) controller.abort()
+        controllersRef.current.clear()
+      }, [])
+
+      const updateJob = React.useCallback((id, patch) => {
+        setJobs(previous => previous.map(job => (job.id === id ? { ...job, ...patch } : job)))
+      }, [])
+
+      const loadDirectory = React.useCallback(async (path, hidden) => {
+        const seq = ++listSeqRef.current
+        listAbortRef.current?.abort()
+        const controller = new AbortController()
+        listAbortRef.current = controller
+        setLoading(true)
+        setListError('')
+        try {
+          const response = await fetch(FILES_LIST_URL, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ path, includeHidden: hidden }),
+            cache: 'no-store',
+            signal: controller.signal,
+          })
+          if (!response.ok) throw await readErrorResponse(response)
+          const body = await response.json()
+          if (seq !== listSeqRef.current) return
+          setListingPath(typeof body.path === 'string' ? body.path : path)
+          setParent(typeof body.parent === 'string' ? body.parent : null)
+          setRoots(Array.isArray(body.roots) ? body.roots : [])
+          setEntries(Array.isArray(body.entries) ? body.entries : [])
+          setTruncated(body.truncated === true)
+        } catch (error) {
+          if (seq !== listSeqRef.current || isAbortError(error)) return
+          setListError(error?.message || String(error))
+        } finally {
+          if (seq === listSeqRef.current) setLoading(false)
+        }
+      }, [])
+
+      React.useEffect(() => {
+        if (!state.filesOpen || state.mode !== MODE.ready) {
+          listSeqRef.current += 1
+          listAbortRef.current?.abort()
+          for (const controller of controllersRef.current.values()) controller.abort()
+          controllersRef.current.clear()
+          setJobs([])
+          setListingPath('')
+          setParent(null)
+          setRoots([])
+          setEntries([])
+          setTruncated(false)
+          setLoading(false)
+          setListError('')
+          setNotice('')
+          setDragActive(false)
+          return
+        }
+        setListingPath('')
+        setParent(null)
+        setRoots([])
+        setEntries([])
+        setTruncated(false)
+        setListError('')
+        setNotice('')
+        setIncludeHidden(false)
+        includeHiddenRef.current = false
+        setDragActive(false)
+        void loadDirectory('/sdcard', false)
+      }, [state.filesOpen, state.mode, state.serial, loadDirectory])
+
+      const runUploadJob = React.useCallback((job, controller) => new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        let settled = false
+        const finish = (fn, value) => {
+          if (settled) return
+          settled = true
+          controller.signal.removeEventListener('abort', onAbort)
+          fn(value)
+        }
+        const onAbort = () => {
+          try { xhr.abort() } catch { /* already finished */ }
+        }
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+        if (controller.signal.aborted) {
+          reject(Object.assign(new Error('已取消'), { code: 'ABORTED' }))
+          return
+        }
+        try {
+          const url = `${FILES_UPLOAD_URL}?dir=${encodeURIComponent(job.dir)}&name=${encodeURIComponent(job.name)}&overwrite=${job.overwrite ? 1 : 0}`
+          xhr.open('POST', url)
+          xhr.responseType = 'text'
+          let lastProgress = 0
+          xhr.upload.onprogress = (event) => {
+            if (!event.lengthComputable) return
+            const writing = event.loaded >= event.total
+            const now = Date.now()
+            if (!writing && now - lastProgress < 80) return
+            lastProgress = now
+            updateJob(job.id, { phase: writing ? 'writing' : 'sending', loaded: event.loaded, total: event.total })
+          }
+          xhr.onload = () => {
+            let body = {}
+            try { body = JSON.parse(xhr.responseText) } catch { /* non-JSON error */ }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              finish(resolve, body)
+              return
+            }
+            const error = new Error(typeof body.message === 'string' && body.message !== '' ? body.message : `上传失败（HTTP ${xhr.status}）`)
+            error.code = body.code
+            error.status = xhr.status
+            finish(reject, error)
+          }
+          xhr.onerror = () => finish(reject, Object.assign(new Error('上传连接中断'), { code: 'NETWORK' }))
+          xhr.onabort = () => finish(reject, Object.assign(new Error('已取消'), { code: 'ABORTED' }))
+          xhr.ontimeout = () => finish(reject, Object.assign(new Error('上传超时'), { code: 'TIMEOUT' }))
+          xhr.send(job.file)
+        } catch (error) {
+          finish(reject, error)
+        }
+      }), [updateJob])
+
+      const runDownloadJob = React.useCallback(async (job, controller) => {
+        const response = await fetch(FILES_DOWNLOAD_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ path: job.remotePath }),
+          cache: 'no-store',
+          signal: controller.signal,
+        })
+        if (!response.ok) throw await readErrorResponse(response)
+        const headerLength = Number(response.headers.get('content-length'))
+        const expected = Number.isFinite(headerLength) && headerLength >= 0 ? headerLength : (job.size || 0)
+        const handle = job.handle ?? null
+        if (!handle && expected > BLOB_DOWNLOAD_LIMIT) {
+          await response.body?.cancel?.().catch(() => {})
+          const error = new Error(`文件超过 ${formatBytes(BLOB_DOWNLOAD_LIMIT)}，当前浏览器不支持流式写盘；请使用支持“另存为”的 Chromium/Edge（HTTPS）下载`)
+          error.code = 'TOO_LARGE'
+          throw error
+        }
+        if (!response.body || typeof response.body.getReader !== 'function') {
+          throw new Error('浏览器不支持流式下载')
+        }
+        const reader = response.body.getReader()
+        updateJob(job.id, { phase: 'downloading', loaded: 0, total: expected })
+        let loaded = 0
+        let lastProgress = 0
+        const progress = (force) => {
+          const now = Date.now()
+          if (!force && now - lastProgress < 80) return
+          lastProgress = now
+          updateJob(job.id, { loaded, total: expected || loaded })
+        }
+        if (handle) {
+          const writable = await handle.createWritable()
+          try {
+            for (;;) {
+              const { done, value } = await reader.read()
+              if (done) break
+              await writable.write(value)
+              loaded += value.length
+              progress(false)
+              if (controller.signal.aborted) throw Object.assign(new Error('已取消'), { code: 'ABORTED' })
+            }
+            await writable.close()
+          } catch (error) {
+            try { await writable.abort() } catch { /* ignore */ }
+            throw error
+          }
+        } else {
+          const chunks = []
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            chunks.push(value)
+            loaded += value.length
+            progress(false)
+            if (loaded > BLOB_DOWNLOAD_LIMIT) {
+              await reader.cancel().catch(() => {})
+              const error = new Error(`文件超过 ${formatBytes(BLOB_DOWNLOAD_LIMIT)}，浏览器内存下载受限`)
+              error.code = 'TOO_LARGE'
+              throw error
+            }
+          }
+          const blob = new Blob(chunks, { type: 'application/octet-stream' })
+          const url = URL.createObjectURL(blob)
+          const anchor = document.createElement('a')
+          anchor.href = url
+          anchor.download = job.name
+          anchor.style.display = 'none'
+          document.body.appendChild(anchor)
+          anchor.click()
+          anchor.remove()
+          setTimeout(() => URL.revokeObjectURL(url), 60_000)
+        }
+        progress(true)
+        return { bytes: loaded }
+      }, [updateJob])
+
+      React.useEffect(() => {
+        if (!state.filesOpen || state.mode !== MODE.ready) return
+        if (jobs.some(job => job.status === 'running')) return
+        const next = jobs.find(job => job.status === 'queued')
+        if (!next) return
+        const controller = new AbortController()
+        controllersRef.current.set(next.id, controller)
+        updateJob(next.id, {
+          status: 'running',
+          phase: next.kind === 'upload' ? 'sending' : 'reading',
+          loaded: 0,
+          error: '',
+        })
+        const promise = next.kind === 'upload'
+          ? runUploadJob(next, controller)
+          : runDownloadJob(next, controller)
+        promise.then((result) => {
+          if (controller.signal.aborted) {
+            updateJob(next.id, { status: 'cancelled', phase: '', error: '' })
+            return
+          }
+          updateJob(next.id, {
+            status: 'done',
+            phase: 'done',
+            loaded: result?.bytes ?? next.size ?? 0,
+            total: result?.bytes ?? next.size ?? 0,
+            error: '',
+          })
+          if (next.kind === 'upload' && viewRef.current.path === next.dir) {
+            void loadDirectory(next.dir, viewRef.current.includeHidden)
+          }
+        }).catch((error) => {
+          if (error?.code === 'ALREADY_EXISTS' || error?.status === 409) {
+            updateJob(next.id, { status: 'conflict', phase: '', error: error.message })
+          } else if (controller.signal.aborted || isAbortError(error)) {
+            updateJob(next.id, { status: 'cancelled', phase: '', error: '' })
+          } else {
+            updateJob(next.id, { status: 'error', phase: '', error: error?.message || String(error) })
+          }
+        }).finally(() => {
+          controllersRef.current.delete(next.id)
+        })
+      }, [jobs, state.filesOpen, state.mode, runUploadJob, runDownloadJob, updateJob, loadDirectory])
+
+      const enqueueUploads = (files, dir) => {
+        const list = Array.from(files).filter(file => file && typeof file.name === 'string' && file.name !== '')
+        if (list.length === 0) return
+        if (!dir) {
+          setNotice('目录尚未就绪，请稍后再上传')
+          return
+        }
+        setNotice('')
+        const added = list.map(file => ({
+          id: `job-${Date.now()}-${++jobSeqRef.current}`,
+          kind: 'upload',
+          name: file.name,
+          size: file.size,
+          file,
+          dir,
+          overwrite: false,
+          status: 'queued',
+          phase: 'waiting',
+          loaded: 0,
+          total: file.size,
+          error: '',
+        }))
+        setJobs(previous => [...previous, ...added])
+      }
+      enqueueUploadsRef.current = enqueueUploads
+
+      // The host's session composer listens for file drops on `document` in the
+      // bubble phase and shows a full-page invitation mask. While this window is
+      // open, claim external file drags during capture so the mask never appears
+      // and a drop cannot attach a second copy to the session composer. Events
+      // outside the window are neutralized; closing the window restores normal
+      // host drop behavior.
+      React.useEffect(() => {
+        if (!state.filesOpen || state.mode !== MODE.ready) return undefined
+        const onFileDrag = (event) => {
+          const dataTransfer = event.dataTransfer
+          if (dataTransfer === null) return
+          if (!Array.from(dataTransfer.types ?? []).includes('Files')) return
+          const dialog = windowRef.current
+          if (dialog === null) return
+          const target = event.target
+          const inside = target instanceof Node && dialog.contains(target)
+          event.stopImmediatePropagation()
+          if (event.type === 'dragenter' || event.type === 'dragover') {
+            event.preventDefault()
+            if (inside) {
+              if (event.type === 'dragover') dataTransfer.dropEffect = 'copy'
+              setDragActive(true)
+            } else {
+              dataTransfer.dropEffect = 'none'
+              setDragActive(false)
+            }
+            return
+          }
+          if (event.type === 'dragleave') {
+            const related = event.relatedTarget
+            const leftWindow = !(related instanceof Node && dialog.contains(related))
+              || event.clientX <= 0 || event.clientY <= 0
+              || event.clientX >= window.innerWidth || event.clientY >= window.innerHeight
+            if (inside && leftWindow) setDragActive(false)
+            return
+          }
+          if (event.type === 'drop') {
+            event.preventDefault()
+            setDragActive(false)
+            if (!inside) return
+            const files = []
+            let skippedDir = false
+            const items = dataTransfer.items
+            if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === 'function') {
+              for (const item of Array.from(items)) {
+                if (item.kind !== 'file') continue
+                const entry = item.webkitGetAsEntry?.()
+                if (entry?.isDirectory === true) {
+                  skippedDir = true
+                  continue
+                }
+                const file = item.getAsFile()
+                if (file) files.push(file)
+              }
+            } else if (dataTransfer.files) {
+              files.push(...Array.from(dataTransfer.files))
+            }
+            if (skippedDir) setNotice('暂不支持上传文件夹，请先打包为 zip')
+            if (files.length > 0) enqueueUploadsRef.current?.(files, viewRef.current.path)
+          }
+        }
+        document.addEventListener('dragenter', onFileDrag, true)
+        document.addEventListener('dragover', onFileDrag, true)
+        document.addEventListener('dragleave', onFileDrag, true)
+        document.addEventListener('drop', onFileDrag, true)
+        return () => {
+          document.removeEventListener('dragenter', onFileDrag, true)
+          document.removeEventListener('dragover', onFileDrag, true)
+          document.removeEventListener('dragleave', onFileDrag, true)
+          document.removeEventListener('drop', onFileDrag, true)
+          setDragActive(false)
+        }
+      }, [state.filesOpen, state.mode])
+
+      const beginDownload = async (entry) => {
+        let handle = null
+        if (typeof window.showSaveFilePicker === 'function') {
+          try {
+            handle = await window.showSaveFilePicker({ suggestedName: entry.name })
+          } catch (error) {
+            if (error?.name === 'AbortError') return
+            handle = null
+          }
+        }
+        const job = {
+          id: `job-${Date.now()}-${++jobSeqRef.current}`,
+          kind: 'download',
+          name: entry.name,
+          size: entry.size,
+          remotePath: entry.path,
+          handle,
+          status: 'queued',
+          phase: 'waiting',
+          loaded: 0,
+          total: entry.size,
+          error: '',
+        }
+        setJobs(previous => [...previous, job])
+      }
+
+      const cancelJob = (id) => {
+        const controller = controllersRef.current.get(id)
+        if (controller) controller.abort()
+        else updateJob(id, { status: 'cancelled', phase: '', error: '' })
+      }
+
+      const retryJob = (id) => {
+        updateJob(id, { status: 'queued', phase: 'waiting', loaded: 0, error: '' })
+      }
+
+      const overwriteJob = (id) => {
+        updateJob(id, { overwrite: true, status: 'queued', phase: 'waiting', loaded: 0, error: '' })
+      }
+
+      const dismissJob = (id) => {
+        const controller = controllersRef.current.get(id)
+        if (controller) controller.abort()
+        setJobs(previous => previous.filter(job => job.id !== id))
+      }
+
+      if (!state.filesOpen || state.mode !== MODE.ready) return null
+
+      const width = Math.min(FILES_WIDTH, Math.max(220, window.innerWidth - 16))
+      const effectivePosition = position ?? detailsDefaultPosition(width, 480, state.panelBounds)
+      const onHeaderPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const target = event.target
+        if (target instanceof Element && target.closest('button') !== null) return
+        const rect = windowRef.current?.getBoundingClientRect()
+        if (!rect) return
+        dragRef.current = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          moved: false,
+        }
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        event.preventDefault()
+      }
+      const onHeaderPointerMove = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const height = windowRef.current?.offsetHeight ?? 480
+        const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height)
+        drag.moved = true
+        setPosition(next)
+      }
+      const onHeaderPointerUp = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (drag.moved) {
+          const height = windowRef.current?.offsetHeight ?? 480
+          const rect = windowRef.current?.getBoundingClientRect()
+          if (rect) storePosition(FILES_POS_KEY, clampPosition(rect.left, rect.top, width, height))
+        }
+      }
+
+      const rootPrefix = roots
+        .filter(root => listingPath === root || listingPath.startsWith(`${root}/`))
+        .sort((a, b) => b.length - a.length)[0] ?? ''
+      const crumbs = []
+      if (rootPrefix !== '') {
+        crumbs.push({ label: rootPrefix, path: rootPrefix })
+        let accumulated = rootPrefix
+        const rest = listingPath.slice(rootPrefix.length).replace(/^\/+/, '')
+        for (const part of rest.split('/').filter(Boolean)) {
+          accumulated = `${accumulated}/${part}`
+          crumbs.push({ label: part, path: accumulated })
+        }
+      }
+      const navigate = (path) => {
+        if (loading) return
+        void loadDirectory(path, includeHidden)
+      }
+      const changeHidden = (next) => {
+        setIncludeHidden(next)
+        includeHiddenRef.current = next
+        if (listingPath) void loadDirectory(listingPath, next)
+      }
+
+      const jobStatusText = (job) => {
+        if (job.status === 'queued') return '等待中'
+        if (job.status === 'conflict') return '手机已存在同名文件'
+        if (job.status === 'done') return `已完成 · ${formatBytes(job.loaded ?? job.size)}`
+        if (job.status === 'cancelled') return '已取消'
+        if (job.status === 'error') return job.error || '失败'
+        const percent = job.total > 0 && job.loaded > 0 ? Math.min(100, Math.round((job.loaded / job.total) * 100)) : null
+        if (job.kind === 'upload') {
+          if (job.phase === 'writing') return '写入手机…'
+          return percent === null ? '上传到宿主…' : `上传到宿主 ${percent}%`
+        }
+        if (job.phase === 'reading') return '从手机读取…'
+        return percent === null ? '下载到电脑…' : `下载到电脑 ${percent}%`
+      }
+
+      const renderJob = (job) => {
+        const active = job.status === 'queued' || job.status === 'running'
+        const percent = job.total > 0 && job.loaded > 0 ? Math.min(100, Math.round((job.loaded / job.total) * 100)) : null
+        const indeterminate = job.status === 'running'
+          && (job.phase === 'reading' || job.phase === 'writing' || percent === null)
+        const statusClass = job.status === 'error' ? ' is-error' : job.status === 'conflict' ? ' is-conflict' : ''
+        return h('div', { key: job.id, className: 'dsh-android-job' },
+          h('div', { className: 'dsh-android-job-head' },
+            h(UiIcon, { name: job.kind === 'upload' ? 'upload' : 'download', size: 12 }),
+            h('span', { className: 'dsh-android-file-name', title: job.name }, job.name),
+            h('span', { className: `dsh-android-job-status${statusClass}`, title: jobStatusText(job) }, jobStatusText(job)),
+          ),
+          job.status === 'running'
+            ? h('div', { className: `dsh-android-progress${indeterminate ? ' is-indeterminate' : ''}` },
+              indeterminate
+                ? h('div')
+                : h('div', { style: { width: `${percent ?? 0}%` } }))
+            : null,
+          h('div', { className: 'dsh-android-job-actions' },
+            active
+              ? h(Button, { variant: 'link', label: '取消', onClick: () => cancelJob(job.id) })
+              : job.status === 'conflict'
+                ? h(React.Fragment, null,
+                  h(Button, { variant: 'link', className: 'is-accent', label: '覆盖', onClick: () => overwriteJob(job.id) }),
+                  h(Button, { variant: 'link', label: '跳过', onClick: () => dismissJob(job.id) }))
+                : job.status === 'error' || job.status === 'cancelled'
+                  ? h(React.Fragment, null,
+                    h(Button, { variant: 'link', label: '重试', onClick: () => retryJob(job.id) }),
+                    h(Button, { variant: 'link', label: '移除', onClick: () => dismissJob(job.id) }))
+                  : h(Button, { variant: 'link', label: '移除', onClick: () => dismissJob(job.id) }),
+          ),
+        )
+      }
+
+      return h(Card, {
+        ref: windowRef,
+        role: 'dialog',
+        'aria-label': '文件传输',
+        style: { zIndex: Z_INDEX.files, width, ...floatingPosition(effectivePosition, width, 480) },
+      },
+        h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 4,
+            cursor: 'move',
+            touchAction: 'none',
+            userSelect: 'none',
+          },
+          onPointerDown: onHeaderPointerDown,
+          onPointerMove: onHeaderPointerMove,
+          onPointerUp: onHeaderPointerUp,
+          onPointerCancel: () => { dragRef.current = null },
+          onLostPointerCapture: () => { dragRef.current = null },
+        },
+          h(UiIcon, { name: 'folder', size: 14 }),
+          h('span', { style: { fontWeight: 600 } }, '文件传输'),
+          h('span', {
+            className: 'dsh-android-caption',
+            style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'right' },
+            title: state.serial ?? '',
+          }, state.deviceLabel),
+          h(IconButton, {
+            name: 'x',
+            title: '关闭文件传输浮窗',
+            ariaLabel: '关闭文件传输浮窗',
+            onClick: () => { if (typeof actions.closeFilesWindow === 'function') actions.closeFilesWindow() },
+          }),
+        ),
+        h('div', { className: 'dsh-android-files-bar' },
+          h(IconButton, {
+            name: 'arrow-left',
+            title: '上一级目录',
+            ariaLabel: '上一级目录',
+            disabled: parent === null || loading,
+            onClick: () => { if (parent !== null) navigate(parent) },
+          }),
+          roots.length > 1
+            ? h('select', {
+              className: 'dsh-android-input dsh-android-files-root',
+              value: rootPrefix,
+              'aria-label': '根目录',
+              disabled: loading,
+              onChange: (event) => {
+                if (event.target.value) navigate(event.target.value)
+              },
+            }, roots.map(root => h('option', { key: root, value: root }, root)))
+            : null,
+          h('div', { className: 'dsh-android-files-crumbs' },
+            crumbs.length === 0
+              ? h('span', { className: 'dsh-android-caption' }, loading ? '正在读取目录…' : '/sdcard')
+              : crumbs.map((crumb, index) => h(React.Fragment, { key: crumb.path },
+                index > 0 ? h('span', { className: 'dsh-android-caption' }, '/') : null,
+                h(Button, {
+                  variant: 'link',
+                  className: `dsh-android-files-crumb${crumb.path === listingPath ? ' is-accent' : ''}`,
+                  label: crumb.label,
+                  title: crumb.path,
+                  disabled: loading,
+                  onClick: () => navigate(crumb.path),
+                }))),
+          ),
+          h(IconButton, {
+            name: 'refresh',
+            title: '刷新目录',
+            ariaLabel: '刷新目录',
+            disabled: loading || listingPath === '',
+            onClick: () => { void loadDirectory(listingPath || '/sdcard', includeHidden) },
+          }),
+        ),
+        listError !== '' ? h('div', { className: 'dsh-android-caption dsh-android-danger', style: { marginTop: 4 } }, listError) : null,
+        notice !== '' ? h('div', { className: 'dsh-android-caption dsh-android-warn', style: { marginTop: 4 } }, notice) : null,
+        h('div', { className: 'dsh-android-files-list' },
+          entries.length === 0
+            ? h('div', { className: 'dsh-android-caption', style: { padding: 8, textAlign: 'center' } },
+              loading ? '正在读取目录…' : '此目录为空')
+            : entries.map(entry => {
+              if (entry.kind === 'dir') {
+                return h('button', {
+                  key: entry.path,
+                  type: 'button',
+                  className: 'dsh-android-file-row',
+                  style: { width: '100%', border: 0, background: 'transparent', color: 'inherit', fontFamily: 'inherit', cursor: 'pointer', textAlign: 'left' },
+                  title: entry.path,
+                  onClick: () => navigate(entry.path),
+                },
+                  h(UiIcon, { name: 'folder', size: 13 }),
+                  h('span', { className: 'dsh-android-file-name' }, entry.name),
+                  entry.mtimeMs > 0 ? h('span', { className: 'dsh-android-file-meta' }, formatFileTime(entry.mtimeMs)) : null,
+                )
+              }
+              if (entry.kind === 'file') {
+                return h('div', { key: entry.path, className: 'dsh-android-file-row' },
+                  h(UiIcon, { name: 'file', size: 13 }),
+                  h('span', { className: 'dsh-android-file-name', title: entry.path }, entry.name),
+                  h('span', { className: 'dsh-android-file-meta' }, formatBytes(entry.size)),
+                  h(IconButton, {
+                    name: 'download',
+                    size: 13,
+                    title: '下载到电脑',
+                    ariaLabel: `下载 ${entry.name}`,
+                    onClick: () => { void beginDownload(entry) },
+                  }),
+                )
+              }
+              return h('div', { key: entry.path, className: 'dsh-android-file-row is-disabled', title: entry.path },
+                h(UiIcon, { name: 'file', size: 13 }),
+                h('span', { className: 'dsh-android-file-name' }, entry.name),
+                h('span', { className: 'dsh-android-file-meta' }, entry.kind === 'symlink' ? '符号链接不可传输' : '不支持'),
+              )
+            }),
+        ),
+        truncated
+          ? h('div', { className: 'dsh-android-caption dsh-android-warn', style: { marginTop: 4 } }, `目录条目超过 ${entries.length} 项，仅显示前 ${entries.length} 项`)
+          : null,
+        h('div', { className: 'dsh-android-files-bar', style: { justifyContent: 'space-between', marginTop: 4 } },
+          h('label', { className: 'dsh-android-caption', style: { display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' } },
+            h('input', {
+              type: 'checkbox',
+              checked: includeHidden,
+              disabled: loading || listingPath === '',
+              onChange: (event) => changeHidden(event.target.checked),
+            }),
+            '显示隐藏文件',
+          ),
+          h('span', { className: 'dsh-android-caption' }, `${entries.length} 项`),
+        ),
+        h('div', { className: `dsh-android-drop${dragActive ? ' is-active' : ''}` },
+          h(UiIcon, { name: 'upload', size: 16 }),
+          h('span', { style: { flex: 1, minWidth: 0 } }, dragActive ? '松开以上传到当前目录' : '拖入文件到当前目录，或'),
+          h(Button, {
+            label: '选择文件',
+            disabled: listingPath === '' || loading,
+            onClick: () => fileInputRef.current?.click(),
+          }),
+          h('input', {
+            ref: fileInputRef,
+            type: 'file',
+            multiple: true,
+            style: { display: 'none' },
+            onChange: (event) => {
+              const files = event.target.files
+              if (files && files.length > 0) enqueueUploads(files, listingPath)
+              event.target.value = ''
+            },
+          }),
+        ),
+        jobs.length > 0
+          ? h('div', { className: 'dsh-android-files-jobs' },
+            h('div', { className: 'dsh-android-caption' },
+              `传输队列 · ${jobs.filter(job => job.status === 'queued' || job.status === 'running').length} 个进行中`),
+            jobs.map(renderJob),
+          )
+          : null,
+      )
+    }
+
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
       const [control, setControl] = React.useState(false)
@@ -2282,6 +3175,7 @@ window.__ModuleLoader__.load({
       const [gesture, setGesture] = React.useState(null)
       const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
       const [detailsOpen, setDetailsOpen] = React.useState(false)
+      const [filesOpen, setFilesOpen] = React.useState(false)
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
       const [inputLoading, setInputLoading] = React.useState(false)
@@ -2441,6 +3335,10 @@ window.__ModuleLoader__.load({
           if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
           if (!silent) setStatus(`已切换到 ${serial}`)
           storeDevice(serial)
+          if (filesUi.state.filesOpen) {
+            filesUi.setState({ filesOpen: false })
+            setFilesOpen(false)
+          }
           setMode(MODE.ready)
           setDeviceSwitcherOpen(false)
           setFrame(null)
@@ -3388,6 +4286,16 @@ window.__ModuleLoader__.load({
         else setDetailsOpen(true)
       }, [detailsOpen, closeDetailsWindow])
 
+      const closeFilesWindow = React.useCallback(() => {
+        filesUi.setState({ filesOpen: false })
+        setFilesOpen(false)
+      }, [])
+
+      const toggleFilesWindow = React.useCallback(() => {
+        if (filesOpen) closeFilesWindow()
+        else setFilesOpen(true)
+      }, [filesOpen, closeFilesWindow])
+
       React.useEffect(() => {
         keyboardUi.setState({
           keyboardOpen,
@@ -3426,14 +4334,14 @@ window.__ModuleLoader__.load({
       // Capture the panel's current screen bounds so the details window can
       // open beside it on first use (before the user drags it anywhere).
       React.useEffect(() => {
-        if (!detailsOpen) return
+        if (!detailsOpen && !filesOpen) return
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
-        detailsUi.setState({
-          panelBounds: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
-        })
-      }, [detailsOpen])
+        const bounds = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        if (detailsOpen) detailsUi.setState({ panelBounds: bounds })
+        if (filesOpen) filesUi.setState({ panelBounds: bounds })
+      }, [detailsOpen, filesOpen])
 
       React.useEffect(() => {
         detailsUi.setState({
@@ -3510,6 +4418,23 @@ window.__ModuleLoader__.load({
           },
         }
       }, [closeDetailsWindow, applyZoom, zoom, hevcSupported, codec, debugOn, stayAwakeOn, stayAwakeBusy])
+
+      React.useEffect(() => {
+        filesUi.setState({
+          filesOpen,
+          mode,
+          deviceLabel,
+          serial: activeDevice?.serial ?? null,
+        })
+      }, [filesOpen, mode, deviceLabel, activeDevice?.serial])
+
+      React.useEffect(() => {
+        filesUi.actions = { closeFilesWindow }
+      }, [closeFilesWindow])
+
+      React.useEffect(() => {
+        if (!open && filesOpen) closeFilesWindow()
+      }, [open, filesOpen, closeFilesWindow])
 
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
@@ -3856,6 +4781,7 @@ window.__ModuleLoader__.load({
         }
         if (keyboardOpen) closeKeyboardWindow()
         if (detailsOpen) closeDetailsWindow()
+        if (filesOpen) closeFilesWindow()
         setPanelPosition(null)
         setVersionHover(false)
         setVersionFocus(false)
@@ -4272,6 +5198,14 @@ window.__ModuleLoader__.load({
             },
           }),
           h(IconButton, {
+            name: 'folder',
+            size: 14,
+            active: filesOpen,
+            title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
+            ariaLabel: '文件传输',
+            onClick: toggleFilesWindow,
+          }),
+          h(IconButton, {
             name: 'details',
             size: 14,
             active: detailsOpen,
@@ -4309,6 +5243,11 @@ window.__ModuleLoader__.load({
           id: 'android-details',
           order: 92,
         }, AndroidDetails))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'android-files',
+          order: 93,
+        }, AndroidFiles))
       },
     }
   },

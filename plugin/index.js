@@ -16,6 +16,8 @@ import { join } from 'node:path'
 import { AndroidController } from './lib/device.js'
 import { createPanelChannelHandler } from './lib/channel.js'
 import { FieldHelperClient } from './lib/field-helper.js'
+import { FileTransferManager } from './lib/files.js'
+import { FILES_DOWNLOAD_PATH, FILES_LIST_PATH, FILES_UPLOAD_PATH, createFileRouteHandlers } from './lib/file-routes.js'
 import { InputSessionStore } from './lib/input.js'
 import { MirrorHub } from './lib/live.js'
 import { createOps, OP_LANES } from './lib/ops.js'
@@ -80,7 +82,7 @@ const KEY_WS_PATH = '/android/keys.ws'
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
 
-const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch and screen state.'
+const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch, screen state and file transfer.'
 
 /**
  * Resolve the plugin state directory.
@@ -174,7 +176,9 @@ function readJsonBody(req, limit = 4096) {
  */
 export function apply(ctx) {
   const controller = new AndroidController({ stateDir: resolveStateDir(), logger: ctx.logger })
+  const transfers = new FileTransferManager({ controller, logger: ctx.logger })
   const inputSessions = new InputSessionStore()
+  ctx.effect(() => () => { void transfers.dispose() }, 'android-control.transfers')
 
   const mutatingTools = new Set([
     'android_screenshot',
@@ -188,6 +192,7 @@ export function apply(ctx) {
   ])
   for (const definition of createAndroidTools(ctx, controller, {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
+    transfers,
   })) {
     if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
       const execute = definition.execute
@@ -991,6 +996,22 @@ export function apply(ctx) {
         }
       },
     }, `android-control: POST ${SWIPE_PATH}`)
+    const fileRoutes = createFileRouteHandlers({ transfers, readJsonBody })
+    register({
+      kind: 'exact',
+      path: FILES_LIST_PATH,
+      handler: (req, res) => fileRoutes.list(req, res),
+    }, `android-control: POST ${FILES_LIST_PATH}`)
+    register({
+      kind: 'exact',
+      path: FILES_UPLOAD_PATH,
+      handler: (req, res) => fileRoutes.upload(req, res),
+    }, `android-control: POST ${FILES_UPLOAD_PATH}`)
+    register({
+      kind: 'exact',
+      path: FILES_DOWNLOAD_PATH,
+      handler: (req, res) => fileRoutes.download(req, res),
+    }, `android-control: POST ${FILES_DOWNLOAD_PATH}`)
   }
 
   if (typeof ctx.inject === 'function') {

@@ -91,6 +91,24 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   specific commands. Do not use it for taps or text when the dedicated tools fit: those
   keep coordinate mapping and IME handling consistent.
 
+## Files
+
+- `android_list_files` lists a directory; `android_pull_file` copies a phone file into the
+  Session workspace; `android_push_file` copies a workspace file to the phone. List first
+  when you do not already know the exact remote path.
+- Only regular files are transferred. Directories are browsing/upload targets, not
+  recursive transfers: archive a directory on the host first. Symbolic links are rejected.
+- Remote paths must be absolute and inside the configured writable roots (`/sdcard` and
+  `/data/local/tmp` by default). The shared-storage alias `/sdcard` maps to
+  `/storage/emulated/0`. The destination's parent directory must already exist.
+- Host paths stay inside the Session working directory; relative paths resolve against it.
+  `android_pull_file` without `localPath` writes to the remote filename in that directory.
+- Ask the user before setting `overwrite: true` or replacing any existing file. Nothing is
+  deleted or renamed by these tools.
+- Transfers are pinned to the phone that was active when the call started and run one at
+  a time per phone; they do not block screenshots or panel controls. Large transfers can
+  take minutes and count against the configured transfer timeout.
+
 ## Limits
 
 - Apps with `FLAG_SECURE` (banking, DRM video, some password managers) capture as a black

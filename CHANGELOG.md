@@ -2,6 +2,43 @@
 
 ## [未发布]
 
+### Added
+
+- **文件传输**：新增 `android_push_file`、`android_pull_file`、`android_list_files` 三个工具
+  （共 14 个工具），可在 Session 工作区与手机允许目录（默认 `/sdcard` 与
+  `/data/local/tmp`）之间双向传输普通文件并浏览目录；覆盖默认关闭，本机路径限制在
+  Session 工作区内，越界/符号链接/目录/非普通文件会被拒绝。
+- **面板「文件传输」浮窗**：底栏新增文件夹图标按钮，打开可拖动并记忆位置的文件浮窗，
+  支持 `/sdcard` 与 `/data/local/tmp` 根目录切换、面包屑/上一级/刷新/显示隐藏文件、
+  多选与拖放上传、同名冲突逐项覆盖/跳过、取消/重试；下载支持 File System Access API
+  流式写盘与进度/取消，不支持时退回内存 Blob（超过 256 MiB 提示更换浏览器）。
+- **文件传输接口与引擎**：新增 `POST /android/files/list`、`/android/files/upload`
+  （原始请求体流式上传）、`/android/files/download`（流式响应）；`FileTransferManager`
+  固定启动时设备序列号、按设备 FIFO 排队（不占 `controller.exclusive()`，不阻塞镜像与
+  回控）、取消/超时清理 adb 子进程，通过隐藏 `.dsh-part-*` 临时文件校验大小后原子改名，
+  不留下半截目标文件。新增配置 `fileRoots`、`transferMaxBytes`（默认 2 GiB）、
+  `transferTimeoutMs`（默认 30 分钟）。
+
+### Fixed
+
+- **文件目录读取速度**：目录列表改为单次 toybox `find -printf` 批量读取元数据（NUL 分隔，
+  保留特殊文件名），旧版 toybox 自动回退原脚本；根目录真实路径按设备缓存 60 秒。真机
+  `/sdcard` 154 项列表由约 13 秒降至约 0.12 秒（预热）/0.22 秒（首次），`Android/data`
+  450 项由约 24 秒降至 0.12 秒；公网访问时的网络 RTT 不再是主要瓶颈。
+- **文件浮窗拖拽与 DSH 会话拖放冲突**：浮窗打开期间在捕获阶段接管外部文件拖拽，
+  拖入浮窗上传时不再触发 DSH 全页拖放遮罩，也不会同时把文件附加到当前会话；拖到
+  页面其他位置被忽略，关闭浮窗后恢复 DSH 原有拖拽行为。
+
+### Changed
+
+- 面板底部工具栏在“刷新视频流”与“详细信息”之间新增“文件传输”图标按钮；收起主面板、
+  关闭浮窗或成功切换设备会取消面板传输并清理，Agent 工具传输固定原设备不受切换影响。
+- `android-control` skill 与工具描述补充文件传输使用限制：仅普通文件、目标父目录需存在、
+  不删除/重命名/新建目录、不自动安装 APK，覆盖前需征得用户同意。
+- `tools/validate.mjs` 与文档同步为 14 个工具；新增 `tools/files-test.mjs` 与假 adb
+  脚本覆盖目录校验、推拉冲突、大小/超时/取消清理、队列/序列号固定、HTTP 路由与工具
+  工作区限制。
+
 ## [0.14.0] - 2026-12-16
 
 ### Added
