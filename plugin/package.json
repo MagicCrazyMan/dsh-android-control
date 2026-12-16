@@ -1,6 +1,6 @@
 {
   "name": "dsh-android-control",
-  "version": "0.12.6",
+  "version": "0.13.0",
   "private": true,
   "type": "module",
   "description": "Control a physical Android phone over adb (USB or Wi-Fi): screenshots for vision models, taps, swipes, keys, text input and UI-tree dumps.",

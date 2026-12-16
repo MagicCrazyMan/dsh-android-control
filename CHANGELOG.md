@@ -1,5 +1,62 @@
 # Changelog
 
+## [0.13.0] - 2026-12-16
+
+### Added
+
+- **可选字段读取助手**：新增随插件分发的 `plugin/assets/dsh-field-helper.apk`
+  （源码在 `helper/`）。普通 `AccessibilityService` 只读当前焦点输入框、
+  不占用 UiAutomation，可与 GKD 等自动化工具共存；Host 通过 `adb forward`
+  加随机 token 配对访问。读取优先级为 helper → `uiautomator dump` → 兼容输入，
+  未安装、未启用或读取失败时 3 秒内自动回退到 `uiautomator`。
+- **独立虚拟键盘窗口**：标题栏键盘图标打开可拖动、记忆位置的虚拟键盘浮窗；
+  提供 104 键（含数字小键盘）与 84 键 ANSI 两套布局并记忆选择（默认 104），
+  Shift/Ctrl/Alt/Win 为粘性修饰键、CapsLock 本地切换，工具栏提供返回/主页/最近任务。
+  输入条与镜像面板互斥迁移并共享同一份输入状态，点击手机输入框只自动弹出输入条；
+  打开窗口时自动保存并切换到 ADBKeyboard，关闭（或收起主面板）时恢复原输入法。
+- **物理键盘捕获模式**：虚拟键盘工具栏「捕获」把电脑键盘 `KeyboardEvent.code`
+  映射为 Android keycode/metaState 发送，支持字母/数字/符号、组合键、Tab、Esc、
+  方向键、Home/End/PgUp/PgDn、F1–F12、Insert/Delete 与小键盘；物理键按下高亮
+  对应键帽、松开恢复，开启时隐藏并关闭输入条，点击外部/失焦/切换页面自动退出。
+  检测 `navigator.keyboard.lock`：可用时进入「完整捕获」（不请求全屏），不可用或
+  失败时保留基础捕获并提示原因。
+- **面板共享 WebSocket 通道**：新增 `WS /android/panel.ws`（`/android/keys.ws`
+  保留兼容别名），把回控手势、按键、文本输入、IME/字段/secure 查询迁移到同一通道；
+  `input`/`text` 两条保序 lane 串行、查询类操作并发，支持请求 id 关联响应、心跳、
+  指数退避重连与 HTTP 回退。拖拽 `move` 以 28 ms 节流合并并保留最新坐标；
+  通道断开、异常半关闭或 hold 在途断开时自动补发 `release`，避免手机手指卡住。
+- **版本显示**：标题栏新增 ⓘ 图标，tooltip 同时显示 Client 内置版本与 Host 版本；
+  新增 `GET /android/version` 只读接口（不依赖手机连接，读取
+  `plugin/package.json`），两者不一致时提示 Ctrl+F5 强制刷新。
+  `tools/validate.mjs` 增加 `CLIENT_VERSION` 与 `plugin/package.json` 版本一致性校验。
+
+### Changed
+
+- 面板输入同步改为「完整目标文本 + 单调 revision」：客户端串行只发送最新状态，
+  Host 按上次成功应用的文本计算尾部差异，并在一次控制事务/独占段内完成退格、
+  文本与回车，快速输入/删除不再乱序；失败返回 `needResync` 触发全量重读，
+  不再用旧基线回滚。新增 `plugin/lib/input.js` 管理输入会话与设备级串行。
+- 虚拟键盘可打印字符、退格、回车在输入条就绪时复用 `/android/input` 的 revision
+  同步；新增 `POST /android/key`（scrcpy `keyWithMeta`，无控制流回退 adb
+  `input keyevent`/`keycombination`）与 `POST /android/ime`。输入条改为非受控 input，
+  IME 组合期间不写回 React 状态，组合结束再提交，避免拼音/中文被覆盖或提前提交。
+- 面板操作抽取到共享的 `plugin/lib/ops.js` 与 `plugin/lib/channel.js`，HTTP 路由与
+  WebSocket 分发共用同一套校验、锁、scrcpy/adb 回退与响应形状；旧版无 `op`
+  按键帧继续兼容。新增 `tools/channel-test.mjs`、`tools/ops-test.mjs`、
+  `tools/panel-ws-test.mjs` 离线测试。
+- 虚拟键盘按钮改为按下高亮/松开恢复，移除焦点描边与深色 color-scheme 下的原生边框；
+  工具栏导航键使用 Lucide 风格内联 SVG 图标。
+
+### Fixed
+
+- 快速输入/删除时字符插到前面或删除错位，以及并发请求交错写坏手机输入框：
+  输入会话按 revision 校验并串行应用，过期 revision 幂等忽略，session/字段变化
+  返回 `needResync`。
+- 输入法组合期间输入条值被 React 覆盖，导致拼音字母作为字面文本提交（如
+  `nihao你好`）；现在组合结束后再同步最终文本。
+- 长按拖拽或按住期间面板连接异常断开时，手机端可能残留按下状态：服务端在
+  socket close/error/end 与 hold 在途断开时补发 UP/release。
+
 ## [0.12.6] - 2026-11-28
 
 ### Fixed
