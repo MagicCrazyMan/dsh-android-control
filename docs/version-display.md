@@ -58,8 +58,8 @@
     `content-type: application/json; charset=utf-8` 与 `cache-control: no-store`；
   - 只读 GET 路由惯例：非 `GET`/`HEAD` 返回 `405` + `allow: GET, HEAD`，`HEAD` 返回空体。
     可参考 `/android/info`、`/android/debug` 等实现。
-- Client 面板注册在 `shell.overlay`（`AndroidMirror`），标题栏依次是插件图标、标题“手机画面”
-  以及 6 个 24×24 图标按钮（唤醒、刷新、切换设备、输入条、虚拟键盘、收起）；底部是“回控 /
+- Client 面板注册在 `shell.overlay`（`AndroidMirror`），标题栏依次是插件图标
+  以及 7 个图标按钮（唤醒、刷新、切换设备、输入条、虚拟键盘、版本信息、收起）；底部是“回控 /
   切换图片流 / 详细信息”按钮。现有客户端 fetch 惯例：`fetch('/android/info', { cache: 'no-store' })`。
 - 面板样式为内联 style，深色主题（背景 `rgba(18,20,24,0.96)`、文字 `#e8e8e8`）；
   `panelStyle` 含 `padding: 10`、`boxSizing: 'border-box'`、`maxHeight`、`overflowY: 'auto'`，
