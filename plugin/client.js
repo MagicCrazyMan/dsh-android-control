@@ -833,24 +833,35 @@ window.__ModuleLoader__.load({
   align-items: center;
   justify-content: center;
 }
-.dsh-android-tooltip {
+.dsh-android-tooltip,
+.dsh-android-popup {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   z-index: 5;
-  min-width: 150px;
   box-sizing: border-box;
-  padding: 6px 8px;
   border: 1px solid var(--ac-border-strong);
   border-radius: var(--ac-radius-sm);
   background: var(--ac-surface-raised);
   color: var(--ac-text);
   box-shadow: var(--ac-shadow-tooltip);
-  pointer-events: none;
   font-family: var(--ac-font);
   font-size: var(--ac-font-caption);
   line-height: 1.5;
+}
+.dsh-android-tooltip {
+  min-width: 150px;
+  padding: 6px 8px;
+  pointer-events: none;
   white-space: nowrap;
+}
+.dsh-android-popup {
+  z-index: 6;
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  pointer-events: auto;
+  white-space: normal;
 }
 .dsh-android-detail-row {
   display: flex;
@@ -2306,6 +2317,8 @@ window.__ModuleLoader__.load({
       const panelRef = React.useRef(null)
       const panelHeaderRef = React.useRef(null)
       const versionWrapRef = React.useRef(null)
+      const deviceButtonRef = React.useRef(null)
+      const devicePopupRef = React.useRef(null)
       const buttonDragRef = React.useRef(null)
       const panelDragRef = React.useRef(null)
       const panelMovedRef = React.useRef(false)
@@ -2526,6 +2539,31 @@ window.__ModuleLoader__.load({
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => document.removeEventListener('pointerdown', onPointerDown, true)
       }, [open, versionPinned])
+
+      React.useEffect(() => {
+        if (!open || !deviceSwitcherOpen) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setDeviceSwitcherOpen(false)
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [open, deviceSwitcherOpen])
+
+      React.useEffect(() => {
+        if (!open || !deviceSwitcherOpen) return undefined
+        const onPointerDown = (event) => {
+          const target = event.target
+          if (!(target instanceof Node)) return
+          if (devicePopupRef.current?.contains(target)) return
+          if (deviceButtonRef.current?.contains(target)) return
+          setDeviceSwitcherOpen(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return () => document.removeEventListener('pointerdown', onPointerDown, true)
+      }, [open, deviceSwitcherOpen])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -3798,8 +3836,8 @@ window.__ModuleLoader__.load({
         const header = panelHeaderRef.current
         const target = event.target
         if (header === null || !(target instanceof Node) || !header.contains(target)) return
-        // Never start a drag from the close icon or any other button.
-        if (target instanceof Element && target.closest('button') !== null) return
+        // Never start a drag from a button or an open popup.
+        if (target instanceof Element && target.closest('button, .dsh-android-popup') !== null) return
         beginDrag(event, panelRef, panelDragRef)
       }
       const onPanelPointerMove = (event) => {
@@ -3822,6 +3860,7 @@ window.__ModuleLoader__.load({
         setVersionHover(false)
         setVersionFocus(false)
         setVersionPinned(false)
+        setDeviceSwitcherOpen(false)
         setOpen(false)
       }
 
@@ -3954,93 +3993,107 @@ window.__ModuleLoader__.load({
         onPointerCancel: () => { panelDragRef.current = null },
         onLostPointerCapture: () => { panelDragRef.current = null },
       },
-        h('div', {
-          ref: panelHeaderRef,
-          style: {
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-            cursor: 'move',
-            touchAction: 'none',
-            userSelect: 'none',
-          },
-        },
-          h(BrandIcon, { size: 18 }),
-          h('div', { style: { flex: 1 } }),
-          h(IconButton, {
-            name: 'smartphone',
-            title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',
-            ariaLabel: '切换设备',
-            active: deviceSwitcherOpen,
-            onClick: () => {
-              setDeviceSwitcherOpen(open => !open)
-              void refreshDevices()
-            },
-          }),
+        h('div', { style: { position: 'relative' } },
           h('div', {
-            ref: versionWrapRef,
-            style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
-            onMouseEnter: () => setVersionHover(true),
-            onMouseLeave: () => setVersionHover(false),
+            ref: panelHeaderRef,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              cursor: 'move',
+              touchAction: 'none',
+              userSelect: 'none',
+            },
           },
+            h(BrandIcon, { size: 18 }),
+            h('div', { style: { flex: 1 } }),
+            h('div', { ref: deviceButtonRef, style: { display: 'inline-flex', flex: '0 0 auto' } },
+              h(IconButton, {
+                name: 'smartphone',
+                title: deviceSwitcherOpen ? '关闭设备列表' : '切换设备',
+                ariaLabel: '切换设备',
+                active: deviceSwitcherOpen,
+                'aria-expanded': deviceSwitcherOpen,
+                'aria-haspopup': 'dialog',
+                'aria-controls': deviceSwitcherOpen ? 'android-device-popup' : undefined,
+                onClick: () => {
+                  setDeviceSwitcherOpen(open => !open)
+                  void refreshDevices()
+                },
+              }),
+            ),
+            h('div', {
+              ref: versionWrapRef,
+              style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
+              onMouseEnter: () => setVersionHover(true),
+              onMouseLeave: () => setVersionHover(false),
+            },
+              h(IconButton, {
+                name: 'info',
+                title: '版本信息',
+                ariaLabel: '版本信息',
+                'aria-expanded': versionTooltipOpen,
+                'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
+                active: versionTooltipOpen,
+                style: { width: 20 },
+                onClick: () => {
+                  if (versionPinned) {
+                    setVersionPinned(false)
+                    setVersionFocus(false)
+                  } else {
+                    setVersionPinned(true)
+                  }
+                },
+                onFocus: (event) => {
+                  if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
+                },
+                onBlur: () => setVersionFocus(false),
+              }),
+              versionTooltipOpen
+                ? h('div', {
+                  id: 'android-version-tooltip',
+                  role: 'tooltip',
+                  className: 'dsh-android-tooltip',
+                },
+                  h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+                    h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Host 版本'),
+                    h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
+                  h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+                    h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Client 版本'),
+                    h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
+                  versionMismatch
+                    ? h('div', {
+                      className: 'dsh-android-caption dsh-android-warn',
+                      style: {
+                        marginTop: 4,
+                        paddingTop: 4,
+                        borderTop: '1px solid var(--ac-border)',
+                        whiteSpace: 'normal',
+                        maxWidth: 180,
+                      },
+                    }, '版本不一致，请强制刷新页面（Ctrl+F5）')
+                    : null,
+                )
+                : null,
+            ),
             h(IconButton, {
-              name: 'info',
-              title: '版本信息',
-              ariaLabel: '版本信息',
-              'aria-expanded': versionTooltipOpen,
-              'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
-              active: versionTooltipOpen,
-              style: { width: 20 },
-              onClick: () => {
-                if (versionPinned) {
-                  setVersionPinned(false)
-                  setVersionFocus(false)
-                } else {
-                  setVersionPinned(true)
-                }
-              },
-              onFocus: (event) => {
-                if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
-              },
-              onBlur: () => setVersionFocus(false),
+              name: 'x',
+              size: 14,
+              title: '收起',
+              onClick: closePanel,
             }),
-            versionTooltipOpen
-              ? h('div', {
-                id: 'android-version-tooltip',
-                role: 'tooltip',
-                className: 'dsh-android-tooltip',
-              },
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                  h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Host 版本'),
-                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
-                h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                  h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Client 版本'),
-                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
-                versionMismatch
-                  ? h('div', {
-                    className: 'dsh-android-caption dsh-android-warn',
-                    style: {
-                      marginTop: 4,
-                      paddingTop: 4,
-                      borderTop: '1px solid var(--ac-border)',
-                      whiteSpace: 'normal',
-                      maxWidth: 180,
-                    },
-                  }, '版本不一致，请强制刷新页面（Ctrl+F5）')
-                  : null,
-              )
-              : null,
           ),
-          h(IconButton, {
-            name: 'x',
-            size: 14,
-            title: '收起',
-            onClick: closePanel,
-          }),
+          deviceSwitcherOpen
+            ? h('div', {
+              id: 'android-device-popup',
+              ref: devicePopupRef,
+              role: 'dialog',
+              'aria-label': '切换设备',
+              className: 'dsh-android-popup',
+              style: { width: Math.min(220, Math.max(120, panelWidth - 24)) },
+            }, renderDeviceOptions('切换设备'))
+            : null,
         ),
-        deviceSwitcherOpen
-          ? h('div', { style: { marginTop: 8 } }, renderDeviceOptions('切换设备'))
-          : null,
         mode === MODE.loading
           ? h('div', { style: { marginTop: 8, minHeight: 120, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 } },
             h('svg', { className: 'dsh-android-spinner', width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },

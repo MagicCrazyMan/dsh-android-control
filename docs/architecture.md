@@ -238,6 +238,8 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 面板的设备列表只渲染 `adb devices` 里已建立的传输；mDNS 发现但尚未连接的端点只出现在
 `android_connect action=list` 的 `discovered` 里，由后台自愈按身份匹配后连接，不会盲连。
 同一时刻只有一个“活动设备”，面板与 `android_*` 工具共用它。
+标题栏切换设备按钮的设备列表改为锚定在标题栏右下方的 popup 浮层（`.dsh-android-popup`，
+复用版本信息浮层样式，不参与面板排版）；点击弹窗外、按 Esc、选中设备或收起面板时关闭。
 
 ## 控制通道（scrcpy control）
 

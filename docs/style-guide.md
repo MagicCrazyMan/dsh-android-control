@@ -97,6 +97,7 @@ drawable（`bg_button_primary.xml` / `bg_button_secondary.xml`）只能引用 `@
 | `.dsh-android-input` | 输入条输入框 |
 | `.dsh-android-viewport` | 视频/图片画面容器（黑底、`radius: md`） |
 | `.dsh-android-tooltip` | 版本信息浮层 |
+| `.dsh-android-popup` | 可交互锚定浮层（设备列表；与 tooltip 同样式，支持滚动） |
 | `.dsh-android-secure` | FLAG_SECURE 蒙层 |
 | `.dsh-android-spinner` | CSS keyframes 加载动画 |
 | `.dsh-android-caption` + `-warn/-danger/-success/-accent` | 正文/状态文字层级 |
