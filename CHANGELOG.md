@@ -1,5 +1,19 @@
 # Changelog
 
+## [未发布]
+
+### Added
+
+- 面板「详细信息」新增「充电不休眠」开关：手动切换开发者选项「充电时屏幕不休眠」
+  （`GET/POST /android/stay-awake`；`GET /android/info` 新增实时 `stayAwake`），
+  打开面板、切换设备或展开详细信息时从手机同步状态；写操作被 ROM 拦截时回退
+  `svc power stayon` 并回读确认。
+
+### Changed
+
+- 镜像启动不再向 scrcpy 传 `stay_awake=true`，打开面板不会再自动改动手机的
+  「充电时屏幕不休眠」设置，改为在「详细信息」中手动开关。
+
 ## [0.13.1] - 2026-12-16
 
 ### Changed
