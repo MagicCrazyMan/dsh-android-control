@@ -153,7 +153,7 @@ scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 2. `adb shell CLASSPATH=<jar> app_process / com.genymobile.scrcpy.Server 5.0.1 ...`
    启动服务端（`audio=false control=true tunnel_forward=true`）；**不传
    `stay_awake=true`**——scrcpy 会用 `settings put global stay_on_while_plugged_in`
-   打开开发者选项「充电时屏幕不休眠」并在流结束时还原，现在改由用户在面板详细信息里
+   打开开发者选项「充电时屏幕不休眠」并在流结束时还原，现在改由用户在面板「详细信息」浮窗里
    手动切换；
 3. 轮询设备 `/proc/net/unix`，等 `@scrcpy_<scid>` 出现；
 4. `adb forward tcp:0 localabstract:scrcpy_<scid>` 拿到宿主机端口，连 TCP；
@@ -339,6 +339,19 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 - 虚拟键盘按钮点击高亮走 CSS `:active`（按下高亮、松开恢复），不再维护点击闪烁状态；
   键帽样式设置 `outline: none`、`!important` 边框覆盖、`tabIndex=-1` 且焦点即失，
   避免浏览器焦点描边或 Chrome 深色 color-scheme 原生边框残留。
+
+### 详细信息浮窗
+
+- 客户端注册第三个 `shell.overlay` 条目 `android-details`（order 92，镜像面板 90、
+  虚拟键盘 91）。AndroidMirror 仍持有详细信息数据和操作，通过模块级 `detailsUi` 桥
+  发布状态与动作；主面板只保留底部「详细信息」切换按钮，不再在画面下方内嵌详情区块。
+- 浮窗沿用面板样式，宽度最多 288px（窄视口自动收窄），标题栏可拖动；位置写入
+  `dsh-android-control-details-pos`，首次打开默认贴在主面板左侧（空间不足则右侧，
+  再退回视口居中），并限制在视口内。开合状态不持久化。
+- 浮窗保留原有全部交互（画面缩放 / 编码 / 充电不休眠 / 调试日志）并复用 AndroidMirror
+  的状态与请求；标题栏 ✕ 只关闭浮窗，收起主面板（`closePanel`）会同步关闭浮窗；
+  打开浮窗时重新从手机同步 `stayAwake` 等设备信息。浮窗不参与主面板布局，因此不会
+  撑长主面板。
 
 ### 面板 WebSocket 通道（P1–P3）
 

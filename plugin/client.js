@@ -465,6 +465,28 @@ window.__ModuleLoader__.load({
       return { left: next.x, top: next.y, right: 'auto', bottom: 'auto' }
     }
 
+    /** Default spot for the details window: beside the mirror panel when it fits. */
+    function detailsDefaultPosition(width, height, panelBounds) {
+      const margin = 8
+      const gap = 10
+      if (panelBounds !== null && typeof panelBounds === 'object') {
+        const y = Math.min(
+          Math.max(margin, panelBounds.top),
+          Math.max(margin, window.innerHeight - height - margin),
+        )
+        const left = panelBounds.left - width - gap
+        if (left >= margin) return { x: left, y }
+        const right = panelBounds.right + gap
+        if (right + width <= window.innerWidth - margin) return { x: right, y }
+      }
+      return clampPosition(
+        Math.round((window.innerWidth - width) / 2),
+        Math.round((window.innerHeight - height) / 2),
+        width,
+        height,
+      )
+    }
+
     /** Decode a base64 string into bytes (used for the avcC description). */
     function base64ToBytes(text) {
       const binary = atob(text)
@@ -942,6 +964,52 @@ window.__ModuleLoader__.load({
       const [, forceRender] = React.useState(0)
       React.useEffect(() => keyboardUi.subscribe(() => forceRender(value => value + 1)), [])
       return keyboardUi
+    }
+
+    const DETAILS_POS_KEY = 'dsh-android-control-details-pos'
+    const DETAILS_WIDTH = 288
+
+    /** Cross-window state bridge: panel data and actions for the details window. */
+    const detailsUi = {
+      state: {
+        detailsOpen: false,
+        mode: MODE.loading,
+        deviceLabel: '未连接',
+        info: null,
+        view: VIEW.video,
+        fps: 0,
+        bitrate: 0,
+        codecLabel: 'H.264',
+        zoom: 1,
+        debugOn: false,
+        stayAwakeBusy: false,
+        hevcSupported: null,
+        panelBounds: null,
+      },
+      actions: {},
+      listeners: new Set(),
+      setState(patch) {
+        let changed = false
+        for (const key of Object.keys(patch)) {
+          if (detailsUi.state[key] !== patch[key]) {
+            detailsUi.state[key] = patch[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          for (const listener of detailsUi.listeners) listener()
+        }
+      },
+      subscribe(listener) {
+        detailsUi.listeners.add(listener)
+        return () => { detailsUi.listeners.delete(listener) }
+      },
+    }
+
+    function useDetailsUi() {
+      const [, forceRender] = React.useState(0)
+      React.useEffect(() => detailsUi.subscribe(() => forceRender(value => value + 1)), [])
+      return detailsUi
     }
 
     function InputBarView(props) {
@@ -1740,6 +1808,240 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function AndroidDetails() {
+      const ui = useDetailsUi()
+      const state = ui.state
+      const actions = ui.actions ?? {}
+      const [position, setPosition] = React.useState(() => readPosition(DETAILS_POS_KEY))
+      const [, setViewportTick] = React.useState(0)
+      const windowRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+
+      React.useEffect(() => {
+        const onResize = () => setViewportTick(value => value + 1)
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      if (!state.detailsOpen || state.mode !== MODE.ready) return null
+
+      const width = Math.min(DETAILS_WIDTH, Math.max(200, window.innerWidth - 16))
+      const effectivePosition = position ?? detailsDefaultPosition(width, 320, state.panelBounds)
+
+      const onHeaderPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const target = event.target
+        if (target instanceof Element && target.closest('button') !== null) return
+        const rect = windowRef.current?.getBoundingClientRect()
+        if (!rect) return
+        dragRef.current = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          moved: false,
+        }
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        event.preventDefault()
+      }
+      const onHeaderPointerMove = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const height = windowRef.current?.offsetHeight ?? 320
+        const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height)
+        drag.moved = true
+        setPosition(next)
+      }
+      const onHeaderPointerUp = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (drag.moved) {
+          const height = windowRef.current?.offsetHeight ?? 320
+          const rect = windowRef.current?.getBoundingClientRect()
+          if (rect) storePosition(DETAILS_POS_KEY, clampPosition(rect.left, rect.top, width, height))
+        }
+      }
+
+      const info = state.info
+      const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
+      const detailsRows = [
+        ['设备', state.deviceLabel],
+        ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
+        ['手机名称', info && info.name ? info.name : '—'],
+        ['分辨率', info ? `${info.deviceWidth}×${info.deviceHeight}` : '—'],
+        ['浏览模式', VIEW_LABEL[state.view]],
+        [
+          '帧率',
+          state.view === VIEW.video
+            ? `${state.fps} fps${state.bitrate > 0 ? ` · ${state.bitrate.toFixed(1)} Mbps` : ''}`
+            : '—',
+        ],
+        ['编码', state.view === VIEW.video ? state.codecLabel : 'JPEG'],
+        ['画面缩放', `${Math.round(state.zoom * 100)}%`],
+        ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
+        ['调试日志', state.debugOn ? '开' : '关'],
+      ]
+
+      return h('div', {
+        ref: windowRef,
+        role: 'dialog',
+        'aria-label': '详细信息',
+        style: {
+          ...panelStyle,
+          zIndex: 72,
+          width,
+          ...floatingPosition(effectivePosition, width, 320),
+        },
+      },
+        h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 4,
+            cursor: 'move',
+            touchAction: 'none',
+            userSelect: 'none',
+          },
+          onPointerDown: onHeaderPointerDown,
+          onPointerMove: onHeaderPointerMove,
+          onPointerUp: onHeaderPointerUp,
+          onPointerCancel: () => { dragRef.current = null },
+          onLostPointerCapture: () => { dragRef.current = null },
+        },
+          h('span', { style: { fontWeight: 600, flex: 1 } }, '详细信息'),
+          h('button', {
+            type: 'button',
+            title: '关闭详细信息浮窗',
+            'aria-label': '关闭详细信息浮窗',
+            onClick: () => { if (typeof actions.closeDetailsWindow === 'function') actions.closeDetailsWindow() },
+            style: {
+              padding: '3px 7px',
+              borderRadius: 6,
+              border: '1px solid rgba(255,255,255,0.16)',
+              background: 'rgba(255,255,255,0.06)',
+              color: '#d8d8d8',
+              font: '10px system-ui, sans-serif',
+              cursor: 'pointer',
+            },
+          }, '✕'),
+        ),
+        ...detailsRows.map(([label, value]) => h('div', {
+          key: label,
+          style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
+        },
+          h('span', { style: { width: 64, flex: 'none', opacity: 0.55 } }, label),
+          label === '画面缩放'
+            ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
+              h('button', {
+                type: 'button',
+                title: '缩小画面（最小 50%）',
+                onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(-ZOOM_STEP) },
+                style: {
+                  width: 20,
+                  height: 20,
+                  padding: 0,
+                  borderRadius: 5,
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  background: 'rgba(255,255,255,0.06)',
+                  color: '#e0e0e0',
+                  font: '12px/18px system-ui, sans-serif',
+                  cursor: 'pointer',
+                },
+              }, '−'),
+              h('button', {
+                type: 'button',
+                title: '点击恢复 100%',
+                onClick: () => { if (typeof actions.resetZoom === 'function') actions.resetZoom() },
+                style: {
+                  minWidth: 42,
+                  height: 20,
+                  padding: 0,
+                  border: 'none',
+                  background: 'transparent',
+                  color: '#9ecbff',
+                  font: '11px system-ui, sans-serif',
+                  fontVariantNumeric: 'tabular-nums',
+                  cursor: 'pointer',
+                },
+              }, `${Math.round(state.zoom * 100)}%`),
+              h('button', {
+                type: 'button',
+                title: '放大画面（最大 200%）',
+                onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(ZOOM_STEP) },
+                style: {
+                  width: 20,
+                  height: 20,
+                  padding: 0,
+                  borderRadius: 5,
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  background: 'rgba(255,255,255,0.06)',
+                  color: '#e0e0e0',
+                  font: '12px/18px system-ui, sans-serif',
+                  cursor: 'pointer',
+                },
+              }, '+'))
+            : label === '调试日志'
+            ? h('button', {
+              type: 'button',
+              title: '调试日志（stream.log 与客户端阶段上报）',
+              onClick: () => { if (typeof actions.toggleDebug === 'function') actions.toggleDebug() },
+              style: {
+                flex: 1,
+                padding: 0,
+                border: 'none',
+                background: 'transparent',
+                color: state.debugOn ? '#9ecbff' : '#8a8a8a',
+                font: '11px/1.5 system-ui, sans-serif',
+                textAlign: 'left',
+                cursor: 'pointer',
+              },
+            }, value)
+            : label === '充电不休眠'
+            ? h('button', {
+              type: 'button',
+              title: '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）',
+              disabled: state.stayAwakeBusy || stayAwakeOn === null,
+              onClick: () => {
+                if (state.stayAwakeBusy || stayAwakeOn === null) return
+                if (typeof actions.toggleStayAwake === 'function') actions.toggleStayAwake()
+              },
+              style: {
+                flex: 1,
+                padding: 0,
+                border: 'none',
+                background: 'transparent',
+                color: stayAwakeOn === true ? '#9ecbff' : '#8a8a8a',
+                font: '11px/1.5 system-ui, sans-serif',
+                textAlign: 'left',
+                cursor: state.stayAwakeBusy || stayAwakeOn === null ? 'default' : 'pointer',
+                opacity: stayAwakeOn === null ? 0.5 : 1,
+              },
+            }, state.stayAwakeBusy ? '切换中…' : value)
+            : label === '编码' && state.view === VIEW.video
+            ? h('button', {
+              type: 'button',
+              title: state.hevcSupported === false ? '当前浏览器不支持 HEVC' : '点击切换 H.264 / H.265',
+              onClick: () => {
+                if (state.hevcSupported !== true) return
+                if (typeof actions.toggleCodec === 'function') actions.toggleCodec()
+              },
+              style: {
+                flex: 1,
+                padding: 0,
+                border: 'none',
+                background: 'transparent',
+                color: '#9ecbff',
+                font: '11px/1.5 system-ui, sans-serif',
+                textAlign: 'left',
+                cursor: state.hevcSupported === true ? 'pointer' : 'default',
+              },
+            }, value)
+            : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
+        )),
+      )
+    }
+
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
       const [control, setControl] = React.useState(false)
@@ -1750,7 +2052,7 @@ window.__ModuleLoader__.load({
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
       const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
-      const [details, setDetails] = React.useState(false)
+      const [detailsOpen, setDetailsOpen] = React.useState(false)
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
       const [inputLoading, setInputLoading] = React.useState(false)
@@ -1842,6 +2144,19 @@ window.__ModuleLoader__.load({
       const avcNoDescriptionRef = React.useRef(false)
       const avcCRefUsed = React.useRef(false)
       const retryRef = React.useRef(null)
+      const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
+      const activeGroup = devices.find(group => group.transports.some(transport => transport.active === true)) ?? null
+      const activeTransport = activeGroup === null
+        ? undefined
+        : (activeGroup.transports.find(transport => transport.active === true)
+          ?? activeGroup.transports.find(transport => transport.state === 'device'))
+      const activeDevice = activeGroup === null || activeTransport === undefined
+        ? null
+        : { ...activeTransport, model: activeGroup.model }
+      const deviceLabel = activeDevice === null
+        ? '未连接'
+        : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
+      const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
 
       // WebCodecs may not expose an HEVC decoder (platform dependent); probe once
       // so the H.265 toggle only appears when it can work.
@@ -1940,12 +2255,12 @@ window.__ModuleLoader__.load({
       }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
 
       // Re-read the phone's Developer options switch whenever the details
-      // section opens so a change made on the phone is picked up.
+      // window opens so a change made on the phone is picked up.
       React.useEffect(() => {
-        if (!open || !details) return undefined
+        if (!open || !detailsOpen) return undefined
         void refreshInfo()
         return undefined
-      }, [open, details, refreshInfo])
+      }, [open, detailsOpen, refreshInfo])
 
       // The Host reports its own package version; fetch on each tooltip open so a
       // reloaded Host is reflected without a page refresh.
@@ -2807,6 +3122,16 @@ window.__ModuleLoader__.load({
         }
       }, [closeInputBar, switchKeyboardIme])
 
+      const closeDetailsWindow = React.useCallback(() => {
+        detailsUi.setState({ detailsOpen: false })
+        setDetailsOpen(false)
+      }, [])
+
+      const toggleDetailsWindow = React.useCallback(() => {
+        if (detailsOpen) closeDetailsWindow()
+        else setDetailsOpen(true)
+      }, [detailsOpen, closeDetailsWindow])
+
       React.useEffect(() => {
         keyboardUi.setState({
           keyboardOpen,
@@ -2841,6 +3166,94 @@ window.__ModuleLoader__.load({
         inputKeyDown, submitInput, sendAndroidKey, virtualTypeChar, virtualBackspace,
         virtualEnter, closeKeyboardWindow,
       ])
+
+      // Capture the panel's current screen bounds so the details window can
+      // open beside it on first use (before the user drags it anywhere).
+      React.useEffect(() => {
+        if (!detailsOpen) return
+        const panel = panelRef.current
+        if (panel === null) return
+        const rect = panel.getBoundingClientRect()
+        detailsUi.setState({
+          panelBounds: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+        })
+      }, [detailsOpen])
+
+      React.useEffect(() => {
+        detailsUi.setState({
+          detailsOpen,
+          mode,
+          deviceLabel,
+          info,
+          view,
+          fps,
+          bitrate,
+          codecLabel,
+          zoom,
+          debugOn,
+          stayAwakeBusy,
+          hevcSupported,
+        })
+      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, codecLabel, zoom, debugOn, stayAwakeBusy, hevcSupported])
+
+      React.useEffect(() => {
+        detailsUi.actions = {
+          closeDetailsWindow,
+          zoomBy: (delta) => applyZoom(zoom + delta),
+          resetZoom: () => applyZoom(1),
+          toggleCodec: () => {
+            if (hevcSupported !== true) return
+            const next = codec === 'h265' ? 'h264' : 'h265'
+            setCodec(next)
+            storeCodec(next)
+          },
+          toggleDebug: () => {
+            const next = !debugOn
+            setDebugOn(next)
+            diagnosticsEnabled = next
+            setInfo(previous => (previous === null ? previous : { ...previous, debug: next }))
+            fetch('/android/debug', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ on: next }),
+            }).catch(() => { setDebugOn(!next); diagnosticsEnabled = !next })
+          },
+          toggleStayAwake: () => {
+            if (stayAwakeBusy || stayAwakeOn === null) return
+            const next = !stayAwakeOn
+            setStayAwakeBusy(true)
+            setStatus(next ? '正在开启充电时屏幕不休眠…' : '正在关闭充电时屏幕不休眠…')
+            fetch(STAY_AWAKE_URL, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ on: next }),
+            })
+              .then(async (response) => {
+                const body = await response.json().catch(() => ({}))
+                if (!response.ok) {
+                  const error = new Error(
+                    typeof body.message === 'string' && body.message !== '' ? body.message : `HTTP ${response.status}`,
+                  )
+                  error.current = typeof body.on === 'boolean' ? body.on : null
+                  throw error
+                }
+                return body
+              })
+              .then((body) => {
+                const on = body.on === true
+                setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: on }))
+                setStatus(on ? '已开启充电时屏幕不休眠' : '已关闭充电时屏幕不休眠')
+              })
+              .catch((error) => {
+                if (typeof error?.current === 'boolean') {
+                  setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: error.current }))
+                }
+                setStatus(`切换失败：${error.message}`)
+              })
+              .finally(() => setStayAwakeBusy(false))
+          },
+        }
+      }, [closeDetailsWindow, applyZoom, zoom, hevcSupported, codec, debugOn, stayAwakeOn, stayAwakeBusy])
 
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
@@ -3186,6 +3599,7 @@ window.__ModuleLoader__.load({
           storePosition(ANCHOR_POS_KEY, next)
         }
         if (keyboardOpen) closeKeyboardWindow()
+        if (detailsOpen) closeDetailsWindow()
         setPanelPosition(null)
         setVersionHover(false)
         setVersionFocus(false)
@@ -3274,18 +3688,6 @@ window.__ModuleLoader__.load({
         }, h(Icon, { size: 52 }))
       }
 
-      const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
-      const activeGroup = devices.find(group => group.transports.some(transport => transport.active === true)) ?? null
-      const activeTransport = activeGroup === null
-        ? undefined
-        : (activeGroup.transports.find(transport => transport.active === true)
-          ?? activeGroup.transports.find(transport => transport.state === 'device'))
-      const activeDevice = activeGroup === null || activeTransport === undefined
-        ? null
-        : { ...activeTransport, model: activeGroup.model }
-      const deviceLabel = activeDevice === null
-        ? '未连接'
-        : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
       const renderDeviceOptions = (titleText) => h('div', {
         style: { display: 'flex', flexDirection: 'column', gap: 6 },
       },
@@ -3325,60 +3727,6 @@ window.__ModuleLoader__.load({
           )),
         )),
       )
-
-      const detailsRows = [
-        ['设备', deviceLabel],
-        ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
-        ['手机名称', info && info.name ? info.name : '—'],
-        ['分辨率', info ? `${info.deviceWidth}×${info.deviceHeight}` : '—'],
-        ['浏览模式', VIEW_LABEL[view]],
-        [
-          '帧率',
-          view === VIEW.video
-            ? `${fps} fps${bitrate > 0 ? ` · ${bitrate.toFixed(1)} Mbps` : ''}`
-            : '—',
-        ],
-        ['编码', view === VIEW.video ? codecLabel : 'JPEG'],
-        ['画面缩放', `${Math.round(zoom * 100)}%`],
-        ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
-        ['调试日志', debugOn ? '开' : '关'],
-      ]
-
-      const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
-      const toggleStayAwake = () => {
-        if (stayAwakeBusy || stayAwakeOn === null) return
-        const next = !stayAwakeOn
-        setStayAwakeBusy(true)
-        setStatus(next ? '正在开启充电时屏幕不休眠…' : '正在关闭充电时屏幕不休眠…')
-        fetch(STAY_AWAKE_URL, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ on: next }),
-        })
-          .then(async (response) => {
-            const body = await response.json().catch(() => ({}))
-            if (!response.ok) {
-              const error = new Error(
-                typeof body.message === 'string' && body.message !== '' ? body.message : `HTTP ${response.status}`,
-              )
-              error.current = typeof body.on === 'boolean' ? body.on : null
-              throw error
-            }
-            return body
-          })
-          .then((body) => {
-            const on = body.on === true
-            setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: on }))
-            setStatus(on ? '已开启充电时屏幕不休眠' : '已关闭充电时屏幕不休眠')
-          })
-          .catch((error) => {
-            if (typeof error?.current === 'boolean') {
-              setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: error.current }))
-            }
-            setStatus(`切换失败：${error.message}`)
-          })
-          .finally(() => setStayAwakeBusy(false))
-      }
 
       const hostVersionText = hostVersionStatus === 'ready'
         ? (hostVersion === null ? '未知' : hostVersion)
@@ -3835,141 +4183,6 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
             failed ? '画面断开，重连中…' : status)
           : null,
-        details && mode === MODE.ready
-          ? h('div', {
-            style: {
-              marginTop: 8,
-              padding: '6px 8px',
-              border: '1px solid rgba(255,255,255,0.16)',
-              borderRadius: 8,
-              background: 'rgba(255,255,255,0.04)',
-            },
-          },
-            h('div', { style: { marginBottom: 2, fontWeight: 600, opacity: 0.85, font: '11px system-ui, sans-serif' } }, '详细信息'),
-            ...detailsRows.map(([label, value]) => h('div', {
-              key: label,
-              style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
-            },
-              h('span', { style: { width: 64, flex: 'none', opacity: 0.55 } }, label),
-              label === '画面缩放'
-                ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
-                  h('button', {
-                    type: 'button',
-                    title: '缩小画面（最小 50%）',
-                    onClick: () => applyZoom(zoom - ZOOM_STEP),
-                    style: {
-                      width: 20,
-                      height: 20,
-                      padding: 0,
-                      borderRadius: 5,
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      background: 'rgba(255,255,255,0.06)',
-                      color: '#e0e0e0',
-                      font: '12px/18px system-ui, sans-serif',
-                      cursor: 'pointer',
-                    },
-                  }, '−'),
-                  h('button', {
-                    type: 'button',
-                    title: '点击恢复 100%',
-                    onClick: () => applyZoom(1),
-                    style: {
-                      minWidth: 42,
-                      height: 20,
-                      padding: 0,
-                      border: 'none',
-                      background: 'transparent',
-                      color: '#9ecbff',
-                      font: '11px system-ui, sans-serif',
-                      fontVariantNumeric: 'tabular-nums',
-                      cursor: 'pointer',
-                    },
-                  }, `${Math.round(zoom * 100)}%`),
-                  h('button', {
-                    type: 'button',
-                    title: '放大画面（最大 200%）',
-                    onClick: () => applyZoom(zoom + ZOOM_STEP),
-                    style: {
-                      width: 20,
-                      height: 20,
-                      padding: 0,
-                      borderRadius: 5,
-                      border: '1px solid rgba(255,255,255,0.2)',
-                      background: 'rgba(255,255,255,0.06)',
-                      color: '#e0e0e0',
-                      font: '12px/18px system-ui, sans-serif',
-                      cursor: 'pointer',
-                    },
-                  }, '+'))
-                : label === '调试日志'
-                ? h('button', {
-                  type: 'button',
-                  title: '调试日志（stream.log 与客户端阶段上报）',
-                  onClick: () => {
-                    const next = !debugOn
-                    setDebugOn(next)
-                    diagnosticsEnabled = next
-                    if (info) setInfo({ ...info, debug: next })
-                    fetch('/android/debug', {
-                      method: 'POST',
-                      headers: { 'content-type': 'application/json' },
-                      body: JSON.stringify({ on: next }),
-                    }).catch(() => { setDebugOn(!next); diagnosticsEnabled = !next })
-                  },
-                  style: {
-                    flex: 1,
-                    padding: 0,
-                    border: 'none',
-                    background: 'transparent',
-                    color: debugOn ? '#9ecbff' : '#8a8a8a',
-                    font: '11px/1.5 system-ui, sans-serif',
-                    textAlign: 'left',
-                    cursor: 'pointer',
-                  },
-                }, value)
-                : label === '充电不休眠'
-                ? h('button', {
-                  type: 'button',
-                  title: '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）',
-                  disabled: stayAwakeBusy || stayAwakeOn === null,
-                  onClick: toggleStayAwake,
-                  style: {
-                    flex: 1,
-                    padding: 0,
-                    border: 'none',
-                    background: 'transparent',
-                    color: stayAwakeOn === true ? '#9ecbff' : '#8a8a8a',
-                    font: '11px/1.5 system-ui, sans-serif',
-                    textAlign: 'left',
-                    cursor: stayAwakeBusy || stayAwakeOn === null ? 'default' : 'pointer',
-                    opacity: stayAwakeOn === null ? 0.5 : 1,
-                  },
-                }, stayAwakeBusy ? '切换中…' : value)
-                : label === '编码' && view === VIEW.video
-                ? h('button', {
-                  type: 'button',
-                  title: hevcSupported === false ? '当前浏览器不支持 HEVC' : '点击切换 H.264 / H.265',
-                  onClick: () => {
-                    if (hevcSupported !== true) return
-                    const next = codec === 'h265' ? 'h264' : 'h265'
-                    setCodec(next)
-                    storeCodec(next)
-                  },
-                  style: {
-                    flex: 1,
-                    padding: 0,
-                    border: 'none',
-                    background: 'transparent',
-                    color: '#9ecbff',
-                    font: '11px/1.5 system-ui, sans-serif',
-                    textAlign: 'left',
-                    cursor: hevcSupported === true ? 'pointer' : 'default',
-                  },
-                }, value)
-                : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
-            )),
-          )
-          : null,
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {
             value: inputValue,
@@ -4010,9 +4223,10 @@ window.__ModuleLoader__.load({
           }),
           h(ToolButton, {
             label: '详细信息',
-            active: details,
+            active: detailsOpen,
             style: { flex: 1.4, padding: '4px 0' },
-            onClick: () => setDetails(value => !value),
+            title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
+            onClick: toggleDetailsWindow,
           }),
         ),
       )
@@ -4031,6 +4245,11 @@ window.__ModuleLoader__.load({
           id: 'android-keyboard',
           order: 91,
         }, AndroidKeyboard))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'android-details',
+          order: 92,
+        }, AndroidDetails))
       },
     }
   },

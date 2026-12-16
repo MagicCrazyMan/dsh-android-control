@@ -57,9 +57,9 @@ The first frame records `encoder`, `width`, `height` and the device size under
 
 The mirror does **not** pass scrcpy's `stay_awake` option, so opening the panel
 never changes the phone's Developer options → "Stay awake while charging"
-setting. The user toggles it manually in the panel's 详细信息 (Details) section;
-the state is synced from the phone on connect, on device switch, and whenever
-the details section opens.
+setting. The user toggles it manually in the standalone 详细信息 (Details)
+floating window opened from the panel; the state is synced from the phone on
+connect, on device switch, and whenever the details window opens.
 
 ## Prerequisites (one-time, per computer + phone)
 
@@ -145,8 +145,8 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   OEM ROMs** (ColorOS 14 here refuses `settings put` and ignores
   `cmd display set-brightness`). The plugin wakes the phone before every action
   instead, so it sleeps between calls unless the user manually enables
-  Developer options → "Stay awake while charging" from the panel's details
-  view (the mirror no longer changes that setting on its own).
+  Developer options → "Stay awake while charging" from the panel's 详细信息
+  (Details) floating window (the mirror no longer changes that setting on its own).
   A scrcpy-server based mirror (phase 2) can turn the display off with
   `--turn-screen-off` while still capturing.
 - **Multi-touch** (pinch, two-finger rotate) is not available through `input`.
