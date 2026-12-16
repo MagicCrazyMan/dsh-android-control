@@ -18,9 +18,15 @@ if (status.connected) {
     await writeFile(new URL('./state-test/last.png', import.meta.url).pathname, shot.png)
     console.log('SHOT', shot.width, 'x', shot.height, shot.png.length, 'bytes')
     console.log('FOREGROUND', await controller.foreground(device.serial))
-    const dump = await controller.uiDump(device.serial)
-    console.log('UI', dump.nodes.length, 'nodes')
-    console.log(dump.text.split('\n').slice(0, 12).join('\n'))
+    try {
+      const dump = await controller.uiDump(device.serial)
+      console.log('UI', dump.nodes.length, 'nodes')
+      console.log(dump.text.split('\n').slice(0, 12).join('\n'))
+    } catch (error) {
+      // uiautomator 的 UiAutomation 与 GKD 等自动化工具互斥，dump 可能被
+      // 系统杀掉；UI dump 不可用只记为跳过，不中断冒烟。
+      console.log('UI skipped:', String(error?.message ?? error))
+    }
   })
 }
 
