@@ -258,6 +258,10 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   `/android/text` 的单请求原子发送与串行队列，但无法载入手机已有内容。检测用
   `dumpsys input_method`：`mIsInputViewShown` + `mInputEditorInfo`（`inputType` 非 0
   才算已连接编辑器），`imeOptions & 0xff` 为 2–6 表示可用回车确认。
+- 输入框本身是**非受控 input**：组合输入（IME composition）期间不把 React 状态写回
+  DOM、不触发同步，`compositionend` 后以最终文本更新状态并提交，避免中文输入法在
+  组合过程中被控制值覆盖而把拼音字母作为字面文本提交（如 `nihao你好`）；外部文本
+  变更（读取手机字段/虚拟键盘）只在非组合期间同步到 DOM。
 
 ### 可选字段读取助手（AccessibilityService）
 
@@ -295,6 +299,35 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   原 IME 并切换；`restore-adb-keyboard` 仅在当前仍为 ADBKeyboard 且有保存值时切回，
   如果用户手动改了输入法则不覆盖。备份保存在 Host 进程内（按 adb 序列号），
   插件在键盘窗口打开期间重载会丢失备份。
+- **捕获模式（P1）**：`client.js` 的 `CAPTURE_KEY_MAP` 将 `KeyboardEvent.code` 映射为
+  Android keycode（US ANSI 物理位置；小键盘按 NumLock 选择数字或导航键，NumpadAdd/Multiply
+  强制带 shift）；捕获期间在 `window` 捕获阶段监听 `keydown`/`keyup`，`preventDefault` +
+  `stopImmediatePropagation`，修饰键只更新状态并合成到非修饰键的 metaState（CapsLock 与
+  Shift 异或；不发送独立修饰键/CapsLock/NumLock）。按键事件优先经持久
+  `WS /android/keys.ws` 按序发送，WebSocket 不可用时回退 Promise FIFO 队列调用
+  `actions.sendKey` -> `POST /android/key`；`capturePressed` Set 在 `keydown` 加入事件
+  code、`keyup` 移除，布局按事件 code/修饰键 code 集合高亮对应键帽，长按/重复事件期间
+  保持高亮、松开即熄灭（无定时器/闪烁状态）。进入捕获保存
+  `inputOpen` 并关闭输入条，退出恢复；
+  点击键盘窗口外、`window.blur`、页面隐藏、关闭键盘/主面板或卸载时自动退出并清理监听与
+  按键状态。复用现有 `/android/key` 与 scrcpy/adb 注入路径；浏览器保留快捷键
+  仍无法在基础模式下捕获（P2 才考虑 `navigator.keyboard.lock`，且不实现全屏）。
+- **捕获按键 WebSocket**：捕获开启时客户端建立 `WS /android/keys.ws`（复用与
+  `/android/live.ws` 相同的 carrier 鉴权/fence）；按键以 `{keycode, modifiers, repeat}`
+  JSON 帧发送，不等待逐键响应，依赖 WebSocket 顺序保证与 Host 端 Promise 链串行注入。
+  Host 用内置的最小帧解码器处理 masked client frame（支持分片 TCP、多帧、ping/pong/
+  close），复用 `injectKey` 与 scrcpy/adb 两条注入路径；出错时回发 `{error}` 文本帧。
+  连接建立前的按键先缓存，打开后按序发送；WebSocket 不可用或中途断开时回退 HTTP
+  `POST /android/key` 队列并冲掉缓存，状态行显示 `WebSocket` / `HTTP`。
+- **P2 Keyboard Lock（不主动全屏）**：开启捕获时在用户点击手势内检测
+  `navigator.keyboard.lock`；不存在时直接提示“当前浏览器不支持键盘锁定”，不调用
+  `requestFullscreen`。存在时直接调用 `lock()`（仍不请求/退出全屏，不监听
+  `fullscreenchange`）：成功显示“完整捕获已启用”；因权限/浏览器策略失败则提示错误并
+  保持基础捕获；捕获退出/主面板收起/卸载时调用 `unlock()`，用 generation 计数防止
+  pending 的 `lock()` 在退出后覆盖状态。
+- 虚拟键盘按钮点击高亮走 CSS `:active`（按下高亮、松开恢复），不再维护点击闪烁状态；
+  键帽样式设置 `outline: none`、`!important` 边框覆盖、`tabIndex=-1` 且焦点即失，
+  避免浏览器焦点描边或 Chrome 深色 color-scheme 原生边框残留。
 
 ## 状态与文件
 

@@ -67,6 +67,8 @@ const TEXT_PATH = '/android/text'
 const INPUT_PATH = '/android/input'
 /** Virtual-keyboard / shortcut key injection with modifiers. */
 const KEY_PATH = '/android/key'
+/** Persistent WebSocket key channel for low-latency capture mode. */
+const KEY_WS_PATH = '/android/keys.ws'
 
 /** Android KeyEvent metaState bits for each semantic modifier. */
 const MODIFIER_META = {
@@ -115,6 +117,54 @@ function websocketFrame(opcode, payload) {
     header.writeBigUInt64BE(BigInt(length), 2)
   }
   return Buffer.concat([header, payload])
+}
+
+/**
+ * Decode masked client-to-server WebSocket frames. Capture-mode messages are
+ * tiny JSON frames (unfragmented), so a minimal decoder avoids another
+ * dependency while still handling split TCP chunks and multiple frames per
+ * chunk.
+ * @param {Buffer} buffer
+ * @returns {{ frames: Array<{ opcode: number, payload: Buffer }>, rest: Buffer }}
+ */
+function decodeClientWebSocketFrames(buffer) {
+  const frames = []
+  let offset = 0
+  while (buffer.length - offset >= 2) {
+    const first = buffer[offset]
+    const second = buffer[offset + 1]
+    const fin = (first & 0x80) !== 0
+    const opcode = first & 0x0f
+    const masked = (second & 0x80) !== 0
+    let length = second & 0x7f
+    let headerLength = 2
+    if (length === 126) {
+      if (buffer.length - offset < 4) break
+      length = buffer.readUInt16BE(offset + 2)
+      headerLength = 4
+    } else if (length === 127) {
+      if (buffer.length - offset < 10) break
+      const bigLength = buffer.readBigUInt64BE(offset + 2)
+      if (bigLength > 16n * 1024n) throw new Error('WebSocket frame too large')
+      length = Number(bigLength)
+      headerLength = 10
+    }
+    if (length > 16 * 1024) throw new Error('WebSocket frame too large')
+    const maskLength = masked ? 4 : 0
+    const payloadOffset = offset + headerLength + maskLength
+    if (buffer.length < payloadOffset + length) break
+    if (!fin) throw new Error('fragmented WebSocket frames are not supported')
+    const payload = Buffer.from(buffer.subarray(payloadOffset, payloadOffset + length))
+    if (masked) {
+      const mask = buffer.subarray(offset + headerLength, offset + headerLength + 4)
+      for (let index = 0; index < payload.length; index += 1) {
+        payload[index] ^= mask[index % 4]
+      }
+    }
+    frames.push({ opcode, payload })
+    offset = payloadOffset + length
+  }
+  return { frames, rest: buffer.subarray(offset) }
 }
 
 const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
@@ -333,6 +383,73 @@ export function apply(ctx) {
         if (submit) await controller.shell(device.serial, 'input keyevent 66')
       })
       return 'adb'
+    }
+    /**
+     * Inject one Android keycode with modifiers/repeat. Shared by the HTTP
+     * `/android/key` route and the persistent capture WebSocket.
+     * @param {Record<string, unknown>} body
+     */
+    const injectKey = async (body) => {
+      let keycode
+      if (typeof body?.keycode === 'number') {
+        keycode = body.keycode
+      } else if (typeof body?.key === 'string') {
+        const name = body.key.toLowerCase()
+        keycode = /^\d+$/.test(name) ? Number(name) : KEY_CODES[name]
+      }
+      if (!Number.isInteger(keycode) || keycode <= 0 || keycode > 400) {
+        const error = new Error('valid keycode (1-400) or key name required')
+        error.status = 400
+        throw error
+      }
+      let modifiers
+      try {
+        modifiers = parseModifiers(body.modifiers)
+      } catch (error) {
+        error.status = 400
+        throw error
+      }
+      const repeat = Math.max(1, Math.min(20, Math.round(Number(body.repeat) || 1)))
+      const metaState = metaStateFor(modifiers)
+      // Modifier combinations and editing/navigation/focus keys may change
+      // the text field; invalidate the cached baseline so the next panel
+      // edit re-reads it. Pure cursor/function keys keep the baseline.
+      const invalidated = !(modifiers.length === 0 && SAFE_KEYCODES.has(keycode))
+      const startedAt = Date.now()
+      const resolved = await controller.resolve()
+      const serial = resolved.serial
+      if (invalidated) inputSessions.invalidate(serial)
+      const control = scrcpy.control
+      let via
+      if (control !== null && control.ready) {
+        await control.keyWithMeta(keycode, metaState, repeat)
+        via = 'scrcpy'
+      } else {
+        await controller.exclusive(async () => {
+          const device = await controller.resolve()
+          await controller.ensureAwake(device.serial)
+          if (modifiers.length === 0) {
+            const codes = Array.from({ length: repeat }, () => String(keycode)).join(' ')
+            await controller.shell(device.serial, `input keyevent ${codes}`)
+          } else {
+            const modKeys = modifiers.map(name => MODIFIER_KEYCODES[name]).join(' ')
+            for (let index = 0; index < repeat; index += 1) {
+              await controller.shell(device.serial, `input keycombination -t 50 ${modKeys} ${keycode}`)
+            }
+          }
+        })
+        via = 'adb'
+      }
+      return {
+        ok: true,
+        via,
+        keycode,
+        metaState,
+        modifiers,
+        repeat,
+        invalidated,
+        latencyMs: Date.now() - startedAt,
+      }
     }
     const register = (route, label) => scope.effect(() => {
       try {
@@ -1075,71 +1192,86 @@ export function apply(ctx) {
           sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
           return
         }
-        let keycode
-        if (typeof body.keycode === 'number') {
-          keycode = body.keycode
-        } else if (typeof body.key === 'string') {
-          const name = body.key.toLowerCase()
-          keycode = /^\d+$/.test(name) ? Number(name) : KEY_CODES[name]
-        }
-        if (!Number.isInteger(keycode) || keycode <= 0 || keycode > 400) {
-          sendJson(res, 400, { ok: false, message: 'valid keycode (1-400) or key name required' })
-          return
-        }
-        let modifiers
         try {
-          modifiers = parseModifiers(body.modifiers)
+          sendJson(res, 200, await injectKey(body))
         } catch (error) {
-          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
-          return
-        }
-        const repeat = Math.max(1, Math.min(20, Math.round(Number(body.repeat) || 1)))
-        const metaState = metaStateFor(modifiers)
-        // Modifier combinations and editing/navigation/focus keys may change
-        // the text field; invalidate the cached baseline so the next panel
-        // edit re-reads it. Pure cursor/function keys keep the baseline.
-        const invalidated = !(modifiers.length === 0 && SAFE_KEYCODES.has(keycode))
-        const startedAt = Date.now()
-        try {
-          const resolved = await controller.resolve()
-          const serial = resolved.serial
-          if (invalidated) inputSessions.invalidate(serial)
-          const control = scrcpy.control
-          let via
-          if (control !== null && control.ready) {
-            await control.keyWithMeta(keycode, metaState, repeat)
-            via = 'scrcpy'
-          } else {
-            await controller.exclusive(async () => {
-              const device = await controller.resolve()
-              await controller.ensureAwake(device.serial)
-              if (modifiers.length === 0) {
-                const codes = Array.from({ length: repeat }, () => String(keycode)).join(' ')
-                await controller.shell(device.serial, `input keyevent ${codes}`)
-              } else {
-                const modKeys = modifiers.map(name => MODIFIER_KEYCODES[name]).join(' ')
-                for (let index = 0; index < repeat; index += 1) {
-                  await controller.shell(device.serial, `input keycombination -t 50 ${modKeys} ${keycode}`)
-                }
-              }
-            })
-            via = 'adb'
-          }
-          sendJson(res, 200, {
-            ok: true,
-            via,
-            keycode,
-            metaState,
-            modifiers,
-            repeat,
-            invalidated,
-            latencyMs: Date.now() - startedAt,
-          })
-        } catch (error) {
-          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+          sendJson(res, error.status ?? 500, { ok: false, message: String(error?.message ?? error) })
         }
       },
     }, `android-control: POST ${KEY_PATH}`)
+
+    registerUpgradeRoute({
+      path: KEY_WS_PATH,
+      // Capture-mode key stream: a persistent WebSocket avoids per-key HTTP
+      // round trips. Messages are ordered; the client does not wait for acks.
+      handler: (req, socket) => {
+        const key = req.headers['sec-websocket-key']
+        if (typeof key !== 'string') {
+          socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+          return
+        }
+        socket.write(
+          'HTTP/1.1 101 Switching Protocols\r\n'
+          + 'Upgrade: websocket\r\n'
+          + 'Connection: Upgrade\r\n'
+          + `Sec-WebSocket-Accept: ${websocketAccept(key)}\r\n\r\n`,
+        )
+        socket.setNoDelay(true)
+        let buffer = Buffer.alloc(0)
+        let chain = Promise.resolve()
+        const sendError = (message) => {
+          if (socket.destroyed) return
+          try {
+            socket.write(websocketFrame(0x1, Buffer.from(JSON.stringify({ error: message }))))
+          } catch {
+            // The socket is gone; nothing else to do.
+          }
+        }
+        const enqueueMessage = (payload) => {
+          let body
+          try {
+            body = JSON.parse(payload.toString('utf8'))
+          } catch {
+            sendError('invalid key message')
+            return
+          }
+          chain = chain
+            .then(async () => {
+              if (socket.destroyed) return
+              await injectKey(body)
+            })
+            .catch((error) => {
+              sendError(String(error?.message ?? error))
+            })
+        }
+        socket.on('data', (chunk) => {
+          buffer = Buffer.concat([buffer, chunk])
+          let decoded
+          try {
+            decoded = decodeClientWebSocketFrames(buffer)
+          } catch (error) {
+            sendError(String(error?.message ?? error))
+            socket.destroy()
+            return
+          }
+          buffer = decoded.rest
+          for (const frame of decoded.frames) {
+            if (frame.opcode === 0x8) {
+              socket.end()
+              return
+            }
+            if (frame.opcode === 0x9) {
+              if (!socket.destroyed) socket.write(websocketFrame(0xA, frame.payload))
+              continue
+            }
+            if (frame.opcode === 0xA) continue
+            if (frame.opcode === 0x1 || frame.opcode === 0x2) enqueueMessage(frame.payload)
+          }
+        })
+        socket.on('close', () => { buffer = Buffer.alloc(0) })
+        socket.on('error', () => {})
+      },
+    }, `android-control: WS ${KEY_WS_PATH}`)
 
     register({
       kind: 'exact',

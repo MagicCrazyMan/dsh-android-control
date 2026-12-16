@@ -21,6 +21,12 @@
 - `POST /android/key`（scrcpy `keyWithMeta` + adb `input keycombination`/`keyevent` 回退）与
   `POST /android/ime`；输入条就绪时可打印字符/退格/回车优先走 `/android/input`
   的完整文本 + revision 同步，而不是逐个 `/android/text`。
+- 后续 P1 捕获模式：工具栏「捕获」把电脑键盘 `event.code` 映射为 Android 按键并经
+  `/android/key` 发送，支持修饰键/CapsLock/NumLock 合成、按键按下高亮/松开熄灭、输入条互斥关闭与
+  点击外部/失焦自动退出；详见 `docs/keyboard-capture.md`（`docs/keyboard-capture` 分支）。
+- 虚拟键盘按钮点击为按下高亮、松开恢复，并移除点击后的白色焦点描边。
+- P2：捕获开启时自动检测并尝试 `navigator.keyboard.lock`（不请求全屏）；不支持时直接
+  提示不支持，成功显示完整捕获状态，失败提示原因并保留基础捕获，退出时 unlock。
 
 首版简化：按键不支持长按连发；数字小键盘固定按数字/运算符发送，NumLock 仅发送系统
 NumLock 键；宿主 IME 备份不跨插件重载持久化。
