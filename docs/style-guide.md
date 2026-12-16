@@ -89,8 +89,8 @@ drawable（`bg_button_primary.xml` / `bg_button_secondary.xml`）只能引用 `@
 | 原语 / 类 | 用法 |
 |---|---|
 | `Card` | 所有浮窗外壳（镜像主面板、虚拟键盘、详细信息）：`dsh-android-ui dsh-android-card`，`padding: 10px`、`radius: lg`、`max-height: calc(100vh - 16px)`、可滚动 |
-| `Button` | `variant`: `default`（描边/填充）、`link`（详情内联开关/数字）、`row`（设备行）、`square`（20×20 图标按钮）；`active` 输出 `aria-pressed` + `.is-active`；`disabled` 用原生属性；可加 `className`: `is-block`（等分底部按钮）、`is-accent`（强调链接） |
-| `IconButton` | 24×24 透明标题栏图标按钮，`name` 取 `UI_ICON_SHAPES` 的键；`active` 切换高亮 |
+| `Button` | `variant`: `default`（描边/填充）、`link`（详情内联开关/数字）、`row`（设备行）、`square`（20×20 图标按钮）；`active` 输出 `aria-pressed` + `.is-active`；`disabled` 用原生属性；可加 `className`: `is-accent`（强调链接） |
+| `IconButton` | 24×24 透明图标按钮（标题栏与底栏 `.dsh-android-toolbar`），`name` 取 `UI_ICON_SHAPES` 的键；`active` 切换高亮 |
 | `BrandIcon` | 内联 `ICON_DATA_URL` 品牌插画（悬浮按钮 52px、标题栏 18px） |
 | `UiIcon` | 线性图标渲染器（默认 14px） |
 | `.dsh-android-key` | 虚拟键帽（`is-fn` 功能键、`is-active` 按下/捕获高亮）；键盘专用，不包裹 `Button` |
@@ -127,7 +127,8 @@ helper 控件：
    - `aria-hidden`，可访问名称由按钮的 `title` / `aria-label` 提供。
    - 禁止：每个按钮手写一份 `<svg>`、用 Unicode/emoji 当图标（`⌨`、`✕`、`×`、`−`、`+`
      等）、引入图标字体。键帽上的 `⌫`、`↵`、方向箭头是键帽标签，可保留为文本。
-3. **避免重复语义**：输入文本用 `type`，虚拟键盘用 `keyboard`，最近任务用 `recents`；
+3. **避免重复语义**：输入文本用 `type`，虚拟键盘用 `keyboard`，最近任务用 `recents`，
+   回控用 `pointer`，切换视图按目标模式用 `image` / `video`，详细信息用 `details`；
    关闭统一用 `x`，不要新增第二套同义图标。
 4. **helper**：只保留状态点 `bg_dot.xml`（运行时着色）；品牌图用 WebP 拷贝，不再维护
    独立的蓝色键盘矢量图标。

@@ -704,6 +704,14 @@ window.__ModuleLoader__.load({
 .dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }
 .dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
+.dsh-android-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 8px;
+}
 .dsh-android-btn {
   display: inline-flex;
   align-items: center;
@@ -729,7 +737,6 @@ window.__ModuleLoader__.load({
 .dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }
 .dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-btn:disabled { cursor: default; opacity: 0.45; }
-.dsh-android-btn.is-block { flex: 1 1 0; padding-left: 0; padding-right: 0; }
 .dsh-android-btn.is-square {
   flex: 0 0 auto;
   width: 20px;
@@ -961,6 +968,25 @@ window.__ModuleLoader__.load({
         ['circle', { cx: 12, cy: 12, r: 10 }],
         ['path', { d: 'M12 16v-4' }],
         ['path', { d: 'M12 8h.01' }],
+      ],
+      pointer: [
+        ['path', { d: 'M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z' }],
+      ],
+      video: [
+        ['path', { d: 'm16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5' }],
+        ['rect', { x: 2, y: 6, width: 14, height: 12, rx: 2 }],
+      ],
+      image: [
+        ['rect', { width: 18, height: 18, x: 3, y: 3, rx: 2, ry: 2 }],
+        ['circle', { cx: 9, cy: 9, r: 2 }],
+        ['path', { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' }],
+      ],
+      details: [
+        ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
+        ['path', { d: 'M14 2v4a2 2 0 0 0 2 2h4' }],
+        ['path', { d: 'M10 9H8' }],
+        ['path', { d: 'M16 13H8' }],
+        ['path', { d: 'M16 17H8' }],
       ],
       keyboard: [
         ['rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }],
@@ -3942,21 +3968,6 @@ window.__ModuleLoader__.load({
           h(BrandIcon, { size: 18 }),
           h('div', { style: { flex: 1 } }),
           h(IconButton, {
-            name: 'sun',
-            title: '唤醒屏幕（息屏后重新点亮）',
-            ariaLabel: '唤醒屏幕',
-            onClick: sendWake,
-          }),
-          h(IconButton, {
-            name: 'refresh',
-            title: '刷新视频流',
-            onClick: () => {
-              setFrame(null)
-              setFailed(false)
-              setReload(value => value + 1)
-            },
-          }),
-          h(IconButton, {
             name: 'smartphone',
             title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',
             ariaLabel: '切换设备',
@@ -3966,36 +3977,6 @@ window.__ModuleLoader__.load({
               void refreshDevices()
             },
           }),
-          mode === MODE.ready
-            ? h(IconButton, {
-              name: 'type',
-              size: 14,
-              title: inputOpen ? '关闭输入' : '输入文本到手机焦点',
-              ariaLabel: '输入文本',
-              active: inputOpen,
-              onClick: () => {
-                if (inputOpen) {
-                  closeInputBar()
-                  return
-                }
-                openInputBar(false)
-                void refreshIme()
-              },
-            })
-            : null,
-          mode === MODE.ready
-            ? h(IconButton, {
-              name: 'keyboard',
-              size: 14,
-              title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
-              ariaLabel: '虚拟键盘',
-              active: keyboardOpen,
-              onClick: () => {
-                if (keyboardOpen) closeKeyboardWindow()
-                else openKeyboardWindow()
-              },
-            })
-            : null,
           h('div', {
             ref: versionWrapRef,
             style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
@@ -4178,19 +4159,46 @@ window.__ModuleLoader__.load({
           : null,
         mode !== MODE.ready
           ? null
-          : h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
-          h(Button, {
-            label: '回控',
+          : h('div', { className: 'dsh-android-toolbar' },
+          h(IconButton, {
+            name: 'pointer',
+            size: 14,
             active: control,
-            className: 'is-block',
-            title: '开启后，点击或拖动画面即可操作手机',
+            title: '回控：开启后，点击或拖动画面即可操作手机',
+            ariaLabel: '回控',
             onClick: () => setControl(value => !value),
           }),
-          h(Button, {
-            label: view === VIEW.video ? '切换图片流' : '切换视频流',
-            className: 'is-block',
-            style: { flex: 1.4 },
-            title: `当前${VIEW_LABEL[view]}，点击切换`,
+          h(IconButton, {
+            name: 'type',
+            size: 14,
+            active: inputOpen,
+            title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
+            ariaLabel: '输入框',
+            onClick: () => {
+              if (inputOpen) {
+                closeInputBar()
+                return
+              }
+              openInputBar(false)
+              void refreshIme()
+            },
+          }),
+          h(IconButton, {
+            name: 'keyboard',
+            size: 14,
+            active: keyboardOpen,
+            title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
+            ariaLabel: '虚拟键盘',
+            onClick: () => {
+              if (keyboardOpen) closeKeyboardWindow()
+              else openKeyboardWindow()
+            },
+          }),
+          h(IconButton, {
+            name: view === VIEW.video ? 'image' : 'video',
+            size: 14,
+            title: `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
+            ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
             onClick: () => {
               setStatus('')
               setFailed(false)
@@ -4199,13 +4207,31 @@ window.__ModuleLoader__.load({
               setView(view === VIEW.video ? VIEW.image : VIEW.video)
             },
           }),
-          h(Button, {
-            label: '详细信息',
+          h(IconButton, {
+            name: 'refresh',
+            size: 14,
+            title: '刷新视频流',
+            ariaLabel: '刷新视频流',
+            onClick: () => {
+              setFrame(null)
+              setFailed(false)
+              setReload(value => value + 1)
+            },
+          }),
+          h(IconButton, {
+            name: 'details',
+            size: 14,
             active: detailsOpen,
-            className: 'is-block',
-            style: { flex: 1.4 },
             title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
+            ariaLabel: '详细信息',
             onClick: toggleDetailsWindow,
+          }),
+          h(IconButton, {
+            name: 'sun',
+            size: 14,
+            title: '唤醒屏幕（息屏后重新点亮）',
+            ariaLabel: '唤醒屏幕',
+            onClick: sendWake,
           }),
         ),
       )
