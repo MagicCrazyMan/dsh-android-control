@@ -601,6 +601,100 @@ window.__ModuleLoader__.load({
       return { bytes: buffer.slice(start, end), rest: buffer.slice(end) }
     }
 
+    const SCREENSHOT_URL_TTL_MS = 60_000
+
+    function padNumber(value, length = 2) {
+      return String(value).padStart(length, '0')
+    }
+
+    /** Local-time filename for a client-side mirror capture. */
+    function screenshotFilename(now = new Date()) {
+      const date = `${now.getFullYear()}${padNumber(now.getMonth() + 1)}${padNumber(now.getDate())}`
+      const time = `${padNumber(now.getHours())}${padNumber(now.getMinutes())}${padNumber(now.getSeconds())}-${padNumber(now.getMilliseconds(), 3)}`
+      return `android-screenshot-${date}-${time}.png`
+    }
+
+    /**
+     * Copy a decoded image or canvas into a detached canvas at source
+     * resolution, so later frames cannot change the captured picture.
+     */
+    function copyFrameToCanvas(source, width, height) {
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+        throw new Error('画面尺寸无效')
+      }
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (context === null) {
+        canvas.width = 0
+        canvas.height = 0
+        throw new Error('无法创建截图画布')
+      }
+      try {
+        context.drawImage(source, 0, 0, width, height)
+      } catch {
+        canvas.width = 0
+        canvas.height = 0
+        throw new Error('无法复制当前画面')
+      }
+      return canvas
+    }
+
+    /** Decode one JPEG blob and copy its pixels into a detached canvas. */
+    function snapshotImageBlob(blob) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(blob)
+        const image = new Image()
+        image.onload = () => {
+          try {
+            resolve(copyFrameToCanvas(image, image.naturalWidth, image.naturalHeight))
+          } catch (error) {
+            reject(error)
+          } finally {
+            URL.revokeObjectURL(url)
+          }
+        }
+        image.onerror = () => {
+          URL.revokeObjectURL(url)
+          reject(new Error('画面帧解码失败'))
+        }
+        image.src = url
+      })
+    }
+
+    function encodeCanvasPng(canvas) {
+      return new Promise((resolve, reject) => {
+        try {
+          canvas.toBlob((blob) => {
+            if (blob === null) reject(new Error('PNG 编码失败'))
+            else resolve(blob)
+          }, 'image/png')
+        } catch {
+          reject(new Error('PNG 编码失败'))
+        }
+      })
+    }
+
+    function triggerBlobDownload(blob, filename) {
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = filename
+      anchor.style.display = 'none'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      setTimeout(() => URL.revokeObjectURL(url), SCREENSHOT_URL_TTL_MS)
+    }
+
+    /** Identify the stream session that produced a frame (not just its view). */
+    function streamFrameKey(view, reload, codec, open, mode) {
+      return view === VIEW.video
+        ? `video|${open ? 1 : 0}|${mode}|${reload}|${codec}`
+        : `image|${open ? 1 : 0}|${mode}|${reload}`
+    }
+
     /**
      * Single stylesheet for every Web overlay. Semantic tokens fall back to
      * the host palette values (DSH light/dark aliases) so the panel follows
@@ -1090,6 +1184,10 @@ window.__ModuleLoader__.load({
         ['rect', { width: 18, height: 18, x: 3, y: 3, rx: 2, ry: 2 }],
         ['circle', { cx: 9, cy: 9, r: 2 }],
         ['path', { d: 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21' }],
+      ],
+      camera: [
+        ['path', { d: 'M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z' }],
+        ['circle', { cx: 12, cy: 13, r: 3 }],
       ],
       details: [
         ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
@@ -3169,6 +3267,8 @@ window.__ModuleLoader__.load({
       const [control, setControl] = React.useState(false)
       const [reload, setReload] = React.useState(0)
       const [frame, setFrame] = React.useState(null)
+      const [frameReadyKey, setFrameReadyKey] = React.useState(null)
+      const [capturing, setCapturing] = React.useState(false)
       const [status, setStatus] = React.useState('')
       const [failed, setFailed] = React.useState(false)
       const [marker, setMarker] = React.useState(null)
@@ -3265,11 +3365,23 @@ window.__ModuleLoader__.load({
       const [hevcSupported, setHevcSupported] = React.useState(null)
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
+      const imageBlobRef = React.useRef(null)
+      const captureBusyRef = React.useRef(false)
       const h264RetriesRef = React.useRef(0)
       const avcNoDescriptionRef = React.useRef(false)
       const avcCRefUsed = React.useRef(false)
       const retryRef = React.useRef(null)
       const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
+      const currentStreamKey = streamFrameKey(view, reload, codec, open, mode)
+      const frameReady = mode === MODE.ready && !failed && frameReadyKey === currentStreamKey
+      const captureDisabled = capturing || secureWindow || !frameReady
+      const captureTitle = capturing
+        ? '正在生成截图…'
+        : secureWindow
+          ? '当前画面受保护，无法截图'
+          : !frameReady
+            ? '画面尚未就绪，暂时无法截图'
+            : '截取当前画面（下载 PNG 到本机）'
       const activeGroup = devices.find(group => group.transports.some(transport => transport.active === true)) ?? null
       const activeTransport = activeGroup === null
         ? undefined
@@ -3502,6 +3614,7 @@ window.__ModuleLoader__.load({
       // buffering, which could hold back the tail of a large key frame.
       React.useEffect(() => {
         if (!open || mode !== MODE.ready || view !== VIEW.video || !WEB_CODECS) return undefined
+        const frameKey = streamFrameKey(VIEW.video, reload, codec, open, mode)
         let cancelled = false
         let socket = null
         let decoder = null
@@ -3521,6 +3634,7 @@ window.__ModuleLoader__.load({
 
         const fail = (message) => {
           if (cancelled) return
+          setFrameReadyKey(previous => (previous === frameKey ? null : previous))
           reportDiag({ event: 'h264-fail', message })
           cancelled = true
           if (socket !== null) {
@@ -3570,7 +3684,16 @@ window.__ModuleLoader__.load({
             canvas.height = height
           }
           const context = canvas.getContext('2d')
-          if (context !== null) context.drawImage(frame, 0, 0, width, height)
+          if (context === null) {
+            fail('无法获取画布上下文')
+            return
+          }
+          try {
+            context.drawImage(frame, 0, 0, width, height)
+          } catch (error) {
+            fail(error?.message ?? '画面绘制失败')
+            return
+          }
           if (mismatched && !sizeWarned) {
             sizeWarned = true
             setStatus('解码器输出尺寸与视频流不一致，建议改用 H.264')
@@ -3593,6 +3716,7 @@ window.__ModuleLoader__.load({
               canvasHeight: height,
             })
             ready = true
+            setFrameReadyKey(frameKey)
             h264RetriesRef.current = 0
             h265RetriesRef.current = 0
             if (watchdog !== null) { clearTimeout(watchdog); watchdog = null }
@@ -3693,6 +3817,7 @@ window.__ModuleLoader__.load({
 
         bytesRef.current = 0
         setBitrate(0)
+        setFrameReadyKey(null)
         setStatus('连接视频流…')
         setFailed(false)
         reportDiag({ event: 'h264-open', codec, view, reload })
@@ -3732,25 +3857,45 @@ window.__ModuleLoader__.load({
           if (fpsTimer !== null) clearInterval(fpsTimer)
           if (watchdog !== null) clearTimeout(watchdog)
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
+          setFrameReadyKey(previous => (previous === frameKey ? null : previous))
         }
       }, [open, mode, view, reload, codec])
 
       React.useEffect(() => {
         if (!open || mode !== MODE.ready || view !== VIEW.image) return undefined
+        const frameKey = streamFrameKey(VIEW.image, reload, codec, open, mode)
         const controller = new AbortController()
         let cancelled = false
         let currentUrl = null
+        let currentBlob = null
         let buffer = new Uint8Array(0)
 
+        imageBlobRef.current = null
+        setFrameReadyKey(null)
+        setFrame(null)
+
         const publish = (bytes) => {
-          const url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }))
+          const blob = new Blob([bytes], { type: 'image/jpeg' })
+          const url = URL.createObjectURL(blob)
           if (currentUrl !== null) URL.revokeObjectURL(currentUrl)
           currentUrl = url
-          if (!cancelled) setFrame(url)
+          currentBlob = blob
+          imageBlobRef.current = blob
+          if (!cancelled) {
+            setFrame(url)
+            setFrameReadyKey(frameKey)
+          }
+        }
+
+        const clearCurrentFrame = () => {
+          if (currentBlob !== null && imageBlobRef.current === currentBlob) imageBlobRef.current = null
+          currentBlob = null
+          setFrameReadyKey(previous => (previous === frameKey ? null : previous))
         }
 
         const retryLater = () => {
           if (cancelled) return
+          clearCurrentFrame()
           setFailed(true)
           setStatus('画面断开，重连中…')
           if (retryRef.current !== null) clearTimeout(retryRef.current)
@@ -3770,6 +3915,7 @@ window.__ModuleLoader__.load({
             })
             if (!response.ok) {
               if (!cancelled) {
+                clearCurrentFrame()
                 setFailed(true)
                 setStatus(`HTTP ${response.status}`)
               }
@@ -3794,6 +3940,7 @@ window.__ModuleLoader__.load({
             if (!cancelled) retryLater()
           } catch (error) {
             if (cancelled || error.name === 'AbortError') return
+            clearCurrentFrame()
             setFailed(true)
             setStatus(`连接失败：${error.message}`)
             retryLater()
@@ -3809,6 +3956,8 @@ window.__ModuleLoader__.load({
             retryRef.current = null
           }
           if (currentUrl !== null) URL.revokeObjectURL(currentUrl)
+          if (currentBlob !== null && imageBlobRef.current === currentBlob) imageBlobRef.current = null
+          setFrameReadyKey(previous => (previous === frameKey ? null : previous))
         }
       }, [open, mode, view, reload])
 
@@ -4454,6 +4603,55 @@ window.__ModuleLoader__.load({
           .catch((error) => setStatus(`唤醒失败：${error.message}`))
       }, [failed])
 
+      /**
+       * Capture the currently displayed stream on the client: copy the video
+       * canvas or decode the latest JPEG blob into a detached canvas, encode
+       * PNG and hand it to the browser as a local download. No host route or
+       * device access is involved.
+       */
+      const captureFrame = React.useCallback(async () => {
+        if (captureBusyRef.current || capturing) return
+        if (secureWindow) {
+          setStatus('当前画面受保护，无法截图')
+          return
+        }
+        if (!frameReady) {
+          setStatus('当前没有可截取的画面')
+          return
+        }
+        const videoCanvas = view === VIEW.video ? canvasRef.current : null
+        const imageBlob = view === VIEW.image ? imageBlobRef.current : null
+        if (view === VIEW.video && videoCanvas === null) {
+          setStatus('截图失败：画面尚未就绪')
+          return
+        }
+        if (view === VIEW.image && imageBlob === null) {
+          setStatus('截图失败：画面尚未就绪')
+          return
+        }
+        captureBusyRef.current = true
+        setCapturing(true)
+        setStatus('正在生成截图…')
+        let snapshot = null
+        try {
+          snapshot = view === VIEW.video
+            ? copyFrameToCanvas(videoCanvas, videoCanvas.width, videoCanvas.height)
+            : await snapshotImageBlob(imageBlob)
+          const blob = await encodeCanvasPng(snapshot)
+          triggerBlobDownload(blob, screenshotFilename())
+          setStatus(`已开始下载截图（${snapshot.width}×${snapshot.height}）`)
+        } catch (error) {
+          setStatus(`截图失败：${error instanceof Error ? error.message : String(error)}`)
+        } finally {
+          if (snapshot !== null) {
+            snapshot.width = 0
+            snapshot.height = 0
+          }
+          captureBusyRef.current = false
+          setCapturing(false)
+        }
+      }, [capturing, frameReady, secureWindow, view])
+
       const sendTap = React.useCallback((x, y, localX, localY) => {
         setMarker({ x: localX, y: localY })
         setStatus('发送点击…')
@@ -4754,7 +4952,10 @@ window.__ModuleLoader__.load({
       const onButtonPointerMove = (event) => moveDrag(event, buttonRef, buttonDragRef, setAnchor)
       const onButtonPointerUp = (event) => {
         const drag = endDrag(event, buttonDragRef, ANCHOR_POS_KEY)
-        if (drag !== null && !drag.moved) setOpen(true)
+        if (drag !== null && !drag.moved) {
+          setFrameReadyKey(null)
+          setOpen(true)
+        }
       }
       const onPanelPointerDown = (event) => {
         if (event.button !== undefined && event.button !== 0) return
@@ -5196,6 +5397,14 @@ window.__ModuleLoader__.load({
               setFailed(false)
               setReload(value => value + 1)
             },
+          }),
+          h(IconButton, {
+            name: 'camera',
+            size: 14,
+            title: captureTitle,
+            ariaLabel: '截取当前画面',
+            disabled: captureDisabled,
+            onClick: () => { void captureFrame() },
           }),
           h(IconButton, {
             name: 'folder',
