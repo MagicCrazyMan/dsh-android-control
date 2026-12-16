@@ -70,14 +70,26 @@ plugin_manager set_plugin include:android-control enabled=true
 - 每个功能/修复单独开分支：`feat/<topic>`、`fix/<topic>`、`docs/<topic>`；
   **提交前先 `git branch --show-current` 确认不在 `main` 上**（在 main 上 commit
   会破坏"分支 → squash → 发布"的流程）；
-- 分支内可以随意多次 commit（Conventional Commits），但**不要改版本号、不要写
-  CHANGELOG**——版本与变更是"发布"动作；
+- 分支内可以随意多次 commit（Conventional Commits），**不要改版本号**——版本号是
+  "发布"动作；功能/修复开发完成时要同步写 `CHANGELOG.md`，版本标记保持
+  `[未发布]`，见下方「CHANGELOG 规范」；
 - 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →
-  （需要发布时）`chore(release): vX.Y.Z` 更新 `package.json` + `CHANGELOG` →
+  （需要发布时）`chore(release): vX.Y.Z` 更新 `package.json` + `CHANGELOG`
+  （发布 agent 负责把 `[未发布]` 改为 `[X.Y.Z] - YYYY-MM-DD`）→
   `git tag -a vX.Y.Z` → `git push origin main --follow-tags` → 删除分支（`-D`，
   squash 后 git 认为未合并）；
 - 纯文档/杂务的 squash 合并可以不发布版本；
 - 细节与命令示例见 `docs/development.md`。
+
+## CHANGELOG 规范
+
+- 每完成一个功能/修复需求的开发，在合并前同步更新 `CHANGELOG.md`：在顶部的
+  `## [未发布]` 小节下按 `### Added` / `### Changed` / `### Fixed` 分类记录
+  用户可见的变化（没有该小节就新建）；
+- 开发期间的版本标记一律使用 `[未发布]`，不要写具体版本号或日期；
+- 发布新版本时由负责发布的 agent 把 `## [未发布]` 改为
+  `## [X.Y.Z] - YYYY-MM-DD`（与 `plugin/package.json` 的新版本一致），并在顶部
+  新建空的 `## [未发布]` 供后续开发使用。
 
 ## 调试
 

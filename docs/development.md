@@ -93,8 +93,10 @@ cat ~/.dsh/android-control/state.json
 - 每个功能/修复单独开分支：`feat/<topic>`、`fix/<topic>`、`docs/<topic>`
 - 分支内**可以随意多次 commit**（Conventional Commits：`feat(mirror): ...`、
   `fix(tap): ...`、`docs: ...`、`chore: ...`），用于记录过程；
-- **分支内不要改版本号、不要写 CHANGELOG**：版本与变更是"发布"动作，统一在合并时做，
-  避免版本号和更新日志散落在多个提交里。
+- **分支内不要改版本号**：版本号是"发布"动作，统一在发布时改；
+- 功能/修复完成时同步更新 `CHANGELOG.md`：在顶部 `## [未发布]` 小节按
+  Added/Changed/Fixed 记录用户可见变化（没有就新建），版本标记保持 `[未发布]`，
+  不要写具体版本号或日期；只改文档/杂务可以不写。
 
 ### 合并（squash merge）
 
@@ -105,8 +107,8 @@ cat ~/.dsh/android-control/state.json
 3. 用一条汇总提交把整个分支压成一个 commit（信息写清功能、影响面、验证方式）；
 4. 需要发布时，再加一个发布提交：更新 `plugin/package.json` 的 `version`、同步
    `plugin/client.js` 顶部的 `CLIENT_VERSION`（`tools/validate.mjs` 会校验两者一致）、
-   在 `CHANGELOG.md` 写一节 `[X.Y.Z] - YYYY-MM-DD`，然后
-   `git tag -a vX.Y.Z -m "..."`；
+   由发布 agent 把 `CHANGELOG.md` 的 `## [未发布]` 改为 `## [X.Y.Z] - YYYY-MM-DD`
+   （并在顶部新建 `## [未发布]`），然后 `git tag -a vX.Y.Z -m "..."`；
 5. 删除功能分支（本地与远端）。
 
 示例：
