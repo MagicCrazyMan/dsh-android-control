@@ -17,6 +17,14 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_WIDTH = 288
+    /**
+     * Stacking order of the plugin's own overlays. The host mounts
+     * `shell.overlay` inside its own z-index 20 layer, so these values order
+     * the floating button, keyboard and details windows among themselves;
+     * 66-68 keeps them clear of the host chrome scale (60/65/70/71) if the
+     * slot is ever portalled to the document body.
+     */
+    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
     const CLIENT_VERSION = '0.13.1'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
@@ -593,70 +601,311 @@ window.__ModuleLoader__.load({
       return { bytes: buffer.slice(start, end), rest: buffer.slice(end) }
     }
 
-    const buttonStyle = {
-      position: 'fixed',
-      right: 20,
-      bottom: 112,
-      width: 52,
-      height: 52,
-      borderRadius: 26,
-      border: '2px solid rgba(255,255,255,0.75)',
-      background: '#eaf4ff',
-      boxShadow: '0 8px 24px rgba(20, 60, 120, 0.35)',
-      cursor: 'pointer',
-      zIndex: 70,
-      pointerEvents: 'auto',
-      padding: 0,
-      overflow: 'hidden',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
+    /**
+     * Single stylesheet for every Web overlay. Semantic tokens fall back to
+     * the host palette values (DSH light/dark aliases) so the panel follows
+     * the active DSH theme instead of hard-coding a dark-only palette.
+     */
+    const PANEL_CSS = `
+.dsh-android-ui {
+  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);
+  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);
+  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));
+  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));
+  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));
+  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));
+  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);
+  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);
+  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);
+  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);
+  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);
+  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);
+  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);
+  --ac-success: var(--dsw-alias-state-success-primary, #86efac);
+  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));
+  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));
+  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));
+  --ac-radius-xs: var(--dsw-radius-xs, 4px);
+  --ac-radius-sm: var(--dsw-radius-sm, 8px);
+  --ac-radius-md: var(--dsw-radius-md, 12px);
+  --ac-radius-lg: var(--dsw-radius-lg, 16px);
+  --ac-font-caption: 11px;
+  --ac-font-small: 12px;
+  --ac-font-body: 13px;
+  --ac-font-key: 10px;
+  --ac-duration: var(--ds-transition-duration-fast, 0.1s);
+  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
+  color: var(--ac-text);
+  font-family: var(--ac-font);
+}
+.dsh-android-card {
+  position: fixed;
+  right: 20px;
+  bottom: 112px;
+  box-sizing: border-box;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 10px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-lg);
+  background: var(--ac-surface);
+  color: var(--ac-text);
+  box-shadow: var(--ac-shadow);
+  pointer-events: auto;
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+}
+.dsh-android-card:focus { outline: none; }
+.dsh-android-card.is-capturing { border-color: var(--ac-warn); }
+.dsh-android-fab {
+  position: fixed;
+  right: 20px;
+  bottom: 112px;
+  width: 52px;
+  height: 52px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 50%;
+  background: var(--ac-surface);
+  color: var(--ac-text);
+  box-shadow: var(--ac-shadow);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-fab:hover { border-color: var(--ac-accent); }
+.dsh-android-fab:active { transform: scale(0.97); }
+.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }
+.dsh-android-iconbtn {
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ac-radius-sm);
+  background: transparent;
+  color: var(--ac-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }
+.dsh-android-iconbtn:active:not(:disabled),
+.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }
+.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
+.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
+.dsh-android-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-control-bg);
+  color: var(--ac-text-secondary);
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-caption);
+  line-height: 16px;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }
+.dsh-android-btn:active:not(:disabled),
+.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }
+.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
+.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }
+.dsh-android-btn.is-block { flex: 1 1 0; padding-left: 0; padding-right: 0; }
+.dsh-android-btn.is-square {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--ac-radius-xs);
+}
+.dsh-android-btn.is-link {
+  flex: 1 1 auto;
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--ac-radius-xs);
+  background: transparent;
+  color: var(--ac-text-tertiary);
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+}
+.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }
+.dsh-android-btn.is-link:active:not(:disabled),
+.dsh-android-btn.is-link.is-active,
+.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }
+.dsh-android-btn.is-row {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+  background: transparent;
+  text-align: left;
+}
+.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }
+.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }
+.dsh-android-input {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-control-bg);
+  color: var(--ac-text);
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+  outline: none;
+}
+.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }
+.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }
+.dsh-android-input:disabled { opacity: 0.65; cursor: default; }
+.dsh-android-key {
+  margin: 1.5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-xs);
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--ac-control-bg);
+  color: var(--ac-text-secondary);
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-key);
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  overflow: hidden;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }
+.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }
+.dsh-android-key:active,
+.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }
+.dsh-android-key:focus,
+.dsh-android-key:focus-visible { outline: none; box-shadow: none; }
+.dsh-android-viewport {
+  position: relative;
+  margin-top: 8px;
+  min-height: 120px;
+  border-radius: var(--ac-radius-md);
+  overflow: hidden;
+  background: #000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.dsh-android-tooltip {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  min-width: 150px;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-surface-raised);
+  color: var(--ac-text);
+  box-shadow: var(--ac-shadow-tooltip);
+  pointer-events: none;
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-caption);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.dsh-android-detail-row {
+  display: flex;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+}
+.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }
+.dsh-android-secure {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 7px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: var(--ac-radius-md);
+  background: rgba(0, 0, 0, 0.62);
+  color: #f4f4f5;
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-caption);
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+}
+.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }
+.dsh-android-spinner circle { stroke: currentColor; }
+.dsh-android-gesture-line { stroke: var(--ac-accent); }
+.dsh-android-gesture-dot { fill: var(--ac-accent); }
+.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }
+.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }
+.dsh-android-warn { color: var(--ac-warn); }
+.dsh-android-danger { color: var(--ac-danger); }
+.dsh-android-success { color: var(--ac-success); }
+.dsh-android-accent { color: var(--ac-accent); }
+@keyframes dsh-android-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .dsh-android-btn,
+  .dsh-android-iconbtn,
+  .dsh-android-fab,
+  .dsh-android-key {
+    transition: none;
+  }
+  .dsh-android-fab:active { transform: none; }
+  .dsh-android-spinner { animation: none; }
+}
+`
+
+    /** Inject/update the shared stylesheet once per document. */
+    function ensurePanelStyles() {
+      if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return
+      let style = document.getElementById('dsh-android-panel-styles')
+      if (style === null) {
+        style = document.createElement('style')
+        style.id = 'dsh-android-panel-styles'
+        document.head.appendChild(style)
+      }
+      if (style.textContent !== PANEL_CSS) style.textContent = PANEL_CSS
     }
 
-    const panelStyle = {
-      position: 'fixed',
-      right: 20,
-      bottom: 112,
-      zIndex: 70,
-      borderRadius: 14,
-      border: '1px solid rgba(255,255,255,0.14)',
-      background: 'rgba(18,20,24,0.96)',
-      color: '#e8e8e8',
-      boxShadow: '0 12px 40px rgba(0,0,0,0.45)',
-      padding: 10,
-      boxSizing: 'border-box',
-      pointerEvents: 'auto',
-      maxHeight: 'calc(100vh - 16px)',
-      overflowY: 'auto',
-      font: '12px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif',
-    }
-
-    function ToolButton(props) {
-      const disabled = props.disabled === true
-      return h('button', {
-        type: 'button',
-        onClick: disabled ? undefined : props.onClick,
-        title: props.title,
-        disabled,
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 5,
-          border: '1px solid rgba(255,255,255,0.18)',
-          background: props.active ? 'rgba(96,165,250,0.25)' : 'rgba(255,255,255,0.06)',
-          color: props.active ? '#bfdbfe' : '#d8d8d8',
-          borderRadius: 7,
-          padding: '3px 8px',
-          font: '11px system-ui, sans-serif',
-          cursor: disabled ? 'default' : 'pointer',
-          opacity: disabled ? 0.45 : 1,
-          ...(props.style ?? {}),
-        },
-      }, props.icon ?? null, props.label)
-    }
-
-    function Icon(props) {
+    function BrandIcon(props) {
       return h('img', {
         src: ICON_DATA_URL,
         alt: '',
@@ -672,49 +921,135 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Lucide-style inline stroke icons (Lucide, ISC): arrow-left, house, copy.
-     * Keeping the same 1.8 stroke width and round joins as the header icons
-     * makes the virtual-keyboard toolbar feel native to the panel.
+     * Single stroke-icon set for every panel, keyboard and details control
+     * (Lucide path data, ISC): 24 viewBox, 2px stroke, round joins.
      */
+    const UI_ICON_SHAPES = {
+      'arrow-left': [
+        ['path', { d: 'm12 19-7-7 7-7' }],
+        ['path', { d: 'M19 12H5' }],
+      ],
+      home: [
+        ['path', { d: 'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8' }],
+        ['path', { d: 'M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }],
+      ],
+      recents: [
+        ['rect', { width: 12, height: 18, x: 10, y: 3, rx: 2 }],
+        ['path', { d: 'M6 5v14' }],
+        ['path', { d: 'M2 7v10' }],
+      ],
+      sun: [
+        ['circle', { cx: 12, cy: 12, r: 4 }],
+        ['path', { d: 'M12 2v2' }],
+        ['path', { d: 'M12 20v2' }],
+        ['path', { d: 'm4.93 4.93 1.41 1.41' }],
+        ['path', { d: 'm17.66 17.66 1.41 1.41' }],
+        ['path', { d: 'M2 12h2' }],
+        ['path', { d: 'M20 12h2' }],
+        ['path', { d: 'm6.34 17.66-1.41 1.41' }],
+        ['path', { d: 'm19.07 4.93-1.41 1.41' }],
+      ],
+      refresh: [
+        ['path', { d: 'M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' }],
+        ['path', { d: 'M21 3v5h-5' }],
+      ],
+      smartphone: [
+        ['rect', { x: 6, y: 2, width: 12, height: 20, rx: 2.5 }],
+        ['line', { x1: 10, y1: 18, x2: 14, y2: 18 }],
+      ],
+      info: [
+        ['circle', { cx: 12, cy: 12, r: 10 }],
+        ['path', { d: 'M12 16v-4' }],
+        ['path', { d: 'M12 8h.01' }],
+      ],
+      keyboard: [
+        ['rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }],
+        ['path', { d: 'M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h12' }],
+      ],
+      type: [
+        ['path', { d: 'M12 4v16' }],
+        ['path', { d: 'M4 7V4h16v3' }],
+        ['path', { d: 'M9 20h6' }],
+      ],
+      x: [
+        ['path', { d: 'M18 6 6 18' }],
+        ['path', { d: 'm6 6 12 12' }],
+      ],
+      minus: [['path', { d: 'M5 12h14' }]],
+      plus: [
+        ['path', { d: 'M5 12h14' }],
+        ['path', { d: 'M12 5v14' }],
+      ],
+    }
+
     function UiIcon(props) {
+      const shapes = UI_ICON_SHAPES[props.name]
+      if (shapes === undefined) return null
       const size = props.size ?? 14
-      const style = {
-        width: size,
-        height: size,
-        display: 'block',
-        flex: '0 0 auto',
-      }
       const common = {
         width: size,
         height: size,
         viewBox: '0 0 24 24',
         fill: 'none',
         stroke: 'currentColor',
-        strokeWidth: 1.8,
+        strokeWidth: 2,
         strokeLinecap: 'round',
         strokeLinejoin: 'round',
-        style,
+        style: {
+          width: size,
+          height: size,
+          display: 'block',
+          flex: '0 0 auto',
+        },
         'aria-hidden': true,
       }
-      if (props.name === 'arrow-left') {
-        return h('svg', common,
-          h('path', { d: 'm12 19-7-7 7-7' }),
-          h('path', { d: 'M19 12H5' }),
-        )
-      }
-      if (props.name === 'home') {
-        return h('svg', common,
-          h('path', { d: 'M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8' }),
-          h('path', { d: 'M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }),
-        )
-      }
-      if (props.name === 'recent') {
-        return h('svg', common,
-          h('rect', { x: 8, y: 8, width: 14, height: 14, rx: 2 }),
-          h('path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }),
-        )
-      }
-      return null
+      return h('svg', common, shapes.map(([tag, attrs], index) => h(tag, { key: index, ...attrs })))
+    }
+
+    /** Shared button primitive: default, `link`, `row` and `square` variants. */
+    function Button(props) {
+      const { active, disabled = false, variant = 'default', icon, label, children, className, style, ...rest } = props
+      const classes = ['dsh-android-btn']
+      if (variant !== 'default') classes.push(`is-${variant}`)
+      if (active === true) classes.push('is-active')
+      if (typeof className === 'string' && className !== '') classes.push(className)
+      const content = children !== undefined
+        ? (Array.isArray(children) ? children : [children])
+        : [icon ?? null, label ?? null]
+      return h('button', {
+        type: 'button',
+        disabled,
+        'aria-pressed': active === undefined ? undefined : active === true,
+        ...rest,
+        className: classes.join(' '),
+        style: { ...(style ?? {}) },
+      }, ...content)
+    }
+
+    /** Title-bar icon button shared by the mirror, keyboard and details windows. */
+    function IconButton(props) {
+      const { name, size = 13, active, title, ariaLabel, style, disabled = false, className, ...rest } = props
+      return h('button', {
+        type: 'button',
+        title,
+        'aria-label': ariaLabel ?? title,
+        'aria-pressed': active === undefined ? undefined : active === true,
+        disabled,
+        ...rest,
+        className: `dsh-android-iconbtn${active === true ? ' is-active' : ''}${typeof className === 'string' && className !== '' ? ` ${className}` : ''}`,
+        style: { ...(style ?? {}) },
+      }, h(UiIcon, { name, size }))
+    }
+
+    /** Floating window surface shared by the mirror, keyboard and details overlays. */
+    function Card(props) {
+      const { className, style, children, ...rest } = props
+      const kids = Array.isArray(children) ? children : (children === undefined ? [] : [children])
+      return h('div', {
+        ...rest,
+        className: `dsh-android-ui dsh-android-card${typeof className === 'string' && className !== '' ? ` ${className}` : ''}`,
+        style: { ...(style ?? {}) },
+      }, ...kids)
     }
 
     /** Unicode code points, so a diff never splits a surrogate pair. */
@@ -1055,85 +1390,21 @@ window.__ModuleLoader__.load({
             else props.onChange(next)
           },
           onKeyDown: props.onKeyDown,
-          style: {
-            flex: 1,
-            minWidth: 0,
-            padding: '4px 8px',
-            borderRadius: 6,
-            border: '1px solid rgba(255,255,255,0.22)',
-            background: '#121212',
-            color: '#e6e6e6',
-            font: '11px/1.6 system-ui, sans-serif',
-            outline: 'none',
-            opacity: props.ready ? 1 : 0.65,
-          },
+          className: 'dsh-android-input',
         }),
-        h(ToolButton, {
+        h(Button, {
           label: '确认',
           title: '发送到手机并回车',
-          style: { padding: '4px 8px' },
           onClick: props.onSubmit,
         }),
-        h(ToolButton, {
-          label: '×',
+        h(Button, {
+          icon: h(UiIcon, { name: 'x', size: 12 }),
           title: '关闭输入',
-          style: { padding: '4px 7px' },
+          'aria-label': '关闭输入',
           onClick: props.onClose,
         }),
       )
     }
-
-    const KEYBOARD_KEY_STYLE = {
-      margin: '1.5px',
-      minWidth: 0,
-      height: 30,
-      padding: 0,
-      borderRadius: 5,
-      border: '1px solid rgba(255,255,255,0.12)',
-      outline: 'none',
-      appearance: 'none',
-      WebkitAppearance: 'none',
-      WebkitTapHighlightColor: 'transparent',
-      background: '#2a303b',
-      color: '#e8e8e8',
-      font: '10px/1 system-ui, -apple-system, "Segoe UI", sans-serif',
-      cursor: 'pointer',
-      userSelect: 'none',
-      overflow: 'hidden',
-      whiteSpace: 'nowrap',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      boxSizing: 'border-box',
-    }
-    const KEYBOARD_KEY_ACTIVE_STYLE = {
-      background: 'rgba(96,165,250,0.35)',
-      borderColor: '#60a5fa',
-      color: '#dbeafe',
-    }
-    const KEYBOARD_FN_STYLE = { background: '#20252e' }
-    const KEYBOARD_KEY_CSS = `
-.dsh-android-key {
-  -webkit-tap-highlight-color: transparent;
-  border-color: rgba(255,255,255,0.12) !important;
-  border-width: 1px !important;
-  border-style: solid !important;
-}
-.dsh-android-key:focus,
-.dsh-android-key:focus-visible {
-  outline: none !important;
-  box-shadow: none !important;
-  border-color: rgba(255,255,255,0.12) !important;
-}
-.dsh-android-key:active,
-.dsh-android-key.dsh-android-key-active,
-.dsh-android-key.dsh-android-key-active:focus,
-.dsh-android-key.dsh-android-key-active:focus-visible {
-  background: rgba(96,165,250,0.35) !important;
-  border-color: #60a5fa !important;
-  color: #dbeafe !important;
-}
-`
 
     /**
      * Physical keyboard mapping for capture mode. `event.code` is layout
@@ -1622,30 +1893,16 @@ window.__ModuleLoader__.load({
         })
         : null
 
-      const headerButtonStyle = {
-        padding: '3px 7px',
-        borderRadius: 6,
-        border: '1px solid rgba(255,255,255,0.16)',
-        background: 'rgba(255,255,255,0.06)',
-        color: '#d8d8d8',
-        font: '10px system-ui, sans-serif',
-        cursor: 'pointer',
-      }
-
-      return h('div', {
+      return h(Card, {
         ref: windowRef,
         tabIndex: -1,
+        className: captureActive ? 'is-capturing' : undefined,
         style: {
-          ...panelStyle,
-          zIndex: 71,
+          zIndex: Z_INDEX.keyboard,
           width,
-          padding: 10,
-          outline: 'none',
-          ...(captureActive ? { border: '1px solid rgba(251,191,36,0.55)' } : {}),
           ...floatingPosition(effectivePosition, width, 380),
         },
       },
-        h('style', { key: 'keyboard-key-css' }, KEYBOARD_KEY_CSS),
         h('div', {
           style: {
             display: 'flex',
@@ -1662,58 +1919,53 @@ window.__ModuleLoader__.load({
           onLostPointerCapture: () => { dragRef.current = null },
         },
           h('span', { style: { fontWeight: 600, flex: 1 } }, '虚拟键盘'),
-          h('button', {
-            type: 'button',
+          h(Button, {
+            label: '104键',
+            active: layout.id === '104',
             onClick: () => setLayout('104'),
             title: '104键标准布局（含数字小键盘）',
-            style: { ...headerButtonStyle, ...(layout.id === '104' ? { background: 'rgba(96,165,250,0.28)', color: '#bfdbfe', borderColor: '#60a5fa' } : {}) },
-          }, '104键'),
-          h('button', {
-            type: 'button',
+          }),
+          h(Button, {
+            label: '84键',
+            active: layout.id === '84',
             onClick: () => setLayout('84'),
             title: '84键标准布局（无数字小键盘）',
-            style: { ...headerButtonStyle, ...(layout.id === '84' ? { background: 'rgba(96,165,250,0.28)', color: '#bfdbfe', borderColor: '#60a5fa' } : {}) },
-          }, '84键'),
-          h('button', {
-            type: 'button',
+          }),
+          h(IconButton, {
+            name: 'x',
             title: '关闭虚拟键盘',
-            'aria-label': '关闭虚拟键盘',
+            ariaLabel: '关闭虚拟键盘',
             onClick: () => actions.closeKeyboardWindow && actions.closeKeyboardWindow(),
-            style: { ...headerButtonStyle, padding: '3px 6px' },
-          }, '✕'),
+          }),
         ),
         inputBar,
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 } },
-          h(ToolButton, {
+          h(Button, {
             label: '返回',
             icon: h(UiIcon, { name: 'arrow-left' }),
             title: '手机返回键',
-            style: { padding: '4px 8px' },
             onClick: () => pressToolbarKey(4),
           }),
-          h(ToolButton, {
+          h(Button, {
             label: '主页',
             icon: h(UiIcon, { name: 'home' }),
             title: '手机 Home 键',
-            style: { padding: '4px 8px' },
             onClick: () => pressToolbarKey(3),
           }),
-          h(ToolButton, {
+          h(Button, {
             label: '最近',
-            icon: h(UiIcon, { name: 'recent' }),
+            icon: h(UiIcon, { name: 'recents' }),
             title: '手机最近任务键',
-            style: { padding: '4px 8px' },
             onClick: () => pressToolbarKey(187),
           }),
           h('span', { style: { flex: 1 } }),
-          h(ToolButton, {
+          h(Button, {
             label: '输入框',
             active: state.inputOpen,
             disabled: captureActive,
             title: captureActive
               ? '捕获模式下已禁用输入框'
               : state.inputOpen ? '隐藏输入框' : '显示输入框',
-            style: { padding: '4px 8px' },
             onClick: () => {
               if (captureActive) return
               if (!actions.openInputBar) return
@@ -1721,13 +1973,12 @@ window.__ModuleLoader__.load({
               else actions.openInputBar(true)
             },
           }),
-          h(ToolButton, {
+          h(Button, {
             label: captureActive ? '捕获中' : '捕获',
             active: captureActive,
             title: captureActive
               ? '关闭键盘捕获'
               : '捕获电脑键盘输入，直接发送到手机（Termux 等）',
-            style: { padding: '4px 8px' },
             onClick: () => {
               if (captureActiveRef.current) disableCapture(true)
               else enableCapture()
@@ -1735,26 +1986,23 @@ window.__ModuleLoader__.load({
           }),
         ),
         captureActive
-          ? h('div', { style: { marginTop: 6, fontSize: 11, color: '#fcd34d', minHeight: 14 } },
+          ? h('div', { className: 'dsh-android-caption dsh-android-warn', style: { marginTop: 6, minHeight: 14 } },
             `键盘捕获中 · ${captureTransport === 'websocket' ? 'WebSocket' : 'HTTP'}${captureLock.mode === 'locked' ? ' · 完整捕获' : ''}：按键直接发送到手机（点击「捕获中」退出）`)
           : state.status
-            ? h('div', { style: { marginTop: 6, fontSize: 11, opacity: 0.72, minHeight: 14 } }, state.status)
+            ? h('div', { className: 'dsh-android-caption', style: { marginTop: 6, minHeight: 14 } }, state.status)
             : null,
         captureActive && /失败/.test(state.status)
-          ? h('div', { style: { marginTop: 2, fontSize: 11, color: '#fca5a5' } }, state.status)
+          ? h('div', { className: 'dsh-android-caption dsh-android-danger', style: { marginTop: 2 } }, state.status)
           : null,
         captureActive && captureError !== ''
-          ? h('div', { style: { marginTop: 2, fontSize: 11, color: '#fca5a5' } }, `按键失败：${captureError}`)
+          ? h('div', { className: 'dsh-android-caption dsh-android-danger', style: { marginTop: 2 } }, `按键失败：${captureError}`)
           : null,
         captureActive && captureLock.message !== ''
           ? h('div', {
-            style: {
-              marginTop: 2,
-              fontSize: 11,
-              color: captureLock.mode === 'locked'
-                ? '#86efac'
-                : captureLock.mode === 'pending' ? '#93c5fd' : '#fca5a5',
-            },
+            className: `dsh-android-caption ${captureLock.mode === 'locked'
+              ? 'dsh-android-success'
+              : captureLock.mode === 'pending' ? 'dsh-android-accent' : 'dsh-android-danger'}`,
+            style: { marginTop: 2 },
           }, captureLock.message)
           : null,
         h('div', { style: { marginTop: (captureActive || state.status) ? 2 : 8 } },
@@ -1783,16 +2031,14 @@ window.__ModuleLoader__.load({
               : ((item.type === 'modifier' && mods[item.modifier] === true)
                 || (item.type === 'capslock' && mods.caps === true))
             const isFunctionKey = item.type === 'key' && !item.label.startsWith('F')
+            const isFn = isFunctionKey || item.type === 'capslock' || item.type === 'modifier'
             const style = {
-              ...KEYBOARD_KEY_STYLE,
-              ...(isFunctionKey || item.type === 'capslock' || item.type === 'modifier' ? KEYBOARD_FN_STYLE : {}),
-              ...(active ? KEYBOARD_KEY_ACTIVE_STYLE : {}),
               gridColumn: `span ${Math.round(item.width * 4)}`,
               fontSize: item.width >= 2 ? 9 : 10,
             }
             return h('button', {
               key: `key-${rowIndex}-${itemIndex}`,
-              className: `dsh-android-key${active ? ' dsh-android-key-active' : ''}`,
+              className: `dsh-android-key${isFn ? ' is-fn' : ''}${active ? ' is-active' : ''}`,
               type: 'button',
               tabIndex: -1,
               title: item.label ?? item.normal,
@@ -1882,13 +2128,12 @@ window.__ModuleLoader__.load({
         ['调试日志', state.debugOn ? '开' : '关'],
       ]
 
-      return h('div', {
+      return h(Card, {
         ref: windowRef,
         role: 'dialog',
         'aria-label': '详细信息',
         style: {
-          ...panelStyle,
-          zIndex: 72,
+          zIndex: Z_INDEX.details,
           width,
           ...floatingPosition(effectivePosition, width, 320),
         },
@@ -1910,133 +2155,80 @@ window.__ModuleLoader__.load({
           onLostPointerCapture: () => { dragRef.current = null },
         },
           h('span', { style: { fontWeight: 600, flex: 1 } }, '详细信息'),
-          h('button', {
-            type: 'button',
+          h(IconButton, {
+            name: 'x',
             title: '关闭详细信息浮窗',
-            'aria-label': '关闭详细信息浮窗',
+            ariaLabel: '关闭详细信息浮窗',
             onClick: () => { if (typeof actions.closeDetailsWindow === 'function') actions.closeDetailsWindow() },
-            style: {
-              padding: '3px 7px',
-              borderRadius: 6,
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: 'rgba(255,255,255,0.06)',
-              color: '#d8d8d8',
-              font: '10px system-ui, sans-serif',
-              cursor: 'pointer',
-            },
-          }, '✕'),
+          }),
         ),
         ...detailsRows.map(([label, value]) => h('div', {
           key: label,
-          style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
+          className: 'dsh-android-detail-row',
         },
-          h('span', { style: { width: 64, flex: 'none', opacity: 0.55 } }, label),
+          h('span', { className: 'dsh-android-detail-label' }, label),
           label === '画面缩放'
             ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
-              h('button', {
-                type: 'button',
+              h(Button, {
+                variant: 'square',
+                icon: h(UiIcon, { name: 'minus', size: 11 }),
                 title: '缩小画面（最小 50%）',
+                'aria-label': '缩小画面',
                 onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(-ZOOM_STEP) },
-                style: {
-                  width: 20,
-                  height: 20,
-                  padding: 0,
-                  borderRadius: 5,
-                  border: '1px solid rgba(255,255,255,0.2)',
-                  background: 'rgba(255,255,255,0.06)',
-                  color: '#e0e0e0',
-                  font: '12px/18px system-ui, sans-serif',
-                  cursor: 'pointer',
-                },
-              }, '−'),
-              h('button', {
-                type: 'button',
+              }),
+              h(Button, {
+                variant: 'link',
+                className: 'is-accent',
+                label: `${Math.round(state.zoom * 100)}%`,
                 title: '点击恢复 100%',
                 onClick: () => { if (typeof actions.resetZoom === 'function') actions.resetZoom() },
                 style: {
+                  flex: 'none',
                   minWidth: 42,
                   height: 20,
-                  padding: 0,
-                  border: 'none',
-                  background: 'transparent',
-                  color: '#9ecbff',
-                  font: '11px system-ui, sans-serif',
+                  justifyContent: 'center',
                   fontVariantNumeric: 'tabular-nums',
-                  cursor: 'pointer',
                 },
-              }, `${Math.round(state.zoom * 100)}%`),
-              h('button', {
-                type: 'button',
+              }),
+              h(Button, {
+                variant: 'square',
+                icon: h(UiIcon, { name: 'plus', size: 11 }),
                 title: '放大画面（最大 200%）',
+                'aria-label': '放大画面',
                 onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(ZOOM_STEP) },
-                style: {
-                  width: 20,
-                  height: 20,
-                  padding: 0,
-                  borderRadius: 5,
-                  border: '1px solid rgba(255,255,255,0.2)',
-                  background: 'rgba(255,255,255,0.06)',
-                  color: '#e0e0e0',
-                  font: '12px/18px system-ui, sans-serif',
-                  cursor: 'pointer',
-                },
-              }, '+'))
+              }))
             : label === '调试日志'
-            ? h('button', {
-              type: 'button',
+            ? h(Button, {
+              variant: 'link',
+              active: state.debugOn,
+              label: value,
               title: '调试日志（stream.log 与客户端阶段上报）',
               onClick: () => { if (typeof actions.toggleDebug === 'function') actions.toggleDebug() },
-              style: {
-                flex: 1,
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                color: state.debugOn ? '#9ecbff' : '#8a8a8a',
-                font: '11px/1.5 system-ui, sans-serif',
-                textAlign: 'left',
-                cursor: 'pointer',
-              },
-            }, value)
+            })
             : label === '充电不休眠'
-            ? h('button', {
-              type: 'button',
+            ? h(Button, {
+              variant: 'link',
+              active: stayAwakeOn === true,
+              label: state.stayAwakeBusy ? '切换中…' : value,
               title: '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）',
               disabled: state.stayAwakeBusy || stayAwakeOn === null,
               onClick: () => {
                 if (state.stayAwakeBusy || stayAwakeOn === null) return
                 if (typeof actions.toggleStayAwake === 'function') actions.toggleStayAwake()
               },
-              style: {
-                flex: 1,
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                color: stayAwakeOn === true ? '#9ecbff' : '#8a8a8a',
-                font: '11px/1.5 system-ui, sans-serif',
-                textAlign: 'left',
-                cursor: state.stayAwakeBusy || stayAwakeOn === null ? 'default' : 'pointer',
-                opacity: stayAwakeOn === null ? 0.5 : 1,
-              },
-            }, state.stayAwakeBusy ? '切换中…' : value)
+            })
             : label === '编码' && state.view === VIEW.video
-            ? h('button', {
-              type: 'button',
+            ? h(Button, {
+              variant: 'link',
+              className: state.hevcSupported !== false ? 'is-accent' : undefined,
+              label: value,
               title: state.hevcSupported === false ? '当前浏览器不支持 HEVC' : '点击切换 H.264 / H.265',
+              disabled: state.hevcSupported !== true,
               onClick: () => {
                 if (state.hevcSupported !== true) return
                 if (typeof actions.toggleCodec === 'function') actions.toggleCodec()
               },
-              style: {
-                flex: 1,
-                padding: 0,
-                border: 'none',
-                background: 'transparent',
-                color: '#9ecbff',
-                font: '11px/1.5 system-ui, sans-serif',
-                textAlign: 'left',
-                cursor: state.hevcSupported === true ? 'pointer' : 'default',
-              },
-            }, value)
+            })
             : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
         )),
       )
@@ -3678,14 +3870,15 @@ window.__ModuleLoader__.load({
         return h('button', {
           type: 'button',
           ref: buttonRef,
-          style: { ...buttonStyle, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
+          className: 'dsh-android-ui dsh-android-fab',
+          style: { zIndex: Z_INDEX.mirror, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
           title: '查看手机画面（可拖动）',
           'aria-label': '查看手机画面',
           onPointerDown: onButtonPointerDown,
           onPointerMove: onButtonPointerMove,
           onPointerUp: onButtonPointerUp,
           onPointerCancel: () => { buttonDragRef.current = null },
-        }, h(Icon, { size: 52 }))
+        }, h(BrandIcon, { size: 52 }))
       }
 
       const renderDeviceOptions = (titleText) => h('div', {
@@ -3693,31 +3886,20 @@ window.__ModuleLoader__.load({
       },
         titleText === null || titleText === ''
           ? null
-          : h('div', { style: { font: '11px system-ui, sans-serif', opacity: 0.7 } }, titleText),
+          : h('div', { className: 'dsh-android-caption' }, titleText),
         devices.map(group => h('div', {
           key: group.id,
           style: { display: 'flex', flexDirection: 'column', gap: 4 },
         },
-          h('div', { style: { font: '11px system-ui, sans-serif', opacity: 0.55 } },
+          h('div', { className: 'dsh-android-caption' },
             `${group.model || 'Android 设备'}${group.id ? ` · ${group.id}` : ''}`),
-          group.transports.map(transport => h('button', {
+          group.transports.map(transport => h(Button, {
             key: transport.serial,
-            type: 'button',
+            variant: 'row',
+            active: transport.active,
+            disabled: transport.state !== 'device',
             title: transport.state === 'device' ? `切换到 ${transport.serial}` : `设备状态：${transport.state}`,
             onClick: () => { if (transport.state === 'device') void selectDevice(transport.serial) },
-            style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '4px 8px',
-              borderRadius: 6,
-              border: `1px solid ${transport.active ? 'rgba(96,165,250,0.6)' : 'rgba(255,255,255,0.16)'}`,
-              background: transport.active ? 'rgba(96,165,250,0.18)' : 'rgba(255,255,255,0.04)',
-              color: transport.state === 'device' ? (transport.active ? '#bfdbfe' : '#d8d8d8') : '#8a8a8a',
-              font: '11px system-ui, sans-serif',
-              textAlign: 'left',
-              cursor: transport.state === 'device' ? 'pointer' : 'default',
-            },
           },
             h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : 'Wi-Fi'),
             h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, transport.serial),
@@ -3737,9 +3919,9 @@ window.__ModuleLoader__.load({
         && hostVersion !== null
         && hostVersion !== CLIENT_VERSION
 
-      return h('div', {
+      return h(Card, {
         ref: panelRef,
-        style: { ...panelStyle, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
+        style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
         onPointerDown: onPanelPointerDown,
         onPointerMove: onPanelPointerMove,
         onPointerUp: onPanelPointerUp,
@@ -3757,126 +3939,40 @@ window.__ModuleLoader__.load({
             userSelect: 'none',
           },
         },
-          h(Icon, { size: 18 }),
+          h(BrandIcon, { size: 18 }),
           h('div', { style: { flex: 1 } }),
-          h('button', {
-            type: 'button',
+          h(IconButton, {
+            name: 'sun',
             title: '唤醒屏幕（息屏后重新点亮）',
-            'aria-label': '唤醒屏幕',
+            ariaLabel: '唤醒屏幕',
             onClick: sendWake,
-            style: {
-              width: 24,
-              height: 24,
-              padding: 0,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: '#c8c8c8',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            },
-          },
-          h('svg', {
-            width: 13,
-            height: 13,
-            viewBox: '0 0 24 24',
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 2,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-            'aria-hidden': true,
-          },
-            h('circle', { cx: 12, cy: 12, r: 4 }),
-            h('line', { x1: 12, y1: 2, x2: 12, y2: 4 }),
-            h('line', { x1: 12, y1: 20, x2: 12, y2: 22 }),
-            h('line', { x1: 2, y1: 12, x2: 4, y2: 12 }),
-            h('line', { x1: 20, y1: 12, x2: 22, y2: 12 }),
-            h('line', { x1: 4.9, y1: 4.9, x2: 6.3, y2: 6.3 }),
-            h('line', { x1: 17.7, y1: 17.7, x2: 19.1, y2: 19.1 }),
-            h('line', { x1: 4.9, y1: 19.1, x2: 6.3, y2: 17.7 }),
-            h('line', { x1: 17.7, y1: 6.3, x2: 19.1, y2: 4.9 }),
-          )),
-          h('button', {
-            type: 'button',
+          }),
+          h(IconButton, {
+            name: 'refresh',
             title: '刷新视频流',
-            'aria-label': '刷新视频流',
             onClick: () => {
               setFrame(null)
               setFailed(false)
               setReload(value => value + 1)
             },
-            style: {
-              width: 24,
-              height: 24,
-              padding: 0,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: '#c8c8c8',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            },
-          },
-          h('svg', {
-            width: 13,
-            height: 13,
-            viewBox: '0 0 24 24',
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 2,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-            'aria-hidden': true,
-          },
-            h('path', { d: 'M21 12a9 9 0 1 1-3.5-7.1' }),
-            h('polyline', { points: '21 3 21 9 15 9' }),
-          )),
-          h('button', {
-            type: 'button',
+          }),
+          h(IconButton, {
+            name: 'smartphone',
             title: deviceSwitcherOpen ? '收起设备列表' : '切换设备',
-            'aria-label': '切换设备',
+            ariaLabel: '切换设备',
+            active: deviceSwitcherOpen,
             onClick: () => {
               setDeviceSwitcherOpen(open => !open)
               void refreshDevices()
             },
-            style: {
-              width: 24,
-              height: 24,
-              padding: 0,
-              borderRadius: 6,
-              border: 'none',
-              background: deviceSwitcherOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
-              color: deviceSwitcherOpen ? '#bfdbfe' : '#c8c8c8',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-            },
-          },
-          h('svg', {
-            width: 13,
-            height: 13,
-            viewBox: '0 0 24 24',
-            fill: 'none',
-            stroke: 'currentColor',
-            strokeWidth: 2,
-            strokeLinecap: 'round',
-            strokeLinejoin: 'round',
-            'aria-hidden': true,
-          },
-            h('rect', { x: 6, y: 2, width: 12, height: 20, rx: 2.5 }),
-            h('line', { x1: 10, y1: 18, x2: 14, y2: 18 }),
-          )),
+          }),
           mode === MODE.ready
-            ? h('button', {
-              type: 'button',
+            ? h(IconButton, {
+              name: 'type',
+              size: 14,
               title: inputOpen ? '关闭输入' : '输入文本到手机焦点',
-              'aria-label': '输入文本',
+              ariaLabel: '输入文本',
+              active: inputOpen,
               onClick: () => {
                 if (inputOpen) {
                   closeInputBar()
@@ -3885,55 +3981,20 @@ window.__ModuleLoader__.load({
                 openInputBar(false)
                 void refreshIme()
               },
-              style: {
-                width: 24,
-                height: 24,
-                padding: 0,
-                borderRadius: 6,
-                border: 'none',
-                background: inputOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
-                color: inputOpen ? '#bfdbfe' : '#c8c8c8',
-                font: '13px/24px system-ui, sans-serif',
-                cursor: 'pointer',
-              },
-            }, '⌨')
+            })
             : null,
           mode === MODE.ready
-            ? h('button', {
-              type: 'button',
+            ? h(IconButton, {
+              name: 'keyboard',
+              size: 14,
               title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
-              'aria-label': '虚拟键盘',
+              ariaLabel: '虚拟键盘',
+              active: keyboardOpen,
               onClick: () => {
                 if (keyboardOpen) closeKeyboardWindow()
                 else openKeyboardWindow()
               },
-              style: {
-                width: 24,
-                height: 24,
-                padding: 0,
-                borderRadius: 6,
-                border: 'none',
-                background: keyboardOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
-                color: keyboardOpen ? '#bfdbfe' : '#c8c8c8',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              },
-            }, h('svg', {
-              width: 14,
-              height: 14,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              'aria-hidden': true,
-            },
-              h('rect', { x: 2, y: 5, width: 20, height: 14, rx: 2 }),
-              h('path', { d: 'M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h12' }),
-            ))
+            })
             : null,
           h('div', {
             ref: versionWrapRef,
@@ -3941,11 +4002,14 @@ window.__ModuleLoader__.load({
             onMouseEnter: () => setVersionHover(true),
             onMouseLeave: () => setVersionHover(false),
           },
-            h('button', {
-              type: 'button',
-              'aria-label': '版本信息',
+            h(IconButton, {
+              name: 'info',
+              title: '版本信息',
+              ariaLabel: '版本信息',
               'aria-expanded': versionTooltipOpen,
               'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
+              active: versionTooltipOpen,
+              style: { width: 20 },
               onClick: () => {
                 if (versionPinned) {
                   setVersionPinned(false)
@@ -3958,68 +4022,26 @@ window.__ModuleLoader__.load({
                 if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
               },
               onBlur: () => setVersionFocus(false),
-              style: {
-                width: 20,
-                height: 24,
-                padding: 0,
-                borderRadius: 6,
-                border: 'none',
-                background: versionTooltipOpen ? 'rgba(96,165,250,0.25)' : 'transparent',
-                color: versionTooltipOpen ? '#bfdbfe' : '#c8c8c8',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              },
-            }, h('svg', {
-              width: 13,
-              height: 13,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              strokeWidth: 2,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              'aria-hidden': true,
-            },
-              h('circle', { cx: 12, cy: 12, r: 10 }),
-              h('path', { d: 'M12 16v-4' }),
-              h('path', { d: 'M12 8h.01' }),
-            )),
+            }),
             versionTooltipOpen
               ? h('div', {
                 id: 'android-version-tooltip',
                 role: 'tooltip',
-                style: {
-                  position: 'absolute',
-                  top: 'calc(100% + 6px)',
-                  right: 0,
-                  zIndex: 5,
-                  minWidth: 150,
-                  padding: '6px 8px',
-                  borderRadius: 8,
-                  border: '1px solid rgba(255,255,255,0.18)',
-                  background: 'rgba(18,20,24,0.98)',
-                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
-                  pointerEvents: 'none',
-                  font: '11px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif',
-                  color: '#e8e8e8',
-                  whiteSpace: 'nowrap',
-                },
+                className: 'dsh-android-tooltip',
               },
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                  h('span', { style: { opacity: 0.6 } }, 'Host 版本'),
+                  h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Host 版本'),
                   h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
                 h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                  h('span', { style: { opacity: 0.6 } }, 'Client 版本'),
+                  h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Client 版本'),
                   h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
                 versionMismatch
                   ? h('div', {
+                    className: 'dsh-android-caption dsh-android-warn',
                     style: {
                       marginTop: 4,
                       paddingTop: 4,
-                      borderTop: '1px solid rgba(255,255,255,0.12)',
-                      color: '#fcd34d',
+                      borderTop: '1px solid var(--ac-border)',
                       whiteSpace: 'normal',
                       maxWidth: 180,
                     },
@@ -4028,71 +4050,42 @@ window.__ModuleLoader__.load({
               )
               : null,
           ),
-          h('button', {
-            type: 'button',
+          h(IconButton, {
+            name: 'x',
+            size: 14,
             title: '收起',
-            'aria-label': '收起',
             onClick: closePanel,
-            style: {
-              width: 24,
-              height: 24,
-              padding: 0,
-              borderRadius: 6,
-              border: 'none',
-              background: 'transparent',
-              color: '#c8c8c8',
-              font: '15px/24px system-ui, sans-serif',
-              cursor: 'pointer',
-            },
-          }, '✕'),
+          }),
         ),
         deviceSwitcherOpen
           ? h('div', { style: { marginTop: 8 } }, renderDeviceOptions('切换设备'))
           : null,
         mode === MODE.loading
           ? h('div', { style: { marginTop: 8, minHeight: 120, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 } },
-            h('svg', { width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },
+            h('svg', { className: 'dsh-android-spinner', width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },
               h('circle', {
                 cx: 12,
                 cy: 12,
                 r: 9,
                 fill: 'none',
-                stroke: '#60a5fa',
                 strokeWidth: 3,
                 strokeLinecap: 'round',
                 strokeDasharray: '42 16',
-              }, h('animateTransform', {
-                attributeName: 'transform',
-                type: 'rotate',
-                from: '0 12 12',
-                to: '360 12 12',
-                dur: '0.9s',
-                repeatCount: 'indefinite',
-              }))),
-            h('span', { style: { opacity: 0.7, font: '11px system-ui, sans-serif' } }, '正在获取设备…'))
+              })),
+            h('span', { className: 'dsh-android-caption' }, '正在获取设备…'))
           : mode === MODE.select
           ? h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 } },
             renderDeviceOptions(devices.length === 0 ? '没有已连接的设备' : '选择要控制的设备'),
-            h(ToolButton, {
+            h(Button, {
               label: '刷新设备列表',
               style: { alignSelf: 'flex-start', marginTop: 2 },
               onClick: () => { void resolveDeviceGate() },
             }),
           )
           : h('div', {
-            style: {
-              position: 'relative',
-              marginTop: 8,
-            borderRadius: 10,
-            overflow: 'hidden',
-            background: '#000',
-            minHeight: 120,
-            cursor: control ? 'crosshair' : 'default',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+            className: 'dsh-android-viewport',
+            style: { cursor: control ? 'crosshair' : 'default' },
           },
-        },
           view === VIEW.video
             ? h('canvas', {
               ref: canvasRef,
@@ -4109,7 +4102,7 @@ window.__ModuleLoader__.load({
               },
             })
             : frame === null
-              ? h('span', { style: { opacity: 0.6, padding: '28px 0' } }, failed ? '画面断开' : '连接中…')
+              ? h('span', { className: 'dsh-android-caption', style: { padding: '28px 0' } }, failed ? '画面断开' : '连接中…')
               : h('img', {
                 src: frame,
                 alt: '手机实时画面',
@@ -4132,18 +4125,19 @@ window.__ModuleLoader__.load({
             style: { position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' },
           },
             h('line', {
+              className: 'dsh-android-gesture-line',
               x1: gesture.startX,
               y1: gesture.startY,
               x2: gesture.x,
               y2: gesture.y,
-              stroke: '#60a5fa',
               strokeWidth: 3,
               strokeLinecap: 'round',
               strokeDasharray: '6 4',
             }),
-            h('circle', { cx: gesture.startX, cy: gesture.startY, r: 5, fill: '#60a5fa' }),
+            h('circle', { className: 'dsh-android-gesture-dot', cx: gesture.startX, cy: gesture.startY, r: 5 }),
           ),
           marker === null ? null : h('span', {
+            className: 'dsh-android-marker',
             style: {
               position: 'absolute',
               left: marker.x,
@@ -4152,35 +4146,18 @@ window.__ModuleLoader__.load({
               height: 14,
               marginLeft: -7,
               marginTop: -7,
-              border: '2px solid #60a5fa',
-              borderRadius: '50%',
-              pointerEvents: 'none',
             },
           }),
           secureWindow
             ? h('div', {
-              style: {
-                position: 'absolute',
-                left: 6,
-                right: 6,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                padding: '7px 10px',
-                borderRadius: 8,
-                background: 'rgba(0,0,0,0.62)',
-                border: '1px solid rgba(255,255,255,0.18)',
-                color: '#e6e6e6',
-                font: '11px/1.45 system-ui, sans-serif',
-                textAlign: 'center',
-                pointerEvents: 'none',
-              },
+              className: 'dsh-android-secure',
             },
               h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '受保护内容'),
               h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
             : null,
         ),
         (status !== '' || failed) && mode === MODE.ready
-          ? h('div', { style: { marginTop: 6, minHeight: 15, opacity: 0.75, font: '11px/1.35 system-ui, sans-serif' } },
+          ? h('div', { className: 'dsh-android-caption', style: { marginTop: 6, minHeight: 15 } },
             failed ? '画面断开，重连中…' : status)
           : null,
         inputOpen && mode === MODE.ready && !keyboardOpen
@@ -4202,16 +4179,17 @@ window.__ModuleLoader__.load({
         mode !== MODE.ready
           ? null
           : h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
-          h(ToolButton, {
+          h(Button, {
             label: '回控',
             active: control,
-            style: { flex: 1, padding: '4px 0' },
+            className: 'is-block',
             title: '开启后，点击或拖动画面即可操作手机',
             onClick: () => setControl(value => !value),
           }),
-          h(ToolButton, {
+          h(Button, {
             label: view === VIEW.video ? '切换图片流' : '切换视频流',
-            style: { flex: 1.4, padding: '4px 0' },
+            className: 'is-block',
+            style: { flex: 1.4 },
             title: `当前${VIEW_LABEL[view]}，点击切换`,
             onClick: () => {
               setStatus('')
@@ -4221,10 +4199,11 @@ window.__ModuleLoader__.load({
               setView(view === VIEW.video ? VIEW.image : VIEW.video)
             },
           }),
-          h(ToolButton, {
+          h(Button, {
             label: '详细信息',
             active: detailsOpen,
-            style: { flex: 1.4, padding: '4px 0' },
+            className: 'is-block',
+            style: { flex: 1.4 },
             title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
             onClick: toggleDetailsWindow,
           }),
@@ -4235,6 +4214,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
+        ensurePanelStyles()
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'android-mirror',

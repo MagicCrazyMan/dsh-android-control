@@ -13,6 +13,23 @@
 
 - 镜像启动不再向 scrcpy 传 `stay_awake=true`，打开面板不会再自动改动手机的
   「充电时屏幕不休眠」设置，改为在「详细信息」中手动开关。
+- **面板图标统一**：标题栏、虚拟键盘窗口与详细信息浮窗的图标按钮共用一套 24×24
+  线性 SVG（2px 描边 Lucide 路径），移除重复内联 SVG 和 `⌨`/`✕`/`×` 等 Unicode
+  字形图标；输入按钮改用文本图标、最近任务改用卡片堆叠图标、所有关闭按钮统一为
+  线性叉；浮窗层级常量收口为 66–68。
+- **Web 面板样式系统化**：`client.js` 新增共享 `PANEL_CSS` 与语义 token，优先使用
+  DSH 宿主 `--dsw-*` 变量（附深色兜底），面板、虚拟键盘、详细信息浮窗与悬浮按钮
+  跟随宿主日/夜主题和字体；抽出 `Button` / `IconButton` / `Card` 原语替换原有
+  多套按钮实现，统一圆角、字号、边框与灰阶；补全 hover / focus-visible / disabled
+  状态与 `prefers-reduced-motion` 降级，加载 spinner 改为 CSS 动画，键帽不再使用
+  `!important` 覆盖。
+- **跨端品牌统一**：Android 字段读取助手的启动器/页头图标改用与 Web 面板相同的
+  `icon.webp` 品牌插画（移除独立的蓝色键盘矢量），强调色对齐 DSH
+  `#4176E6`（日）/ `#7AAAFF`（夜），页面、卡片、文字、边框与状态色对齐 DSH
+  日/夜 token；Web 强调色回退值同步为 `#4176E6`。新增 `docs/style-guide.md`
+  规范文档，`tools/validate.mjs` 增加 helper 图标与 `plugin/icon.webp` 一致性校验。
+- `tools/validate.mjs` 增加校验：`plugin/client.js` 内联的 `ICON_DATA_URL` 必须与
+  `plugin/icon.webp` 字节一致，避免品牌图标改版时漏同步。
 - **详细信息改为独立浮窗**：主面板不再在画面下方内嵌详细信息区块，改由底部
   「详细信息」按钮打开独立的 `shell.overlay` 浮窗（默认贴在主面板旁、可拖动标题栏、
   位置记入 localStorage，收起主面板时一并关闭）；保留画面缩放、编码、充电不休眠与
@@ -73,6 +90,9 @@
 
 ### Fixed
 
+- Android 字段读取助手在主按钮/次按钮按下时固定使用日间色（`#2F58CC`、`#DDE4F0`），
+  深色模式下高亮错乱；现改为 `button_primary_pressed` / `button_secondary_pressed`
+  日夜资源。
 - 快速输入/删除时字符插到前面或删除错位，以及并发请求交错写坏手机输入框：
   输入会话按 revision 校验并串行应用，过期 revision 幂等忽略，session/字段变化
   返回 `needResync`。

@@ -1,20 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="page_bg">#0F1218</color>
-    <color name="card_bg">#181C24</color>
-    <color name="card_stroke">#2A313D</color>
-    <color name="text_primary">#E8ECF3</color>
-    <color name="text_secondary">#9AA4B5</color>
-    <color name="accent">#7AA2FF</color>
+    <color name="page_bg">#151517</color>
+    <color name="card_bg">#2C2C2E</color>
+    <color name="card_stroke">#29FFFFFF</color>
+    <color name="text_primary">#F9FAFB</color>
+    <color name="text_secondary">#CFD3D6</color>
+    <color name="accent">#7AAAFF</color>
     <color name="button_primary_text">#0A1020</color>
-    <color name="button_secondary_bg">#232A35</color>
-    <color name="button_secondary_text">#D8DFEC</color>
-    <color name="warning_bg">#33260F</color>
+    <color name="button_primary_pressed">#6590F2</color>
+    <color name="button_secondary_bg">#43454A</color>
+    <color name="button_secondary_text">#F9FAFB</color>
+    <color name="button_secondary_pressed">#4E5055</color>
+    <color name="warning_bg">#27241F</color>
     <color name="warning_title">#FFD28A</color>
     <color name="warning_text">#E6C38C</color>
-    <color name="status_green">#4ADE80</color>
-    <color name="status_red">#F87171</color>
-    <color name="status_amber">#FBBF24</color>
-    <color name="status_gray">#6B7280</color>
-    <color name="icon_bg">#3B6EF6</color>
+    <color name="status_green">#4ED17E</color>
+    <color name="status_red">#F25A5A</color>
+    <color name="status_amber">#F7AD31</color>
+    <color name="status_gray">#81858C</color>
 </resources>

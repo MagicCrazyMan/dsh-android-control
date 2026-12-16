@@ -28,3 +28,18 @@ assert.equal(
   `CLIENT_VERSION (${clientVersion}) must match plugin/package.json version (${packageJson.version})`,
 )
 console.log('validated client version:', clientVersion)
+
+// The panel cannot fetch its own artwork, so client.js embeds the packaged
+// icon.webp as a data URL. Keep the two byte-identical.
+const clientIconData = clientSource.match(/const ICON_DATA_URL = 'data:image\/webp;base64,([A-Za-z0-9+/=]+)'/)?.[1]
+assert.ok(clientIconData, 'plugin/client.js must declare ICON_DATA_URL')
+const embeddedIcon = Buffer.from(clientIconData, 'base64')
+const packagedIcon = readFileSync(new URL('../plugin/icon.webp', import.meta.url))
+assert.ok(embeddedIcon.equals(packagedIcon), 'ICON_DATA_URL must match plugin/icon.webp')
+console.log('validated client icon matches plugin/icon.webp')
+
+// The optional Android helper ships the same brand artwork as its launcher
+// and header icon; keep one source of truth (plugin/icon.webp).
+const helperIcon = readFileSync(new URL('../helper/res/drawable-nodpi/ic_logo.webp', import.meta.url))
+assert.ok(helperIcon.equals(packagedIcon), 'helper/res/drawable-nodpi/ic_logo.webp must match plugin/icon.webp')
+console.log('validated helper icon matches plugin/icon.webp')

@@ -2,7 +2,7 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#2F58CC" />
+            <solid android:color="@color/button_primary_pressed" />
             <corners android:radius="12dp" />
         </shape>
     </item>

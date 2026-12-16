@@ -134,6 +134,11 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
 - 用 `fetch` + `AbortController` 读 MJPEG；按 `FFD8 … FFD9` 切帧，转 Blob URL 显示。
   收起面板时 abort，服务端收到 `close` 后订阅者清零，采集停止。
 - 图标以 data URL 内联，避免额外请求；插件清单图标用 `icon.webp`。
+- 样式集中在 `client.js` 的 `PANEL_CSS`（`dsh-android-*` 类），语义 token 优先取
+  DSH 宿主 `--dsw-*` 变量（深色值兜底），因此面板跟随宿主日/夜主题与字体；
+  控件原语为 `Button` / `IconButton` / `Card` / `BrandIcon`，图标路径集中在
+  `UI_ICON_SHAPES`（`UiIcon`）。`tools/validate.mjs` 会校验内联 `ICON_DATA_URL`
+  与 `plugin/icon.webp` 字节一致。
 
 ## 低延迟视频（scrcpy H.264）
 
@@ -337,8 +342,8 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   保持基础捕获；捕获退出/主面板收起/卸载时调用 `unlock()`，用 generation 计数防止
   pending 的 `lock()` 在退出后覆盖状态。
 - 虚拟键盘按钮点击高亮走 CSS `:active`（按下高亮、松开恢复），不再维护点击闪烁状态；
-  键帽样式设置 `outline: none`、`!important` 边框覆盖、`tabIndex=-1` 且焦点即失，
-  避免浏览器焦点描边或 Chrome 深色 color-scheme 原生边框残留。
+  键帽与其余控件共用 `PANEL_CSS` 的 token/类，`tabIndex=-1` 且焦点即失，避免浏览器
+  焦点描边残留。
 
 ### 详细信息浮窗
 
