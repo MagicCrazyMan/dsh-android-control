@@ -17,6 +17,23 @@ import { Adb, discoverWireless, isWirelessSerial } from './adb.js'
 const OVERLAY_WINDOW = /OplusChargeAnimationView|NotificationShade|Keyguard/i
 /** SystemUI windows such as the ColorOS "USB used for" sheet need BACK. */
 const SYSTEM_UI_WINDOW = /com\.android\.systemui/i
+/** Developer options → "Stay awake while charging" global setting. */
+const STAY_ON_SETTING = 'stay_on_while_plugged_in'
+/** AC | USB | wireless: the mask Developer options writes when enabling it. */
+const STAY_ON_MASK = 7
+
+/**
+ * Parse `settings get global stay_on_while_plugged_in` into a bit mask.
+ * An unset (`null`) value is off; any non-zero bit means stay awake while
+ * charging is enabled.
+ * @param {string} output
+ * @returns {{ value: number, raw: string }}
+ */
+function parseStayOnSetting(output) {
+  const raw = String(output ?? '').trim()
+  const value = raw === '' || raw === 'null' ? 0 : Number.parseInt(raw, 10)
+  return { value: Number.isFinite(value) && value > 0 ? value : 0, raw }
+}
 
 export const ADB_KEYBOARD_IME = 'com.android.adbkeyboard/.AdbIME'
 export const ADB_KEYBOARD_PACKAGE = 'com.android.adbkeyboard'
@@ -1253,6 +1270,54 @@ export class AndroidController {
   }
 
   /**
+   * Read Developer options → "Stay awake while charging".
+   * @param {string} serial
+   * @returns {Promise<{ on: boolean, value: string }>}
+   */
+  async readStayAwake(serial) {
+    const result = await this.tryShell(serial, `settings get global ${STAY_ON_SETTING}`)
+    if (!result.ok) throw new Error(result.output || `failed to read ${STAY_ON_SETTING}`)
+    const parsed = parseStayOnSetting(result.output)
+    return { on: parsed.value > 0, value: String(parsed.value) }
+  }
+
+  /**
+   * Toggle Developer options → "Stay awake while charging". Prefer the same
+   * global setting write as the Settings UI and fall back to `svc power stayon`
+   * for ROMs that block `settings put`; verify by reading the setting back.
+   * @param {string} serial
+   * @param {boolean} on
+   * @returns {Promise<{ requested: boolean, applied: boolean, on: boolean|null, value: string|null, detail?: string }>}
+   */
+  async setStayAwake(serial, on) {
+    const requested = on === true
+    const desired = requested ? STAY_ON_MASK : 0
+    const details = []
+    const put = await this.tryShell(serial, `settings put global ${STAY_ON_SETTING} ${desired}`)
+    if (!put.ok) details.push(put.output)
+    let state = await this.tryShell(serial, `settings get global ${STAY_ON_SETTING}`)
+    let parsed = state.ok ? parseStayOnSetting(state.output) : null
+    let applied = state.ok && parsed !== null && (parsed.value > 0) === requested
+    if (!applied) {
+      const svc = await this.tryShell(serial, `svc power stayon ${requested ? 'true' : 'false'}`)
+      if (!svc.ok) details.push(svc.output)
+      state = await this.tryShell(serial, `settings get global ${STAY_ON_SETTING}`)
+      parsed = state.ok ? parseStayOnSetting(state.output) : null
+      applied = state.ok && parsed !== null && (parsed.value > 0) === requested
+      if (!state.ok) details.push(state.output)
+    }
+    return {
+      requested,
+      applied,
+      on: parsed === null ? null : parsed.value > 0,
+      value: parsed === null ? null : String(parsed.value),
+      ...applied ? {} : {
+        detail: details.filter(Boolean).join('; ') || `${STAY_ON_SETTING} did not change`,
+      },
+    }
+  }
+
+  /**
    * @param {string} serial
    * @param {string} action
    * @param {{ value?: number }} [options]
@@ -1272,14 +1337,13 @@ export class AndroidController {
         return { screen: 'off', note: 'screenshots return a black frame until the phone wakes' }
       case 'stay-awake': {
         const on = options.value !== 0
-        const attempted = await this.tryShell(serial, `svc power stayon ${on ? 'true' : 'false'}`)
-        const state = (await this.tryShell(serial, 'dumpsys power | grep -m1 "mStayOn="')).output
-        const applied = state.includes('mStayOn=true') === on
+        const result = await this.setStayAwake(serial, on)
+        const applied = result.applied
         return {
           requested: on ? 'on' : 'off',
           applied,
           ...applied ? {} : {
-            note: `"svc power stayon ${on}" did not take effect on this ROM (${state.trim() || attempted.output || 'no mStayOn'}). The agent wakes the screen before every action instead, so the phone sleeps between calls.`,
+            note: `Could not change Developer options "Stay awake while charging" (${result.detail}). The agent wakes the screen before every action instead, so the phone sleeps between calls.`,
           },
         }
       }

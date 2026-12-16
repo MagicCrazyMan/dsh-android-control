@@ -456,7 +456,11 @@ export class ScrcpyStream {
         + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
         // A short I-frame interval bounds how long a late viewer (or a client
         // that just reconnected) can wait for a decodable key frame.
-        + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true stay_awake=true `
+        // Do not pass `stay_awake=true`: scrcpy implements it by changing
+        // Settings.Global.STAY_ON_WHILE_PLUGGED_IN (Developer options → Stay
+        // awake while charging) for the lifetime of the stream. The user
+        // controls that switch manually from the panel's details view.
+        + `tunnel_forward=true send_device_meta=true send_frame_meta=true send_stream_meta=true `
         + `video_codec_options=i-frame-interval=1`,
       ], { env, stdio: ['ignore', 'pipe', 'pipe'] })
       timings.spawn = phase()

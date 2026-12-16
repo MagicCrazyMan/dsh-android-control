@@ -108,6 +108,10 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
   `plugin/package.json`；不调用 `controller.resolve()`、不依赖手机连接，供面板版本
   tooltip 显示 Host 版本（Client 版本是 `client.js` 内嵌的 `CLIENT_VERSION`，由
   `tools/validate.mjs` 校验与 `package.json` 一致）。
+- `GET/POST /android/stay-awake`：读取/切换开发者选项「充电时屏幕不休眠」
+  （`Settings.Global.STAY_ON_WHILE_PLUGGED_IN`）；`GET /android/info` 也返回实时读取的
+  `stayAwake`，供面板在连接、切换设备或展开详细信息时同步。写操作先 `settings put
+  global`，被 ROM 拦截时回退 `svc power stayon`，最后回读确认。
 - 鉴权由 DSH 的 web carrier 统一完成：`webServer.register`/`registerUpgrade` 的每条路由
   默认 `auth: 'required'`，投递到 handler 前会跑 `webserver/authorize`，由 connection
   服务做 Host/Origin fence + 会话 Cookie 校验，未认证请求在 handler 之前就被拒（401/403）。
@@ -147,7 +151,10 @@ scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 1. `adb push` 把 `assets/scrcpy-server-v5.0.1.jar` 推到
    `/data/local/tmp/dsh-android-control-scrcpy.jar`（每次启动都推，原因见下）；
 2. `adb shell CLASSPATH=<jar> app_process / com.genymobile.scrcpy.Server 5.0.1 ...`
-   启动服务端（`audio=false control=false tunnel_forward=true`）；
+   启动服务端（`audio=false control=true tunnel_forward=true`）；**不传
+   `stay_awake=true`**——scrcpy 会用 `settings put global stay_on_while_plugged_in`
+   打开开发者选项「充电时屏幕不休眠」并在流结束时还原，现在改由用户在面板详细信息里
+   手动切换；
 3. 轮询设备 `/proc/net/unix`，等 `@scrcpy_<scid>` 出现；
 4. `adb forward tcp:0 localabstract:scrcpy_<scid>` 拿到宿主机端口，连 TCP；
 5. 解析握手与视频包，广播给所有查看者；最后一个查看者离开时关闭 socket，

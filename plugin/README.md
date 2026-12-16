@@ -39,6 +39,8 @@ request and the host capture loop stops.
 | `GET /android/live.h264` | legacy HTTP variant of the same stream (kept for diagnostics) |
 | `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (图片流/fallback) |
 | `GET /android/version` | `{ name, version }` — current Host plugin version for the panel's version tooltip (no device needed; GET/HEAD only) |
+| `GET /android/stay-awake` | `{ on, value }` — current Developer options "Stay awake while charging" state read from the phone (also included as `stayAwake` in `GET /android/info`) |
+| `POST /android/stay-awake` | `{ on: boolean }` — toggle "Stay awake while charging" and verify by reading the setting back |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |
 | `POST /android/swipe` | `{ normalized: true, fromX, fromY, toX, toY, durationMs }` |
 
@@ -52,6 +54,12 @@ The mirror prefers the `sharp` binary installed for the attachment pipeline
 (~15 ms/frame), then one short ffmpeg process per frame, then raw PNG frames.
 The first frame records `encoder`, `width`, `height` and the device size under
 `mirror` in `${DSH_HOME}/android-control/state.json` for diagnosis.
+
+The mirror does **not** pass scrcpy's `stay_awake` option, so opening the panel
+never changes the phone's Developer options → "Stay awake while charging"
+setting. The user toggles it manually in the panel's 详细信息 (Details) section;
+the state is synced from the phone on connect, on device switch, and whenever
+the details section opens.
 
 ## Prerequisites (one-time, per computer + phone)
 
@@ -136,7 +144,9 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
 - **Brightness / true screen-off are not controllable over plain adb on many
   OEM ROMs** (ColorOS 14 here refuses `settings put` and ignores
   `cmd display set-brightness`). The plugin wakes the phone before every action
-  instead, so it sleeps between calls, but the panel stays lit while acting.
+  instead, so it sleeps between calls unless the user manually enables
+  Developer options → "Stay awake while charging" from the panel's details
+  view (the mirror no longer changes that setting on its own).
   A scrcpy-server based mirror (phase 2) can turn the display off with
   `--turn-screen-off` while still capturing.
 - **Multi-touch** (pinch, two-finger rotate) is not available through `input`.

@@ -47,6 +47,8 @@ const INFO_PATH = '/android/info'
 const VERSION_PATH = '/android/version'
 /** Toggles verbose diagnostics from the panel. */
 const DEBUG_PATH = '/android/debug'
+/** Reads / toggles Developer options → "Stay awake while charging" (panel details switch). */
+const STAY_AWAKE_PATH = '/android/stay-awake'
 /** Wake the screen and dismiss a non-secure keyguard. */
 const WAKE_PATH = '/android/wake'
 /** Current text of the focused editable field (for panel sync). */
@@ -372,9 +374,19 @@ export function apply(ctx) {
 
     let infoCache = null
     const readDeviceInfo = async () => {
-      if (infoCache !== null && Date.now() - infoCache.at < 60_000) return infoCache.data
       const device = await controller.resolve()
       const serial = device.serial
+      // The stay-awake switch can change on the phone side at any time, so
+      // always read it fresh while the slower static info stays cached.
+      let stayAwake = null
+      try {
+        stayAwake = (await controller.readStayAwake(serial)).on
+      } catch {
+        stayAwake = null
+      }
+      if (infoCache !== null && infoCache.serial === serial && Date.now() - infoCache.at < 60_000) {
+        return { ...infoCache.data, stayAwake }
+      }
       const read = async (command) => {
         try {
           return String(await controller.shell(serial, command) ?? '').trim()
@@ -396,8 +408,8 @@ export function apply(ctx) {
         deviceWidth: size.width,
         deviceHeight: size.height,
       }
-      infoCache = { at: Date.now(), data }
-      return data
+      infoCache = { at: Date.now(), serial, data }
+      return { ...data, stayAwake }
     }
 
     register({
@@ -435,6 +447,61 @@ export function apply(ctx) {
         }
       },
     }, `android-control: GET ${INFO_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: STAY_AWAKE_PATH,
+      handler: async (req, res) => {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          if (req.method === 'HEAD') {
+            res.writeHead(200, { 'content-type': 'application/json' }).end()
+            return
+          }
+          try {
+            const device = await controller.resolve()
+            const state = await controller.readStayAwake(device.serial)
+            sendJson(res, 200, { ok: true, on: state.on, value: state.value })
+          } catch (error) {
+            sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+          }
+          return
+        }
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'GET, HEAD, POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, 4 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        if (typeof body.on !== 'boolean') {
+          sendJson(res, 400, { ok: false, message: 'on must be a boolean' })
+          return
+        }
+        try {
+          const result = await controller.exclusive(async () => {
+            const device = await controller.resolve()
+            return controller.setStayAwake(device.serial, body.on === true)
+          })
+          infoCache = null
+          if (!result.applied) {
+            sendJson(res, 409, {
+              ok: false,
+              on: result.on,
+              value: result.value,
+              message: `无法切换“充电时屏幕不休眠”：${result.detail ?? '手机设置未改变'}`,
+            })
+            return
+          }
+          sendJson(res, 200, { ok: true, on: result.on, applied: true, value: result.value })
+        } catch (error) {
+          sendJson(res, 500, { ok: false, message: String(error?.message ?? error) })
+        }
+      },
+    }, `android-control: GET/POST ${STAY_AWAKE_PATH}`)
 
     register({
       kind: 'exact',

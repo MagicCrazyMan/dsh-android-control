@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
     const WAKE_URL = '/android/wake'
+    const STAY_AWAKE_URL = '/android/stay-awake'
     const HOLD_URL = '/android/hold'
     const MOVE_URL = '/android/move'
     const RELEASE_URL = '/android/release'
@@ -1792,6 +1793,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { if (open) panelMovedRef.current = false }, [open])
       const [info, setInfo] = React.useState(null)
       const [debugOn, setDebugOn] = React.useState(false)
+      const [stayAwakeBusy, setStayAwakeBusy] = React.useState(false)
       const [bitrate, setBitrate] = React.useState(0)
       const bytesRef = React.useRef(0)
       const syncTimerRef = React.useRef(null)
@@ -1936,6 +1938,14 @@ window.__ModuleLoader__.load({
         void resolveDeviceGate()
         return undefined
       }, [open, refreshDevices, refreshInfo, resolveDeviceGate])
+
+      // Re-read the phone's Developer options switch whenever the details
+      // section opens so a change made on the phone is picked up.
+      React.useEffect(() => {
+        if (!open || !details) return undefined
+        void refreshInfo()
+        return undefined
+      }, [open, details, refreshInfo])
 
       // The Host reports its own package version; fetch on each tooltip open so a
       // reloaded Host is reflected without a page refresh.
@@ -3330,8 +3340,45 @@ window.__ModuleLoader__.load({
         ],
         ['编码', view === VIEW.video ? codecLabel : 'JPEG'],
         ['画面缩放', `${Math.round(zoom * 100)}%`],
+        ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
         ['调试日志', debugOn ? '开' : '关'],
       ]
+
+      const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
+      const toggleStayAwake = () => {
+        if (stayAwakeBusy || stayAwakeOn === null) return
+        const next = !stayAwakeOn
+        setStayAwakeBusy(true)
+        setStatus(next ? '正在开启充电时屏幕不休眠…' : '正在关闭充电时屏幕不休眠…')
+        fetch(STAY_AWAKE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ on: next }),
+        })
+          .then(async (response) => {
+            const body = await response.json().catch(() => ({}))
+            if (!response.ok) {
+              const error = new Error(
+                typeof body.message === 'string' && body.message !== '' ? body.message : `HTTP ${response.status}`,
+              )
+              error.current = typeof body.on === 'boolean' ? body.on : null
+              throw error
+            }
+            return body
+          })
+          .then((body) => {
+            const on = body.on === true
+            setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: on }))
+            setStatus(on ? '已开启充电时屏幕不休眠' : '已关闭充电时屏幕不休眠')
+          })
+          .catch((error) => {
+            if (typeof error?.current === 'boolean') {
+              setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: error.current }))
+            }
+            setStatus(`切换失败：${error.message}`)
+          })
+          .finally(() => setStayAwakeBusy(false))
+      }
 
       const hostVersionText = hostVersionStatus === 'ready'
         ? (hostVersion === null ? '未知' : hostVersion)
@@ -3803,7 +3850,7 @@ window.__ModuleLoader__.load({
               key: label,
               style: { display: 'flex', gap: 8, padding: '2px 0', font: '11px/1.5 system-ui, sans-serif' },
             },
-              h('span', { style: { width: 52, flex: 'none', opacity: 0.55 } }, label),
+              h('span', { style: { width: 64, flex: 'none', opacity: 0.55 } }, label),
               label === '画面缩放'
                 ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
                   h('button', {
@@ -3880,6 +3927,24 @@ window.__ModuleLoader__.load({
                     cursor: 'pointer',
                   },
                 }, value)
+                : label === '充电不休眠'
+                ? h('button', {
+                  type: 'button',
+                  title: '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）',
+                  disabled: stayAwakeBusy || stayAwakeOn === null,
+                  onClick: toggleStayAwake,
+                  style: {
+                    flex: 1,
+                    padding: 0,
+                    border: 'none',
+                    background: 'transparent',
+                    color: stayAwakeOn === true ? '#9ecbff' : '#8a8a8a',
+                    font: '11px/1.5 system-ui, sans-serif',
+                    textAlign: 'left',
+                    cursor: stayAwakeBusy || stayAwakeOn === null ? 'default' : 'pointer',
+                    opacity: stayAwakeOn === null ? 0.5 : 1,
+                  },
+                }, stayAwakeBusy ? '切换中…' : value)
                 : label === '编码' && view === VIEW.video
                 ? h('button', {
                   type: 'button',
