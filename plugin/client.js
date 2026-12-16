@@ -3363,7 +3363,7 @@ window.__ModuleLoader__.load({
           },
         },
           h(Icon, { size: 18 }),
-          h('span', { style: { fontWeight: 600, flex: 1, marginLeft: 2 } }, '手机画面'),
+          h('div', { style: { flex: 1 } }),
           h('button', {
             type: 'button',
             title: '唤醒屏幕（息屏后重新点亮）',
