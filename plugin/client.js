@@ -5,8 +5,9 @@
  * collapsed, and a panel with the MJPEG stream from `/android/live.mjpg` when
  * expanded. The stream is read with `fetch` + AbortController so collapsing the
  * panel really closes the HTTP request (unmounting an `<img>` is not reliable
- * for an infinite multipart response). The optional "点击回控" switch turns
- * clicks on the image into taps through `/android/tap`.
+ * for an infinite multipart response). The optional "回控" switch turns
+ * clicks, drags and wheel scrolling on the mirror into phone input; native
+ * wheel scrolling uses the scrcpy control channel while a video stream is open.
  * @module dsh-android-control/client
  */
 
@@ -65,6 +66,7 @@ window.__ModuleLoader__.load({
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
     const SWIPE_URL = '/android/swipe'
+    const SCROLL_URL = '/android/scroll'
     const WAKE_URL = '/android/wake'
     const STAY_AWAKE_URL = '/android/stay-awake'
     const HOLD_URL = '/android/hold'
@@ -81,6 +83,14 @@ window.__ModuleLoader__.load({
     const LONG_PRESS_HOLD_MS = 650
     /** Minimum interval between live-drag move frames. */
     const LIVE_MOVE_INTERVAL_MS = 28
+    /** Coalesce high-rate wheel events into roughly one batch per frame. */
+    const WHEEL_COALESCE_MS = 16
+    /** Browser wheel units: one standard notch maps to one Android scroll unit. */
+    const WHEEL_PIXELS_PER_UNIT = 100
+    const WHEEL_LINES_PER_UNIT = 3
+    const WHEEL_PAGE_UNITS = 8
+    /** The scrcpy SCROLL message carries signed fixed-point values up to ±16. */
+    const WHEEL_MAX_UNITS = 16
     const H264_URL = '/android/live.h264'
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
@@ -130,6 +140,7 @@ window.__ModuleLoader__.load({
       key: { url: '/android/key', method: 'POST' },
       tap: { url: TAP_URL, method: 'POST' },
       swipe: { url: SWIPE_URL, method: 'POST' },
+      scroll: { url: SCROLL_URL, method: 'POST' },
       hold: { url: HOLD_URL, method: 'POST' },
       move: { url: MOVE_URL, method: 'POST' },
       release: { url: RELEASE_URL, method: 'POST' },
@@ -561,6 +572,29 @@ window.__ModuleLoader__.load({
         width,
         height,
       }
+    }
+
+    /**
+     * Convert a browser wheel delta into Android wheel-axis units. Browser
+     * +deltaY scrolls the viewport down, while Android AXIS_VSCROLL is positive
+     * for wheel-up; the horizontal sign already agrees (+ means right).
+     * @param {WheelEvent} event
+     * @returns {{ h: number, v: number } | null}
+     */
+    function wheelScrollDelta(event) {
+      const scale = event.deltaMode === 1
+        ? 1 / WHEEL_LINES_PER_UNIT
+        : event.deltaMode === 2 ? WHEEL_PAGE_UNITS : 1 / WHEEL_PIXELS_PER_UNIT
+      let h = event.deltaX * scale
+      let v = event.deltaY * scale
+      // Some browsers leave Shift+wheel vertical; map it to a horizontal scroll
+      // before converting the remaining vertical axis to Android's sign.
+      if (h === 0 && event.shiftKey) {
+        h = v
+        v = 0
+      }
+      if (h === 0 && v === 0) return null
+      return { h, v: -v }
     }
 
     /** @param {Uint8Array} left @param {Uint8Array} right */
@@ -4906,6 +4940,79 @@ window.__ModuleLoader__.load({
         if (live !== null && live.active === true) endLiveDrag(live.lastX, live.lastY, live.lastX, live.lastY, 800)
       }, [endLiveDrag])
 
+      // Native wheel must be registered with passive: false so that handing a
+      // scroll to the phone does not also scroll the Harness page. React's
+      // synthetic wheel listener is passive and cannot preventDefault.
+      React.useEffect(() => {
+        if (!open || !control || view !== VIEW.video || !frameReady) return undefined
+        const canvas = canvasRef.current
+        if (canvas === null) return undefined
+        const pending = { horizontal: 0, vertical: 0, x: 0.5, y: 0.5 }
+        let timer = null
+        let inFlight = false
+        let disposed = false
+
+        const limit = (value) => Math.min(WHEEL_MAX_UNITS, Math.max(-WHEEL_MAX_UNITS, value))
+        const flush = () => {
+          if (disposed || inFlight) return
+          if (pending.horizontal === 0 && pending.vertical === 0) return
+          const payload = {
+            x: pending.x,
+            y: pending.y,
+            hScroll: pending.horizontal,
+            vScroll: pending.vertical,
+          }
+          pending.horizontal = 0
+          pending.vertical = 0
+          inFlight = true
+          requestPanelOp('scroll', payload)
+            .catch((error) => {
+              if (disposed) return
+              // Do not replay a failed wheel: a retry would scroll twice if the
+              // first request had already reached the phone.
+              pending.horizontal = 0
+              pending.vertical = 0
+              setStatus(`滚动失败：${error instanceof Error ? error.message : String(error)}`)
+            })
+            .finally(() => {
+              inFlight = false
+              if (!disposed && (pending.horizontal !== 0 || pending.vertical !== 0)) arm()
+            })
+        }
+        function arm() {
+          if (timer !== null || inFlight || disposed) return
+          timer = setTimeout(() => {
+            timer = null
+            flush()
+          }, WHEEL_COALESCE_MS)
+        }
+        const onWheel = (event) => {
+          // Ctrl/Cmd+wheel is browser zoom (also delivered for trackpad pinch).
+          if (event.ctrlKey || event.metaKey) return
+          if (gestureRef.current !== null || liveDragRef.current !== null) {
+            // A held pointer owns the control channel; drop the wheel instead
+            // of mixing it into a live touch gesture.
+            event.preventDefault()
+            return
+          }
+          const delta = wheelScrollDelta(event)
+          if (delta === null) return
+          const point = elementPoint(event, canvas)
+          pending.horizontal = limit(pending.horizontal + delta.h)
+          pending.vertical = limit(pending.vertical + delta.v)
+          pending.x = Math.min(1, Math.max(0, point.x / point.width))
+          pending.y = Math.min(1, Math.max(0, point.y / point.height))
+          event.preventDefault()
+          arm()
+        }
+        canvas.addEventListener('wheel', onWheel, { passive: false })
+        return () => {
+          disposed = true
+          if (timer !== null) clearTimeout(timer)
+          canvas.removeEventListener('wheel', onWheel)
+        }
+      }, [open, control, view, frameReady])
+
       // Drag support: press and move to reposition, release without moving to
       // activate. Positions are clamped to the viewport and persisted.
       const beginDrag = (event, ref, dragRef) => {
@@ -5344,7 +5451,7 @@ window.__ModuleLoader__.load({
             name: 'pointer',
             size: 14,
             active: control,
-            title: '回控：开启后，点击或拖动画面即可操作手机',
+            title: '回控：开启后，点击或拖动画面即可操作手机；视频流下支持鼠标滚轮',
             ariaLabel: '回控',
             onClick: () => setControl(value => !value),
           }),

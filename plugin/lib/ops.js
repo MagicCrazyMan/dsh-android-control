@@ -115,6 +115,7 @@ export const OP_LANES = {
   key: 'input',
   tap: 'input',
   swipe: 'input',
+  scroll: 'input',
   hold: 'input',
   move: 'input',
   release: 'input',
@@ -345,6 +346,51 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     x: clamp01(body?.x),
     y: clamp01(body?.y),
   })
+
+  /** Maximum wheel magnitude accepted by the scrcpy SCROLL message. */
+  const MAX_SCROLL = 16
+
+  /**
+   * Inject a native Android mouse-scroll event (ACTION_SCROLL) through the
+   * scrcpy control channel. There is no adb fallback: `input` cannot emit a
+   * wheel event, and turning it into a swipe would be a different gesture.
+   * Values follow Android's axes: positive vScroll is wheel-up and positive
+   * hScroll is wheel-right.
+   * @param {Record<string, unknown>} [body]
+   */
+  const scroll = async (body = {}) => {
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      throw new OpError(400, 'body must be an object')
+    }
+    const x = body.x
+    const y = body.y
+    if (typeof x !== 'number' || !Number.isFinite(x)
+      || typeof y !== 'number' || !Number.isFinite(y)) {
+      throw new OpError(400, 'x and y must be numbers')
+    }
+    const horizontal = body.hScroll === undefined ? 0 : body.hScroll
+    const vertical = body.vScroll === undefined ? 0 : body.vScroll
+    if (typeof horizontal !== 'number' || !Number.isFinite(horizontal)
+      || typeof vertical !== 'number' || !Number.isFinite(vertical)) {
+      throw new OpError(400, 'hScroll and vScroll must be numbers')
+    }
+    if (Math.abs(horizontal) > MAX_SCROLL || Math.abs(vertical) > MAX_SCROLL) {
+      throw new OpError(400, `scroll values must be within ±${MAX_SCROLL}`)
+    }
+    if (horizontal === 0 && vertical === 0) {
+      throw new OpError(400, 'nothing to scroll')
+    }
+    const control = scrcpy.control
+    if (control === null || control.ready !== true) {
+      throw new OpError(409, 'native scroll requires a video control channel')
+    }
+    if (control.holding === true) {
+      throw new OpError(409, 'a hold is active')
+    }
+    const point = controlPoint(body)
+    await control.scrollNormalized(point.x, point.y, vertical, horizontal)
+    return { ok: true, via: 'scrcpy' }
+  }
 
   /** @param {Record<string, unknown>} [body] */
   const hold = async (body = {}) => {
@@ -713,6 +759,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     key,
     tap,
     swipe,
+    scroll,
     hold,
     move,
     release,

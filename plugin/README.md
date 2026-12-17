@@ -31,10 +31,11 @@ same adb server, the same USB device nodes.
 ## Live mirror in the Web UI
 
 The client half adds a floating button to the bottom-right of the Harness page
-(the artwork in `icon.webp`). Opening it streams the device screen at roughly
-2-3 fps; the **点击回控** switch turns clicks on the image into taps. The stream
-is read with `fetch` + `AbortController`, so collapsing the panel aborts the
-request and the host capture loop stops.
+(the artwork in `icon.webp`). Opening it streams the device screen; the
+**回控** switch turns clicks and drags on the mirror into phone input, and, in
+video mode, forwards mouse-wheel scrolling as native Android scroll events.
+The MJPEG fallback stream is read with `fetch` + `AbortController`, so
+collapsing the panel aborts the request and the host capture loop stops.
 
 | Route | Purpose |
 |---|---|
@@ -46,6 +47,7 @@ request and the host capture loop stops.
 | `POST /android/stay-awake` | `{ on: boolean }` — toggle "Stay awake while charging" and verify by reading the setting back |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |
 | `POST /android/swipe` | `{ normalized: true, fromX, fromY, toX, toY, durationMs }` |
+| `POST /android/scroll` | `{ x, y, hScroll?, vScroll? }` normalized position and native wheel units (-16..16); scrcpy control only |
 
 Both routes live on the Harness web server, so they work through the operator's
 SSH tunnel, and both use the browser session plus the Host/Origin fence

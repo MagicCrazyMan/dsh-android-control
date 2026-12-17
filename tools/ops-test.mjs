@@ -41,6 +41,62 @@ assert.equal(tapResult.via, 'adb')
 assert.equal(tapResult.x, 540)
 assert.ok(shells.includes('input tap 540 1200'))
 
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, vScroll: 1 }),
+  error => error.status === 409 && /control channel/.test(error.message),
+)
+const scrollShellCount = shells.length
+const scrollCalls = []
+scrcpy.control = {
+  ready: true,
+  async scrollNormalized(...args) { scrollCalls.push(args) },
+}
+await assert.rejects(() => ops.scroll(null), error => error.status === 400)
+await assert.rejects(
+  () => ops.scroll({ x: '0.5', y: 0.5, vScroll: 1 }),
+  error => error.status === 400,
+)
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, hScroll: null, vScroll: 1 }),
+  error => error.status === 400,
+)
+await assert.rejects(() => ops.scroll({ y: 0.5, vScroll: 1 }), error => error.status === 400)
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, vScroll: 17 }),
+  error => error.status === 400 && /within ±16/.test(error.message),
+)
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, hScroll: 0, vScroll: 0 }),
+  error => error.status === 400 && /nothing to scroll/.test(error.message),
+)
+const scrollResult = await ops.scroll({ x: 0.25, y: 0.75, vScroll: 0.25, hScroll: -1 })
+assert.equal(scrollResult.ok, true)
+assert.equal(scrollResult.via, 'scrcpy')
+assert.deepEqual(scrollCalls.at(-1), [0.25, 0.75, 0.25, -1])
+assert.equal(shells.length, scrollShellCount, 'scroll must never fall back to adb')
+
+const clampedScroll = await ops.scroll({ x: 2, y: -1, vScroll: 0.5 })
+assert.equal(clampedScroll.ok, true)
+assert.deepEqual(scrollCalls.at(-1), [1, 0, 0.5, 0])
+const scrollCallsBeforeHold = scrollCalls.length
+scrcpy.control = {
+  ready: true,
+  holding: true,
+  async scrollNormalized(...args) { scrollCalls.push(args) },
+}
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, vScroll: 1 }),
+  error => error.status === 409 && /hold/.test(error.message),
+)
+assert.equal(scrollCalls.length, scrollCallsBeforeHold)
+scrcpy.control = {
+  ready: true,
+  async scrollNormalized() { throw new Error('control write failed') },
+}
+await assert.rejects(() => ops.scroll({ x: 0.5, y: 0.5, vScroll: 1 }), /control write failed/)
+assert.equal(shells.length, scrollShellCount, 'a failed control write must not become a swipe')
+scrcpy.control = null
+
 await assert.rejects(() => ops.text({}), error => error.status === 400 && error.message === 'nothing to send')
 const textResult = await ops.text({ text: 'abc' })
 assert.equal(textResult.ok, true)

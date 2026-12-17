@@ -71,8 +71,8 @@ export function encodeTouch(action, pointerId, x, y, width, height, pressure) {
 /**
  * Encode one scroll event.
  * @param {number} x @param {number} y @param {number} width @param {number} height
- * @param {number} hScroll wheel units (positive = right)
- * @param {number} vScroll wheel units (positive = down)
+ * @param {number} hScroll Android wheel units (positive = right)
+ * @param {number} vScroll Android wheel units (positive = up)
  */
 export function encodeScroll(x, y, width, height, hScroll, vScroll) {
   const buffer = Buffer.alloc(21)
@@ -382,14 +382,30 @@ export class ScrcpyControl {
   /**
    * Scroll at video-frame coordinates.
    * @param {number} x @param {number} y
-   * @param {number} vertical wheel units (positive = down)
+   * @param {number} vertical Android wheel units (positive = up)
    * @param {number} [horizontal]
    */
   scroll(x, y, vertical, horizontal = 0) {
+    if (this.holding) return Promise.reject(new Error('a hold is active'))
     return this.#enqueue(async () => {
       const point = this.#point(x, y)
       this.#send(encodeScroll(point.x, point.y, this.screen.width, this.screen.height, horizontal, vertical))
     })
+  }
+
+  /**
+   * Scroll at normalized (0..1) coordinates on the current video frame.
+   * @param {number} normalizedX @param {number} normalizedY
+   * @param {number} vertical Android wheel units (positive = up)
+   * @param {number} [horizontal]
+   */
+  scrollNormalized(normalizedX, normalizedY, vertical, horizontal = 0) {
+    return this.scroll(
+      clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+      clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+      vertical,
+      horizontal,
+    )
   }
 
   /**

@@ -51,6 +51,9 @@ const control = {
   async swipeNormalized(fx, fy, tx, ty, durationMs) {
     controlEvents.push({ op: 'swipe', fx, fy, tx, ty, durationMs })
   },
+  async scrollNormalized(x, y, vertical, horizontal) {
+    controlEvents.push({ op: 'scroll', x, y, vertical, horizontal })
+  },
   async holdNormalized(x, y) {
     if (holdDelay > 0) await delay(holdDelay)
     controlEvents.push({ op: 'hold', x, y })
@@ -266,6 +269,16 @@ const swipeReply = await c1.request(5, 'swipe', {
 assert.equal(swipeReply.ok, true)
 assert.equal(swipeReply.via, 'scrcpy')
 assert.deepEqual(controlEvents.at(-1), { op: 'swipe', fx: 0.1, fy: 0.2, tx: 0.8, ty: 0.9, durationMs: 300 })
+
+const scrollReply = await c1.request(51, 'scroll', {
+  x: 0.4,
+  y: 0.6,
+  hScroll: 0,
+  vScroll: 1,
+})
+assert.equal(scrollReply.ok, true)
+assert.equal(scrollReply.via, 'scrcpy')
+assert.deepEqual(controlEvents.at(-1), { op: 'scroll', x: 0.4, y: 0.6, vertical: 1, horizontal: 0 })
 
 const keyReply = await c1.request(6, 'key', { keycode: 4, modifiers: ['shift'], repeat: 2 })
 assert.equal(keyReply.ok, true)

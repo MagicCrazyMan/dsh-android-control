@@ -37,6 +37,8 @@ const MIRROR_PATH = '/android/live.mjpg'
 const TAP_PATH = '/android/tap'
 /** Same-origin swipe endpoint used by the panel's drag gestures. */
 const SWIPE_PATH = '/android/swipe'
+/** Native mouse-wheel injection (control channel only; never an adb swipe). */
+const SCROLL_PATH = '/android/scroll'
 /** Same-origin low-latency H.264 stream (scrcpy server). */
 const H264_PATH = '/android/live.h264'
 /** Same-origin client diagnostics sink (appends to stream.log). */
@@ -996,6 +998,30 @@ export function apply(ctx) {
         }
       },
     }, `android-control: POST ${SWIPE_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: SCROLL_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, 4 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        try {
+          sendJson(res, 200, await ops.scroll(body))
+        } catch (error) {
+          sendOpError(res, error)
+        }
+      },
+    }, `android-control: POST ${SCROLL_PATH}`)
+
     const fileRoutes = createFileRouteHandlers({ transfers, readJsonBody })
     register({
       kind: 'exact',

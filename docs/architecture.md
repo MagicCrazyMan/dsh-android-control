@@ -105,6 +105,9 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 - `GET /android/live.mjpg`：`multipart/x-mixed-replace`，每帧带 `content-length`；
   设置 `x-accel-buffering: no` 以防止反向代理缓冲。
 - `POST /android/tap`：`{normalized: true, x, y}`，0..1 坐标。
+- `POST /android/scroll`：`{x, y, hScroll?, vScroll?}`，0..1 指针位置与 Android 滚轮
+  单位（每轴 -16..16；正 vScroll 为向上，正 hScroll 为向右）；只在 scrcpy 控制通道
+  就绪时可用，否则 409，不回退 adb。
 - `GET /android/version`：只读版本接口（`GET`/`HEAD`，其他方法 405），返回
   `{ name: 'dsh-android-control', version }`，`version` 来自当前 Host 加载的
   `plugin/package.json`；不调用 `controller.resolve()`、不依赖手机连接，供面板版本
@@ -287,7 +290,23 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   转发 MOVE、`/android/release` 在落点 UP；面板在按住 0.55 s 后进入该模式，直到抬手
   或指针取消（会话关闭时 `detach()` 会补发 UP，避免手指卡住）。没有控制通道时回退
   `input draganddrop x1 y1 x2 y2 <ms>`。
-- **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`。
+- **原生滚轮**：`ScrcpyControl.scrollNormalized()` 按指针位置发送一条 SCROLL 消息。
+  服务端把它注入为 `MotionEvent.ACTION_SCROLL`（`SOURCE_MOUSE`，带
+  `AXIS_VSCROLL`／`AXIS_HSCROLL`），不会产生触摸 DOWN/MOVE/UP。一个标准滚轮档位约
+  1 单位，协议允许小数和 ±16。Android 的 `AXIS_VSCROLL` 正方向是滚轮向上，而浏览器
+  `deltaY` 正值表示视口向下滚动（内容向上移动），因此客户端把纵向单位取负后发送，
+  保证上滚向上、下滚向下。
+  `AXIS_HSCROLL` 与浏览器 `deltaX` 的正方向都是向右，不取反。面板把 `deltaMode`
+  像素/行/页分别按 100 px、3 行、8 单位换算，Shift+纵向在浏览器未给出 deltaX 时转为
+  横向后再处理纵向符号。高频 wheel 约 16 ms 合并，单飞发送，每轴积压上限 16 单位，
+  慢链路下末批可能晚到但不会无限排队；持有指针/长按拖动期间宿主也会拒绝滚动（409）；
+  已发出的失败请求不重试，避免重复滚动。目标应用需自行处理通用滚动事件，宿主无法
+  确认其是否消费。输入事件本身没有时长或缓动字段，插件也不把一个滚轮档位拆成多帧来
+  合成平滑动画；高精度设备的连续小数事件才由应用决定如何滚动。无障碍
+  `ACTION_SCROLL_IN_DIRECTION` 虽可请求按节点比例滚动，但需要常驻无障碍服务、依赖
+  目标控件实现，且不等价于鼠标滚轮，因此不采用。
+- **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`；
+  `/android/scroll` **没有** adb 回退（`input roll` 是轨迹球，不是滚轮），直接返回 409。
 - **文本输入**：面板输入条先 `POST /android/field` 读取焦点字段（`uiautomator dump`，
   可移动光标到末尾；若安装并启用了可选字段读取助手则优先通过它读取）并建立
   Host 侧会话；之后每次变化发送**完整目标文本 + 单调
@@ -426,7 +445,11 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   28 ms 节流并保留 trailing 最新坐标，不再逐帧等待 HTTP 响应；结束时先补发最终
   `move`（若已移动）再发 `release`，同一 lane 保证顺序。通道不可用时 move/release
   仍回退到原有 HTTP 串行链。
-- **其它面板操作**：`tap`/`swipe`/`key`/`text`/`input`/`wake`/`ime.get`/`ime.set`/
+- **滚轮**：只有回控开启、视频流且有画面时，客户端才对画面注册非 passive 的 `wheel`
+  监听；回控关闭、图片流、指针不在画面上都不拦截页面滚动。`Ctrl/Cmd+滚轮` 不处理，
+  保留浏览器缩放；指针按住或长按拖动进行中丢弃滚轮，避免与触摸手势并发。发送复用
+  `requestPanelOp('scroll')`，面板 WebSocket 不可用时仍走匹配的 HTTP 路由。
+- **其它面板操作**：`tap`/`swipe`/`scroll`/`key`/`text`/`input`/`wake`/`ime.get`/`ime.set`/
   `field.prepare`/`field.read`/`secure.get` 均经 `requestPanelOp()` 迁移；输入同步继续
   使用 revision + needResync 语义（`needResync` 通过 WS 错误帧的 `body` 传递）。
 - **验证与压测（P4）**：`tools/panel-ws-test.mjs` 用真实 `createOps()` + `channel.js`
@@ -438,7 +461,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   （逐帧等待响应约 2000 ms），服务端处理顺序仍为 hold → move×20 → release。
   另用真实 OnePlus 8T 通过本地 WebSocket 对 `secure.get`、`ime.get`、`field.read`
   做过只读验证。浏览器端仍建议按以下清单手动确认：重载插件并 Ctrl+F5 后 WS 返回 101、
-  长按拖拽与 swipe 跟手、虚拟键盘/捕获/输入条同步正常、断开后自动重连并回退 HTTP。
+  长按拖拽与 swipe 跟手、滚轮只驱动手机而主机页面不滚、虚拟键盘/捕获/输入条同步正常、
+  断开后自动重连并回退 HTTP。`tools/control-test.mjs` 另校验 SCROLL 的 21 字节编码、
+  小数/边界轴值和归一化坐标。
 
 ## 文件传输
 
