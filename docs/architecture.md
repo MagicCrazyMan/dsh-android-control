@@ -305,6 +305,15 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   合成平滑动画；高精度设备的连续小数事件才由应用决定如何滚动。无障碍
   `ACTION_SCROLL_IN_DIRECTION` 虽可请求按节点比例滚动，但需要常驻无障碍服务、依赖
   目标控件实现，且不等价于鼠标滚轮，因此不采用。
+- **鼠标侧键**：浏览器把后退/前进侧键作为鼠标 button 3/4 投递，面板映射为 Android
+  `KEYCODE_BACK` (4) 和 `KEYCODE_FORWARD` (125)，复用现有 `key` 操作，因此 Host 不需要
+  扩展控制协议，无控制通道时也走 adb 回退。浏览器端只在回控开启且按下起点位于镜像内
+  时接管，并在 window 捕获阶段取消 mousedown/mouseup/auxclick 的默认动作：既阻止宿主
+  页面 history 移动，也避免 Chromium 在侧键 mousedown 时改变焦点。以 mouseup 为主触发，
+  auxclick 仅作缺少 mouseup 时的兜底并去重，一次按压只发送一个键；松手前移出画面仍能
+  通过 window 监听完成收尾。浏览器或驱动不投递 3/4（旧版 Firefox、部分 Safari、macOS
+  Options+ 或把侧键改成键盘快捷键）时无法接管；`KEYCODE_FORWARD` 是否产生前进效果由
+  手机当前 App 决定。
 - **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`；
   `/android/scroll` **没有** adb 回退（`input roll` 是轨迹球，不是滚轮），直接返回 409。
 - **文本输入**：面板输入条先 `POST /android/field` 读取焦点字段（`uiautomator dump`，

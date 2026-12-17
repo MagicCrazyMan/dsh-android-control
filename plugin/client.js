@@ -6,8 +6,9 @@
  * expanded. The stream is read with `fetch` + AbortController so collapsing the
  * panel really closes the HTTP request (unmounting an `<img>` is not reliable
  * for an infinite multipart response). The optional "回控" switch turns
- * clicks, drags and wheel scrolling on the mirror into phone input; native
- * wheel scrolling uses the scrcpy control channel while a video stream is open.
+ * clicks, drags, mouse side buttons and wheel scrolling on the mirror into
+ * phone input; native wheel scrolling uses the scrcpy control channel while a
+ * video stream is open.
  * @module dsh-android-control/client
  */
 
@@ -91,12 +92,25 @@ window.__ModuleLoader__.load({
     const WHEEL_PAGE_UNITS = 8
     /** The scrcpy SCROLL message carries signed fixed-point values up to ±16. */
     const WHEEL_MAX_UNITS = 16
+    /**
+     * Mouse buttons 3/4 are the browser back/forward side buttons. Map them to
+     * Android's Back and Browser Forward keycodes (`MouseEvent.button` uses
+     * 3/4; the `buttons` bitmask uses 8/16).
+     */
+    const SIDE_BUTTON_ACTIONS = Object.freeze({
+      3: Object.freeze({ keycode: 4, label: '返回' }),
+      4: Object.freeze({ keycode: 125, label: '前进' }),
+    })
     const H264_URL = '/android/live.h264'
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
     const VIEW_LABEL = Object.freeze({ video: '视频流', image: '图片流' })
     /** Panel lifecycle: fetch devices → pick one → stream. */
     const MODE = Object.freeze({ loading: 'loading', select: 'select', ready: 'ready' })
+    /** @param {number} button @returns {{ keycode: number, label: string }|null} */
+    function sideButtonAction(button) {
+      return button === 3 || button === 4 ? SIDE_BUTTON_ACTIONS[button] : null
+    }
     /** Persisted codec preference, so a reconnect keeps H.265. */
     const CODEC_STORAGE_KEY = 'dsh-android-control-codec'
     function readStoredCodec() {
@@ -3399,6 +3413,7 @@ window.__ModuleLoader__.load({
       const [hevcSupported, setHevcSupported] = React.useState(null)
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
+      const viewportRef = React.useRef(null)
       const imageBlobRef = React.useRef(null)
       const captureBusyRef = React.useRef(false)
       const h264RetriesRef = React.useRef(0)
@@ -4369,7 +4384,12 @@ window.__ModuleLoader__.load({
         try {
           const body = await requestPanelOp('key', { keycode, modifiers, repeat })
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-          if (options.silent !== true) setStatus(`已发送按键${timing}`)
+          if (options.silent !== true) {
+            const label = typeof options.statusLabel === 'string' && options.statusLabel !== ''
+              ? options.statusLabel
+              : '已发送按键'
+            setStatus(`${label}${timing}`)
+          }
           if (body.invalidated === true && inputOpenRef.current) {
             setInputLoading(true)
             setInputReady(false)
@@ -4857,6 +4877,9 @@ window.__ModuleLoader__.load({
 
       const onPointerDown = React.useCallback((event) => {
         if (!control) return
+        // Side buttons are forwarded by the capture-phase mouse listener
+        // below. Never let them also start a touch gesture.
+        if (event.button === 3 || event.button === 4) return
         const surface = event.currentTarget
         const point = elementPoint(event, surface)
         gestureRef.current = {
@@ -5012,6 +5035,79 @@ window.__ModuleLoader__.load({
           canvas.removeEventListener('wheel', onWheel)
         }
       }, [open, control, view, frameReady])
+
+      // Mouse side buttons are browser back/forward by default. While a press
+      // starts over the mirror and control is on, take it over from the host
+      // page and send Android's own Back/Forward keycode. The browser's
+      // navigation default is attached to mouseup, and Chromium also focuses
+      // on the side-button mousedown, so every event in the press is cancelled.
+      // mouseup is the primary trigger; auxclick is a fallback for browsers
+      // that omit it. Window capture still sees the release after the pointer
+      // leaves the image.
+      React.useEffect(() => {
+        if (!open || !control || mode !== MODE.ready) return undefined
+        /** @type {Map<number, { entry: { keycode: number, label: string }, sent: boolean }>} */
+        const presses = new Map()
+
+        const claim = (event) => {
+          if (event.cancelable !== true) return false
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          return true
+        }
+
+        const dispatch = (entry) => {
+          void sendAndroidKey(entry.keycode, [], 1, { statusLabel: `已发送${entry.label}键` })
+        }
+
+        const onMouseDown = (event) => {
+          const entry = sideButtonAction(event.button)
+          if (entry === null || event.defaultPrevented || event.cancelable !== true) return
+          const viewport = viewportRef.current
+          const target = event.target
+          if (viewport === null || !(target instanceof Node) || !viewport.contains(target)) return
+          if (!claim(event)) return
+          presses.set(event.button, { entry, sent: false })
+        }
+
+        const onMouseUp = (event) => {
+          const press = presses.get(event.button)
+          if (press === undefined) return
+          // A non-cancelable release means the browser already owns the
+          // navigation. Do not duplicate its action on the phone.
+          if (!claim(event)) {
+            presses.delete(event.button)
+            return
+          }
+          if (!press.sent) {
+            press.sent = true
+            dispatch(press.entry)
+          }
+        }
+
+        const onAuxClick = (event) => {
+          const press = presses.get(event.button)
+          if (press === undefined) return
+          const claimed = claim(event)
+          presses.delete(event.button)
+          if (!claimed || press.sent) return
+          press.sent = true
+          dispatch(press.entry)
+        }
+
+        const onBlur = () => presses.clear()
+        window.addEventListener('mousedown', onMouseDown, true)
+        window.addEventListener('mouseup', onMouseUp, true)
+        window.addEventListener('auxclick', onAuxClick, true)
+        window.addEventListener('blur', onBlur)
+        return () => {
+          presses.clear()
+          window.removeEventListener('mousedown', onMouseDown, true)
+          window.removeEventListener('mouseup', onMouseUp, true)
+          window.removeEventListener('auxclick', onAuxClick, true)
+          window.removeEventListener('blur', onBlur)
+        }
+      }, [open, control, mode, sendAndroidKey])
 
       // Drag support: press and move to reposition, release without moving to
       // activate. Positions are clamped to the viewport and persisted.
@@ -5352,6 +5448,7 @@ window.__ModuleLoader__.load({
           )
           : h('div', {
             className: 'dsh-android-viewport',
+            ref: viewportRef,
             style: { cursor: control ? 'crosshair' : 'default' },
           },
           view === VIEW.video
@@ -5451,7 +5548,7 @@ window.__ModuleLoader__.load({
             name: 'pointer',
             size: 14,
             active: control,
-            title: '回控：开启后，点击或拖动画面即可操作手机；视频流下支持鼠标滚轮',
+            title: '回控：开启后，点击或拖动画面即可操作手机；视频流下支持鼠标滚轮，鼠标后退/前进侧键可发送手机返回/前进键',
             ariaLabel: '回控',
             onClick: () => setControl(value => !value),
           }),

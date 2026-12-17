@@ -34,6 +34,12 @@ The client half adds a floating button to the bottom-right of the Harness page
 (the artwork in `icon.webp`). Opening it streams the device screen; the
 **回控** switch turns clicks and drags on the mirror into phone input, and, in
 video mode, forwards mouse-wheel scrolling as native Android scroll events.
+While **回控** is on, the mouse back/forward side buttons pressed over the
+mirror are sent as Android `KEYCODE_BACK`/`KEYCODE_FORWARD`, and the browser's
+own history navigation is suppressed. This relies on the browser delivering
+the buttons as mouse buttons 3/4; drivers or browsers that consume or remap
+them cannot be intercepted. Forward only works in apps that handle
+`KEYCODE_FORWARD`.
 The MJPEG fallback stream is read with `fetch` + `AbortController`, so
 collapsing the panel aborts the request and the host capture loop stops.
 
