@@ -3312,7 +3312,7 @@ window.__ModuleLoader__.load({
 
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
-      const [control, setControl] = React.useState(false)
+      const [control, setControl] = React.useState(true)
       const [reload, setReload] = React.useState(0)
       const [frame, setFrame] = React.useState(null)
       const [frameReadyKey, setFrameReadyKey] = React.useState(null)
@@ -5157,6 +5157,7 @@ window.__ModuleLoader__.load({
         const drag = endDrag(event, buttonDragRef, ANCHOR_POS_KEY)
         if (drag !== null && !drag.moved) {
           setFrameReadyKey(null)
+          setControl(true)
           setOpen(true)
         }
       }
