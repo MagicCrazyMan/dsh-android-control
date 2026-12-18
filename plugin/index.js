@@ -383,6 +383,8 @@ export function apply(ctx) {
     const readDeviceInfo = async () => {
       const device = await controller.resolve()
       const serial = device.serial
+      const cached = infoCache !== null && infoCache.serial === serial && Date.now() - infoCache.at < 60_000
+      const encoderProbe = cached ? null : scrcpy.probeEncoders().catch(() => null)
       // The stay-awake switch can change on the phone side at any time, so
       // always read it fresh while the slower static info stays cached.
       let stayAwake = null
@@ -391,7 +393,7 @@ export function apply(ctx) {
       } catch {
         stayAwake = null
       }
-      if (infoCache !== null && infoCache.serial === serial && Date.now() - infoCache.at < 60_000) {
+      if (cached) {
         return { ...infoCache.data, stayAwake }
       }
       const read = async (command) => {
@@ -407,6 +409,7 @@ export function apply(ctx) {
       let name = await read('settings get global device_name')
       if (name === '' || name === 'null') name = await read('settings get secure bluetooth_name')
       const size = await controller.deviceSize(serial)
+      const encoders = encoderProbe === null ? null : await encoderProbe
       const data = {
         model: model === '' ? 'Android' : model,
         brand,
@@ -414,6 +417,7 @@ export function apply(ctx) {
         name: name === 'null' ? '' : name,
         deviceWidth: size.width,
         deviceHeight: size.height,
+        hevcHardwareEncoder: encoders === null ? null : encoders.h265?.hardware === true,
       }
       infoCache = { at: Date.now(), serial, data }
       return { ...data, stayAwake }

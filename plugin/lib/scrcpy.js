@@ -21,6 +21,8 @@ import { ScrcpyControl } from './control.js'
 export const SCRCPY_VERSION = '5.0.1'
 /** Symlink used as CLASSPATH for one run (the server unlinks it on start). */
 const DEVICE_JAR = '/data/local/tmp/dsh-android-control-scrcpy.jar'
+/** Symlink used by the one-shot encoder probe (the server unlinks it on exit). */
+const DEVICE_JAR_PROBE = '/data/local/tmp/dsh-android-control-scrcpy-probe.jar'
 /** Stable copy the symlink points at, so every run does not re-push 700 KB. */
 const DEVICE_JAR_CACHE = '/data/local/tmp/dsh-android-control-scrcpy-cache.jar'
 /** 1 dummy byte + 64-byte device name + 4-byte codec id. */
@@ -92,6 +94,32 @@ export function unescapeRbsp(bytes) {
     zeros = byte === 0 ? zeros + 1 : 0
   }
   return output.subarray(0, length)
+}
+
+/**
+ * Parse the stdout of `scrcpy-server ... list_encoders=true`.
+ * Every video encoder is printed as
+ * `--video-codec=h265 --video-encoder=NAME (hw|sw)`, so the `(hw)` marker tells
+ * hardware encoders from MediaCodec's software fallbacks.
+ * @param {string} output
+ * @returns {{ ok: boolean, h264: { hardware: boolean, software: boolean }, h265: { hardware: boolean, software: boolean } }}
+ */
+export function parseEncoderList(output) {
+  const result = {
+    ok: false,
+    h264: { hardware: false, software: false },
+    h265: { hardware: false, software: false },
+  }
+  for (const line of String(output ?? '').split(/\r?\n/)) {
+    if (/List of video encoders/i.test(line)) result.ok = true
+    const match = /--video-codec=([a-z0-9]+)\s+--video-encoder=(\S+)\s+\((hw|sw)\)/i.exec(line)
+    if (match === null) continue
+    const codec = match[1].toLowerCase() === 'h265' ? 'h265' : match[1].toLowerCase() === 'h264' ? 'h264' : null
+    if (codec === null) continue
+    if (match[3].toLowerCase() === 'hw') result[codec].hardware = true
+    else result[codec].software = true
+  }
+  return result
 }
 
 /**
@@ -254,11 +282,68 @@ export class ScrcpyStream {
     this.session = null
     this.lifecycle = Promise.resolve()
     this.lastError = null
+    /** @type {Promise<void>} serializes cache-jar checks/pushes */
+    this.jarCacheLock = Promise.resolve()
+    /** @type {Map<string, Promise<{ ok: boolean, h264: { hardware: boolean, software: boolean }, h265: { hardware: boolean, software: boolean } }|null>>} */
+    this.encoderProbes = new Map()
   }
 
   /** @returns {ScrcpyControl|null} control channel of the current session */
   get control() {
     return this.session?.control ?? null
+  }
+
+  /**
+   * List the device's video encoders once per serial and report whether it
+   * has a hardware H.265 encoder. Returns null when the probe fails.
+   * @returns {Promise<{ ok: boolean, h264: { hardware: boolean, software: boolean }, h265: { hardware: boolean, software: boolean } }|null>}
+   */
+  async probeEncoders() {
+    const device = await this.controller.resolve()
+    const serial = device.serial
+    const cached = this.encoderProbes.get(serial)
+    if (cached !== undefined) return cached
+    const probe = this.#runEncoderProbe(serial).then((result) => {
+      if (result === null) this.encoderProbes.delete(serial)
+      return result
+    }, (error) => {
+      this.encoderProbes.delete(serial)
+      const message = String(error?.message ?? error)
+      this.logger?.debug?.(`[android-control] encoder probe failed: ${message}`)
+      this.#diag({ event: 'encoder-probe-error', message })
+      return null
+    })
+    this.encoderProbes.set(serial, probe)
+    return probe
+  }
+
+  /** @param {string} serial */
+  async #runEncoderProbe(serial) {
+    const adbPath = this.controller.config.adbPath
+    const env = process.env
+    await this.#ensureJarCache(adbPath, env, serial)
+    const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${DEVICE_JAR_PROBE}`], env)
+    if (link.code !== 0) throw new Error(`could not link scrcpy probe jar: ${link.stderr || link.stdout}`)
+    try {
+      // list_encoders prints the MediaCodec list and exits before opening any
+      // socket; the server still unlinks its CLASSPATH jar on startup.
+      const result = await exec(adbPath, [
+        '-s', serial, 'shell',
+        `CLASSPATH=${DEVICE_JAR_PROBE} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} list_encoders=true 2>&1`,
+      ], env, 15_000)
+      const parsed = parseEncoderList(`${result.stdout}\n${result.stderr}`)
+      this.#diag({
+        event: 'encoder-probe',
+        code: result.code,
+        ok: parsed.ok,
+        h264Hardware: parsed.h264.hardware,
+        h265Hardware: parsed.h265.hardware,
+      })
+      if (!parsed.ok) return null
+      return parsed
+    } finally {
+      await exec(adbPath, ['-s', serial, 'shell', `rm -f ${DEVICE_JAR_PROBE}`], env, 5_000)
+    }
   }
 
   /**
@@ -537,22 +622,30 @@ export class ScrcpyStream {
     }
   }
 
-  async #pushJar(adbPath, env, serial) {
+  async #ensureJarCache(adbPath, env, serial) {
     let localSize = 0
     try {
       localSize = statSync(this.jarPath).size
     } catch {
       throw new Error(`scrcpy server jar not found at ${this.jarPath}`)
     }
-    // scrcpy-server unlinks its CLASSPATH entry on start, so keep a pristine
-    // copy and hand each run a symlink: deleting the link leaves the copy.
-    const stat = await exec(adbPath, ['-s', serial, 'shell', `stat -c %s ${DEVICE_JAR_CACHE} 2>/dev/null || echo 0`], env)
-    const remoteSize = Number(stat.stdout.trim()) || 0
-    if (remoteSize !== localSize) {
-      this.logger?.info?.('[android-control] pushing scrcpy-server jar')
-      const push = await exec(adbPath, ['-s', serial, 'push', this.jarPath, DEVICE_JAR_CACHE], env, 120_000)
-      if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
-    }
+    const task = this.jarCacheLock.then(async () => {
+      // scrcpy-server unlinks its CLASSPATH entry on start, so keep a pristine
+      // copy and hand each run a symlink: deleting the link leaves the copy.
+      const stat = await exec(adbPath, ['-s', serial, 'shell', `stat -c %s ${DEVICE_JAR_CACHE} 2>/dev/null || echo 0`], env)
+      const remoteSize = Number(stat.stdout.trim()) || 0
+      if (remoteSize !== localSize) {
+        this.logger?.info?.('[android-control] pushing scrcpy-server jar')
+        const push = await exec(adbPath, ['-s', serial, 'push', this.jarPath, DEVICE_JAR_CACHE], env, 120_000)
+        if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
+      }
+    })
+    this.jarCacheLock = task.then(() => undefined, () => undefined)
+    return task
+  }
+
+  async #pushJar(adbPath, env, serial) {
+    await this.#ensureJarCache(adbPath, env, serial)
     const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${DEVICE_JAR}`], env)
     if (link.code !== 0) throw new Error(`could not link scrcpy jar: ${link.stderr || link.stdout}`)
   }

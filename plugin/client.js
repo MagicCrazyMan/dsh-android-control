@@ -111,13 +111,18 @@ window.__ModuleLoader__.load({
     function sideButtonAction(button) {
       return button === 3 || button === 4 ? SIDE_BUTTON_ACTIONS[button] : null
     }
-    /** Persisted codec preference, so a reconnect keeps H.265. */
+    /**
+     * Persisted codec preference. `null` means the user never picked one, so
+     * the panel auto-selects H.265 only when both the phone encoder and the
+     * browser decoder support it.
+     */
     const CODEC_STORAGE_KEY = 'dsh-android-control-codec'
     function readStoredCodec() {
       try {
-        return window.localStorage.getItem(CODEC_STORAGE_KEY) === 'h265' ? 'h265' : 'h264'
+        const value = window.localStorage.getItem(CODEC_STORAGE_KEY)
+        return value === 'h264' || value === 'h265' ? value : null
       } catch {
-        return 'h264'
+        return null
       }
     }
     function storeCodec(codec) {
@@ -932,6 +937,13 @@ window.__ModuleLoader__.load({
 .dsh-android-input::placeholder { color: var(--ac-text-tertiary); }
 .dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }
 .dsh-android-input:disabled { opacity: 0.65; cursor: default; }
+.dsh-android-codec-select {
+  flex: 1;
+  min-width: 0;
+  padding: 2px 6px;
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+}
 .dsh-android-key {
   margin: 1.5px;
   min-width: 0;
@@ -1613,11 +1625,12 @@ window.__ModuleLoader__.load({
         view: VIEW.video,
         fps: 0,
         bitrate: 0,
-        codecLabel: 'H.264',
+        codec: null,
         zoom: 1,
         debugOn: false,
         stayAwakeBusy: false,
         hevcSupported: null,
+        hevcReason: '',
         panelBounds: null,
       },
       actions: {},
@@ -2485,6 +2498,15 @@ window.__ModuleLoader__.load({
 
       const info = state.info
       const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
+      const codecKnown = state.codec === 'h264' || state.codec === 'h265'
+      const codecLabel = state.codec === 'h265' ? 'H.265' : state.codec === 'h264' ? 'H.264' : '检测中…'
+      const hevcSupported = state.hevcSupported === true
+      const hevcChecking = state.hevcSupported === null
+      const codecTitle = hevcSupported
+        ? '视频编码（H.264 / H.265）'
+        : hevcChecking
+          ? '正在检测 H.265 支持…'
+          : `H.265 当前不可用：${state.hevcReason || '不支持'}`
       const detailsRows = [
         ['设备', state.deviceLabel],
         ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
@@ -2497,7 +2519,7 @@ window.__ModuleLoader__.load({
             ? `${state.fps} fps${state.bitrate > 0 ? ` · ${state.bitrate.toFixed(1)} Mbps` : ''}`
             : '—',
         ],
-        ['编码', state.view === VIEW.video ? state.codecLabel : 'JPEG'],
+        ['编码', state.view === VIEW.video ? codecLabel : 'JPEG'],
         ['画面缩放', `${Math.round(state.zoom * 100)}%`],
         ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
         ['调试日志', state.debugOn ? '开' : '关'],
@@ -2593,17 +2615,24 @@ window.__ModuleLoader__.load({
               },
             })
             : label === '编码' && state.view === VIEW.video
-            ? h(Button, {
-              variant: 'link',
-              className: state.hevcSupported !== false ? 'is-accent' : undefined,
-              label: value,
-              title: state.hevcSupported === false ? '当前浏览器不支持 HEVC' : '点击切换 H.264 / H.265',
-              disabled: state.hevcSupported !== true,
-              onClick: () => {
-                if (state.hevcSupported !== true) return
-                if (typeof actions.toggleCodec === 'function') actions.toggleCodec()
+            ? h('select', {
+              className: 'dsh-android-input dsh-android-codec-select',
+              value: codecKnown ? state.codec : '',
+              'aria-label': '视频编码',
+              title: codecTitle,
+              disabled: !codecKnown,
+              onChange: (event) => {
+                const next = event.target.value
+                if (next !== 'h264' && next !== 'h265') return
+                if (next === 'h265' && state.hevcSupported !== true) return
+                if (typeof actions.selectCodec === 'function') actions.selectCodec(next)
               },
-            })
+            },
+              codecKnown ? null : h('option', { value: '', disabled: true }, '检测中…'),
+              h('option', { value: 'h264' }, 'H.264'),
+              h('option', { value: 'h265', disabled: !hevcSupported },
+                hevcSupported ? 'H.265' : hevcChecking ? 'H.265（检测中…）' : 'H.265（不支持）'),
+            )
             : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
         )),
       )
@@ -3408,9 +3437,11 @@ window.__ModuleLoader__.load({
         epochRef.current += 1
         prepareTokenRef.current += 1
       }, [])
-      const [codec, setCodec] = React.useState(readStoredCodec)
+      const [savedCodec, setSavedCodec] = React.useState(readStoredCodec)
       const h265RetriesRef = React.useRef(0)
-      const [hevcSupported, setHevcSupported] = React.useState(null)
+      const [browserHevcSupported, setBrowserHevcSupported] = React.useState(WEB_CODECS ? null : false)
+      const [phoneHevcSupported, setPhoneHevcSupported] = React.useState(null)
+      const [hevcRuntimeFallback, setHevcRuntimeFallback] = React.useState('')
       const [fps, setFps] = React.useState(0)
       const canvasRef = React.useRef(null)
       const viewportRef = React.useRef(null)
@@ -3420,8 +3451,30 @@ window.__ModuleLoader__.load({
       const avcNoDescriptionRef = React.useRef(false)
       const avcCRefUsed = React.useRef(false)
       const retryRef = React.useRef(null)
-      const codecLabel = codec === 'h265' ? 'H.265' : 'H.264'
-      const currentStreamKey = streamFrameKey(view, reload, codec, open, mode)
+      // Hybrid H.265 support: the phone must have a hardware HEVC encoder AND
+      // the browser must be able to decode the stream. A definitive "no" from
+      // either side resolves to false; otherwise null means still checking.
+      const hybridHevcSupported = browserHevcSupported === false || phoneHevcSupported === false
+        ? false
+        : browserHevcSupported === true && phoneHevcSupported === true
+          ? true
+          : null
+      const effectiveCodec = hybridHevcSupported === null
+        ? (savedCodec === 'h264' ? 'h264' : null)
+        : hybridHevcSupported && savedCodec !== 'h264' ? 'h265' : 'h264'
+      const hevcUnsupportedReason = hybridHevcSupported === true
+        ? ''
+        : browserHevcSupported === false && phoneHevcSupported === false
+          ? '浏览器与手机均不支持'
+          : browserHevcSupported === false
+            ? '当前浏览器不支持 HEVC 解码'
+            : phoneHevcSupported === false
+              ? '手机不支持 HEVC 硬件编码'
+              : '正在检测 H.265 支持…'
+      const hevcFallbackNotice = savedCodec === 'h265' && hybridHevcSupported === false
+        ? `不支持 H.265，已自动退回 H.264（${hevcUnsupportedReason}）`
+        : ''
+      const currentStreamKey = streamFrameKey(view, reload, effectiveCodec ?? 'pending', open, mode)
       const frameReady = mode === MODE.ready && !failed && frameReadyKey === currentStreamKey
       const captureDisabled = capturing || secureWindow || !frameReady
       const captureTitle = capturing
@@ -3444,28 +3497,43 @@ window.__ModuleLoader__.load({
         : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
       const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
 
-      // WebCodecs may not expose an HEVC decoder (platform dependent); probe once
-      // so the H.265 toggle only appears when it can work.
+      // Browser side of the hybrid H.265 check: WebCodecs must expose an HEVC
+      // decoder for the codec strings the stream can carry.
       React.useEffect(() => {
         if (!WEB_CODECS) return undefined
         let cancelled = false
-        VideoDecoder.isConfigSupported({ codec: 'hev1.1.6.L93.B0' })
-          .then((result) => { if (!cancelled) setHevcSupported(result.supported === true) })
-          .catch(() => { if (!cancelled) setHevcSupported(false) })
+        const probe = async () => {
+          let supported = false
+          try {
+            const results = await Promise.allSettled([
+              VideoDecoder.isConfigSupported({ codec: 'hev1.1.6.L93.B0' }),
+              VideoDecoder.isConfigSupported({ codec: 'hvc1.1.6.L93.B0' }),
+            ])
+            supported = results.some(result => result.status === 'fulfilled' && result.value?.supported === true)
+          } catch {
+            supported = false
+          }
+          if (!cancelled) setBrowserHevcSupported(supported)
+        }
+        void probe()
         return () => { cancelled = true }
       }, [])
 
       const refreshInfo = React.useCallback(async () => {
         try {
           const response = await fetch('/android/info', { cache: 'no-store' })
-          if (!response.ok) return
+          if (!response.ok) throw new Error(`HTTP ${response.status}`)
           const data = await response.json()
-          if (!data) return
+          if (!data) throw new Error('empty info response')
           diagnosticsEnabled = data.debug === true
           setDebugOn(data.debug === true)
           setInfo(data)
+          // Only true when the Host confirmed a hardware HEVC encoder.
+          setPhoneHevcSupported(data.hevcHardwareEncoder === true)
         } catch {
-          // Details stay at their previous values.
+          // Details stay at their previous values; unknown phone capability
+          // stays conservative (H.265 unavailable) instead of hanging auto-pick.
+          setPhoneHevcSupported(previous => (previous === null ? false : previous))
         }
       }, [])
 
@@ -3504,6 +3572,9 @@ window.__ModuleLoader__.load({
           setDeviceSwitcherOpen(false)
           setFrame(null)
           setFailed(false)
+          setInfo(null)
+          setPhoneHevcSupported(null)
+          setHevcRuntimeFallback('')
           setReload(value => value + 1)
           await refreshDevices()
           await refreshInfo()
@@ -3651,18 +3722,12 @@ window.__ModuleLoader__.load({
         }
       }, [open, mode])
 
-      React.useEffect(() => {
-        if (hevcSupported === false && codec === 'h265') {
-          setCodec('h264')
-          storeCodec('h264')
-        }
-      }, [hevcSupported, codec])
-
       // Low-latency path: the host pushes WebSocket messages (one meta text frame
       // followed by binary video packets). A WebSocket avoids fetch-body
       // buffering, which could hold back the tail of a large key frame.
       React.useEffect(() => {
-        if (!open || mode !== MODE.ready || view !== VIEW.video || !WEB_CODECS) return undefined
+        if (!open || mode !== MODE.ready || view !== VIEW.video || !WEB_CODECS || effectiveCodec === null) return undefined
+        const codec = effectiveCodec
         const frameKey = streamFrameKey(VIEW.video, reload, codec, open, mode)
         let cancelled = false
         let socket = null
@@ -3697,9 +3762,9 @@ window.__ModuleLoader__.load({
               setReload(value => value + 1)
               return
             }
-            setStatus(`H.265 解码失败（${message}），已切回 H.264`)
-            setCodec('h264')
+            setSavedCodec('h264')
             storeCodec('h264')
+            setHevcRuntimeFallback(`H.265 解码失败（${message}），已自动退回 H.264`)
             return
           }
           if (avcCRefUsed.current) {
@@ -3908,11 +3973,11 @@ window.__ModuleLoader__.load({
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
           setFrameReadyKey(previous => (previous === frameKey ? null : previous))
         }
-      }, [open, mode, view, reload, codec])
+      }, [open, mode, view, reload, effectiveCodec])
 
       React.useEffect(() => {
         if (!open || mode !== MODE.ready || view !== VIEW.image) return undefined
-        const frameKey = streamFrameKey(VIEW.image, reload, codec, open, mode)
+        const frameKey = streamFrameKey(VIEW.image, reload, '', open, mode)
         const controller = new AbortController()
         let cancelled = false
         let currentUrl = null
@@ -4555,24 +4620,26 @@ window.__ModuleLoader__.load({
           view,
           fps,
           bitrate,
-          codecLabel,
+          codec: effectiveCodec,
           zoom,
           debugOn,
           stayAwakeBusy,
-          hevcSupported,
+          hevcSupported: hybridHevcSupported,
+          hevcReason: hevcUnsupportedReason,
         })
-      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, codecLabel, zoom, debugOn, stayAwakeBusy, hevcSupported])
+      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, effectiveCodec, zoom, debugOn, stayAwakeBusy, hybridHevcSupported, hevcUnsupportedReason])
 
       React.useEffect(() => {
         detailsUi.actions = {
           closeDetailsWindow,
           zoomBy: (delta) => applyZoom(zoom + delta),
           resetZoom: () => applyZoom(1),
-          toggleCodec: () => {
-            if (hevcSupported !== true) return
-            const next = codec === 'h265' ? 'h264' : 'h265'
-            setCodec(next)
+          selectCodec: (next) => {
+            if (next !== 'h264' && next !== 'h265') return
+            if (next === 'h265' && hybridHevcSupported !== true) return
+            setSavedCodec(next)
             storeCodec(next)
+            setHevcRuntimeFallback('')
           },
           toggleDebug: () => {
             const next = !debugOn
@@ -4620,7 +4687,7 @@ window.__ModuleLoader__.load({
               .finally(() => setStayAwakeBusy(false))
           },
         }
-      }, [closeDetailsWindow, applyZoom, zoom, hevcSupported, codec, debugOn, stayAwakeOn, stayAwakeBusy])
+      }, [closeDetailsWindow, applyZoom, zoom, hybridHevcSupported, debugOn, stayAwakeOn, stayAwakeBusy])
 
       React.useEffect(() => {
         filesUi.setState({
@@ -5314,6 +5381,14 @@ window.__ModuleLoader__.load({
       const versionMismatch = hostVersionStatus === 'ready'
         && hostVersion !== null
         && hostVersion !== CLIENT_VERSION
+      const captionText = failed
+        ? '画面断开，重连中…'
+        : status !== ''
+          ? status
+          : view === VIEW.video && effectiveCodec === null
+            ? '正在检测 H.265 支持…'
+            : ''
+      const fallbackCaption = view === VIEW.video ? (hevcFallbackNotice || hevcRuntimeFallback) : ''
 
       return h(Card, {
         ref: panelRef,
@@ -5522,9 +5597,17 @@ window.__ModuleLoader__.load({
               h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
             : null,
         ),
-        (status !== '' || failed) && mode === MODE.ready
-          ? h('div', { className: 'dsh-android-caption', style: { marginTop: 6, minHeight: 15 } },
-            failed ? '画面断开，重连中…' : status)
+        (captionText !== '' || fallbackCaption !== '') && mode === MODE.ready
+          ? h(React.Fragment, null,
+            captionText === ''
+              ? null
+              : h('div', { className: 'dsh-android-caption', style: { marginTop: 6, minHeight: 15 } }, captionText),
+            fallbackCaption === ''
+              ? null
+              : h('div', {
+                className: 'dsh-android-caption dsh-android-warn',
+                style: { marginTop: captionText === '' ? 6 : 2, minHeight: 15 },
+              }, fallbackCaption))
           : null,
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {

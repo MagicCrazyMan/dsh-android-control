@@ -193,7 +193,22 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   `hev1.<space><profile>.<compat>.<L|H><level>.<constraints>`，例如
   `hev1.1.6.L120.B0`；解析前必须去除防竞争字节，否则字段整体错位。
 - 浏览器是否支持 HEVC 由 `VideoDecoder.isConfigSupported({codec:'hev1.1.6.L93.B0'})`
-  探测；面板据此启用/禁用开关，不支持的平台继续用 H.264。
+  探测（同时尝试 `hvc1.1.6.L93.B0`，任一 supported 即视为浏览器侧支持）。浏览器侧
+  不支持、手机侧不支持或仍在检测时，详细信息的编码下拉框禁用 H.265 选项但保留显示。
+- 手机侧能力由 Host 执行内置 scrcpy-server 的 `list_encoders=true` 探测：
+  `parseEncoderList()` 解析 `--video-codec=h265 ... (hw)` 行，只有带 `(hw)` 标记的
+  硬件编码器才算支持（`c2.android.*` / `OMX.google.*` 等 `(sw)` 软件编码器不算）；
+  探测复用同目录缓存 jar 与临时软链，结果按 adb 序列号在 `ScrcpyStream` 内缓存，
+  失败返回 null。`GET /android/info` 增加 `hevcHardwareEncoder`（boolean 或 null，
+  未知/失败按不支持处理），静态设备信息缓存 60 秒。
+- 面板把「手机 `hevcHardwareEncoder === true`」与浏览器探测结果做混合判定
+  `hybridHevcSupported`：任一侧明确为 false 即 false，双方均 true 才为 true，
+  其余为检测中。`localStorage['dsh-android-control-codec']` 保存用户选择（`h264` /
+  `h265`，未选过为 null）：无保存选择时，混合支持则用 H.265，否则 H.264；有保存
+  选择时优先已保存值，但已保存 H.265 仍需通过混合判定，不支持时自动回退 H.264 并在
+  面板 caption 持续提示「不支持 H.265，已自动退回 H.264（原因）」，且不覆盖已保存
+  的 H.265 偏好。用户在详细信息下拉框选择后写入 localStorage；运行时 H.265 解码
+  重试一次仍失败时保存 H.264 并保留回退提示。
 
 ### 生命周期与关键帧
 
