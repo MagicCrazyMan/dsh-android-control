@@ -45,11 +45,11 @@ collapsing the panel aborts the request and the host capture loop stops.
 
 | Route | Purpose |
 |---|---|
-| `WS /android/live.ws` | primary video transport: one JSON text frame, then one binary frame per scrcpy packet |
+| `WS /android/live.ws` | primary video transport: one JSON text frame, then one binary frame per scrcpy packet; with `?audio=opus` (opt-in synchronized sound) every binary frame is prefixed by a 1-byte channel id (0 video / 1 audio) and `audio-meta` / `audio-error` JSON text frames are added |
 | `GET /android/live.h264` | legacy HTTP variant of the same stream (kept for diagnostics) |
 | `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (图片流/fallback) |
 | `GET /android/version` | `{ name, version }` — current Host plugin version for the panel's version tooltip (no device needed; GET/HEAD only) |
-| `GET /android/info` | Device metadata used by the Details window, including `stayAwake`, `debug` and `hevcHardwareEncoder` (whether the phone reports a hardware HEVC encoder via scrcpy-server `list_encoders`) |
+| `GET /android/info` | Device metadata used by the Details window, including `stayAwake`, `debug`, `hevcHardwareEncoder` (whether the phone reports a hardware HEVC encoder via scrcpy-server `list_encoders`) and `audioCaptureSupported` (Android 11+, shown as the sound button capability) |
 | `GET /android/stay-awake` | `{ on, value }` — current Developer options "Stay awake while charging" state read from the phone (also included as `stayAwake` in `GET /android/info`) |
 | `POST /android/stay-awake` | `{ on: boolean }` — toggle "Stay awake while charging" and verify by reading the setting back |
 | `POST /android/tap` | `{ normalized: true, x, y }` with 0..1 coordinates |

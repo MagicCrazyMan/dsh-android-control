@@ -161,13 +161,15 @@ scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 1. `adb push` 把 `assets/scrcpy-server-v5.0.1.jar` 推到
    `/data/local/tmp/dsh-android-control-scrcpy.jar`（每次启动都推，原因见下）；
 2. `adb shell CLASSPATH=<jar> app_process / com.genymobile.scrcpy.Server 5.0.1 ...`
-   启动服务端（`audio=false control=true tunnel_forward=true`）；**不传
+   启动服务端（默认 `audio=false control=true tunnel_forward=true`，查看者请求声音时改为
+   `audio=true audio_codec=opus audio_source=output audio_bit_rate=128000`）；**不传
    `stay_awake=true`**——scrcpy 会用 `settings put global stay_on_while_plugged_in`
    打开开发者选项「充电时屏幕不休眠」并在流结束时还原，现在改由用户在面板「详细信息」浮窗里
    手动切换；
 3. 轮询设备 `/proc/net/unix`，等 `@scrcpy_<scid>` 出现；
-4. `adb forward tcp:0 localabstract:scrcpy_<scid>` 拿到宿主机端口，连 TCP；
-5. 解析握手与视频包，广播给所有查看者；最后一个查看者离开时关闭 socket，
+4. `adb forward tcp:0 localabstract:scrcpy_<scid>` 拿到宿主机端口，按服务端 accept 顺序
+   连接 **video → audio（启用声音时）→ control**；
+5. 解析握手、视频包与音频包，广播给对应查看者；最后一个查看者离开时关闭 socket，
    服务端进程随之退出，再清理 forward。
 
 ### 线协议（v5.0.1）
@@ -183,6 +185,33 @@ scrcpy-server 采集 + H.264 编码，浏览器 WebCodecs 解码：
 
 config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个字节生成
 `avc1.PPCCLL` 交给 `VideoDecoder.configure({ avc: { format: 'annexb' } })`。
+
+### 声音（可选）
+
+- 服务端参数：`audio=true audio_codec=opus audio_source=output audio_bit_rate=128000`。
+  Opus 48 kHz 双声道由 `c2.android.opus.encoder`（软件）编码；Android 11 以下服务端写
+  4 字节禁用标记并退出音频线程，`playback` 源要求 Android 13+。`output` 走 AudioRecord
+  的 REMOTE_SUBMIX，应用可 opt-out 或使用受保护音频，因此不是所有手机声音都能捕获。
+- **连接顺序**：服务端依次 accept video、audio、control，全部 accept 后才发送视频头；
+  宿主必须在等握手前按此顺序建立连接，否则视频头永远不来。
+- **音频 socket 格式**：没有 64 字节设备名，也**没有 dummy 字节**（dummy 只写在第一条
+  stream socket，即 video 上）；先 4 字节大端音频 codec id（`opus` = `0x6f707573`，
+  禁用/不支持时是 `0x00000000`/`0x00000001`），之后与视频相同的 12 字节包头
+  （u64 PTS/flags：bit62 = config、bit61 = key + u32 size + 负载）。
+- **Opus config**：服务端 `fixOpusConfigPacket` 剥离 MediaCodec 包装后，config 包是标准
+  19 字节 `OpusHead`（`4f70757348656164...`）。宿主解析为 `audio-meta` 的
+  `description`（base64）并缓存重放给迟到查看者；500 ms 内没有 config 时退回默认
+  48 kHz/双声道且无 description，config 前到达的媒体包先暂存（最多 32 个）再补发。
+  音频媒体包不要求关键帧，不缓存 GOP。
+- **PTS 特性**：服务端对 `c2.android.opus.encoder` 启用 `recreatePts`，音频包 PTS 由
+  `System.nanoTime()/1000 - 帧间隔` 重建，且可能因输出线程调度出现**非单调**的几毫秒抖动
+  （真机实测相邻包 PTS 会回退）。因此客户端不能逐包按 PTS 排序或直接排程：音频按解码
+  顺序与 PCM 时长连续排程，只在首包/重锚时用 PTS 与视频建立统一时钟。
+- **错误隔离**：音频 socket 打开失败会阻止服务端握手（属于流启动错误）；运行期音频禁用、
+  采集失败、socket 断开或解析异常只标记当前会话音频不可用并向音频查看者发 `audio-error`，
+  视频继续。会话已启用声音时，关闭/重开声音由客户端重连 WebSocket 实现：唯一查看者切换会
+  重启流（关闭声音即重启为 `audio=false` 停止采集）；会话已有其他视频查看者时，仅停止该
+  连接接收音频帧，服务端采集持续到流结束。
 
 ### H.265/HEVC
 
@@ -226,7 +255,7 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   否则每次打开面板都要重新 push 734 KB。
 - 排队中的 stop 执行前会复查 `viewers.size`；流意外断开且仍有查看者时自动重启。
 
-### 三个坑
+### 四个坑
 
 - **`scid` 是十六进制**：`Options.java` 用 `Integer.parseInt(value, 0x10)` 解析，
   socket 名再 `%08x`。用十进制拼接会连到一个不存在的抽象 socket，表现为
@@ -235,17 +264,39 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   立刻关闭，客户端看起来像静默超时。必须先确认 `@scrcpy_<scid>` 已出现。
 - **服务端会删自己的 jar**：`CleanUp` 子进程启动时 `unlinkSelf()`，所以 jar 不能
   复用，每次启动都要重新 push。
+- **音频 socket 没有 dummy 字节和设备名**：`send_dummy_byte` 只在第一条被 accept 的
+  stream socket（本插件固定先连 video）上写 1 字节；音频解析若照抄视频的握手顺序会从
+  `'o'` 开始错位读出 `0x70757340`。音频 socket 直接以 4 字节 codec id 开头。
 
 ### 客户端
 
 - 视频走 WebSocket：一个 JSON 文本帧（codec/宽高/avcC/hvcC），随后每个视频包
-  一个二进制帧（12 字节包头 + 负载）。早期用 fetch 读响应体，浏览器会在约
+  一个二进制帧（12 字节包头 + 负载）。`/android/live.ws?audio=opus` 为音频协商模式：
+  每个二进制帧先 1 字节通道（0 视频/1 音频）再跟原 12 字节包头 + 负载；文本帧额外有
+  `{"type":"audio-meta", codec, sampleRate, channels, description}` 与
+  `{"type":"audio-error", message}`，不带 `audio` 参数时协议完全不变。早期用 fetch 读响应体，浏览器会在约
   160 KB 处停止读取，导致大关键帧的尾部永远到不了（表现为「等待关键帧」黑屏），
   WebSocket 的原子消息避免了这个问题。
 - 收到元数据后配置解码器（优先 description + AVCC/hvcc，失败退回 Annex-B）；
 - 把 config 包拼到下一个关键帧前面，作为 `type: 'key'` 的 `EncodedVideoChunk` 送入；
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
 - 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
+- **声音播放与同步**：底栏声音按钮默认关闭且不持久化；点击时在用户手势内创建/恢复
+  `AudioContext`（浏览器自动播放策略要求），随后视频 WebSocket 以 `audio=opus` 重连。
+  客户端探测 `AudioDecoder`/`AudioContext` 与 `/android/info` 的 `audioCaptureSupported`
+  （SDK ≥ 30）决定按钮是否可用；图片流模式禁用。`audio-meta` 到达后用 WebCodecs
+  `AudioDecoder` 配置 Opus（config 作为 `description`，失败退回无 description），输出
+  `AudioData` 转为 Float32 `AudioBuffer`，按目标缓冲 120 ms 排程：首个 PCM 块以包 PTS
+  建立 `syncClock = { basePts, baseTime = ctx.currentTime + 0.12 }`，之后按解码顺序与
+  PCM 时长连续 `AudioBufferSourceNode.start()`；若排程落后 20 ms 以上或未来积压超过
+  0.45 s，停止已排程节点并以当前包 PTS 重锚（避免漂移/无限延迟），标签页隐藏后恢复时
+  尝试 `AudioContext.resume()`。视频解码帧若位于音频时钟未来 5 ms 之后则放入待绘制队列，
+  由 `requestAnimationFrame` 按同一 `syncClock` 计算 `baseTime + (videoPts - basePts)`
+  到点绘制（待绘制队列最多保留 32 帧，足够覆盖 120 ms 目标延迟与抖动，超出才关闭丢弃最旧帧；
+  若目标时间超过当前 0.5 s 则记录诊断并立即绘制作为
+  保护，避免画面冻结）。音频元数据/解码/排程失败只关闭声音、在 caption 显示原因并保留
+  当前视频连接，不触发视频失败计数或切图片流；音频状态变化重连视频时不会关闭已创建的
+  AudioContext，只有用户关闭声音或离开视频流/面板才释放解码器、音源节点与 AudioContext。
 
 ### 客户端截图
 

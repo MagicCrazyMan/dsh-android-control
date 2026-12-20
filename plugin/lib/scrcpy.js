@@ -30,6 +30,118 @@ const DEVICE_NAME_LENGTH = 64
 const PACKET_FLAG_CONFIG = 1n << 62n
 const PACKET_FLAG_KEY = 1n << 61n
 const PTS_MASK = PACKET_FLAG_KEY - 1n
+/** Audio codec ids advertised by the scrcpy server (big-endian FourCC). */
+const AUDIO_CODEC_IDS = new Map([[0x6f707573, 'opus']])
+/** Default audio parameters when the encoder does not send an OpusHead config. */
+const DEFAULT_AUDIO_META = { codec: 'opus', sampleRate: 48_000, channels: 2, description: null }
+
+/**
+ * Map a scrcpy audio codec id to its name, or null when it is not supported
+ * (including the 4-byte disabled marker written by the server).
+ * @param {number} id
+ * @returns {string|null}
+ */
+export function audioCodecName(id) {
+  return AUDIO_CODEC_IDS.get(id) ?? null
+}
+
+/**
+ * Build the browser-facing audio metadata from an Opus codec config packet.
+ * The server's config packet is a standard OpusHead (verified on Android 14),
+ * which WebCodecs accepts as the AudioDecoder `description`.
+ * @param {Buffer} payload
+ * @returns {{ codec: string, sampleRate: number, channels: number, description: Buffer }}
+ */
+export function audioMetaFromConfig(payload) {
+  const meta = { ...DEFAULT_AUDIO_META, description: Buffer.from(payload) }
+  if (payload.length >= 19 && payload.subarray(0, 8).toString('latin1') === 'OpusHead') {
+    const channels = payload[9]
+    if (Number.isInteger(channels) && channels >= 1 && channels <= 8) meta.channels = channels
+  }
+  return meta
+}
+
+/**
+ * Incremental parser for the audio socket of scrcpy-server v5.0.1.
+ *
+ * Unlike the video socket, the audio socket has no dummy byte and no device
+ * name: the server writes the 4-byte audio codec id directly (the dummy byte
+ * is only sent on the first stream socket, which is video), followed by the
+ * usual 12-byte framed packets. Config packets become `meta` events; media
+ * packets are emitted as `packet` events.
+ */
+export class AudioStreamParser {
+  constructor() {
+    /** @type {'codec'|'packets'|'disabled'} */
+    this.stage = 'codec'
+    this.buffer = Buffer.alloc(0)
+    this.meta = null
+  }
+
+  /**
+   * Feed a chunk and return all events completed by it.
+   * @param {Buffer} chunk
+   * @returns {object[]}
+   */
+  push(chunk) {
+    const events = []
+    if (this.stage === 'disabled') return events
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk])
+    for (;;) {
+      if (this.stage === 'codec') {
+        if (this.buffer.length < 4) break
+        const id = this.buffer.readUInt32BE(0)
+        this.buffer = this.buffer.subarray(4)
+        const codec = audioCodecName(id)
+        if (codec === null) {
+          events.push({ type: 'disabled', codecId: id })
+          this.stage = 'disabled'
+          this.buffer = Buffer.alloc(0)
+          break
+        }
+        events.push({ type: 'codec', codec })
+        this.stage = 'packets'
+        continue
+      }
+      if (this.stage !== 'packets') break
+      if (this.buffer.length < 12) break
+      const header = this.buffer.subarray(0, 12)
+      if ((header[0] & 0x80) !== 0) {
+        // Session meta (or a resize announcement) has no payload.
+        this.buffer = this.buffer.subarray(12)
+        continue
+      }
+      const flags = header.readBigUInt64BE(0)
+      const size = header.readUInt32BE(8)
+      if (size > 4 * 1024 * 1024) {
+        events.push({ type: 'error', message: `audio packet too large (${size})` })
+        this.stage = 'disabled'
+        this.buffer = Buffer.alloc(0)
+        break
+      }
+      if (this.buffer.length < 12 + size) break
+      const payload = Buffer.from(this.buffer.subarray(12, 12 + size))
+      const headerCopy = Buffer.from(header)
+      this.buffer = this.buffer.subarray(12 + size)
+      const config = (flags & PACKET_FLAG_CONFIG) !== 0n
+      const key = (flags & PACKET_FLAG_KEY) !== 0n
+      const pts = flags & PTS_MASK
+      if (config) {
+        this.meta = audioMetaFromConfig(payload)
+        events.push({ type: 'meta', meta: this.meta })
+      } else {
+        events.push({ type: 'packet', header: headerCopy, payload, config: false, key, pts })
+      }
+    }
+    return events
+  }
+
+  /** Default metadata used when no codec config packet arrived in time. */
+  defaultMeta() {
+    if (this.meta === null) this.meta = { ...DEFAULT_AUDIO_META }
+    return this.meta
+  }
+}
 
 /** @param {number} ms */
 function sleep(ms) {
@@ -271,11 +383,13 @@ export class ScrcpyStream {
     this.maxFps = options.maxFps ?? 60
     /** @type {'h264'|'h265'} */
     this.codec = options.codec === 'h265' ? 'h265' : 'h264'
+    /** Whether the next/current scrcpy session requests the audio stream. */
+    this.audio = options.audio === true
     /** @type {'idle'|'starting'|'streaming'|'error'} */
     this.state = 'idle'
     /** @type {{ codec: string, width: number, height: number, config: Buffer|null }|null} */
     this.meta = null
-    /** @type {Set<{ listener: Function, metaSent: boolean, configSent: boolean, awaitingKey: boolean }>} */
+    /** @type {Set<{ listener: Function, metaSent: boolean, configSent: boolean, awaitingKey: boolean, helloDone: boolean, audio: boolean, audioMetaSent: boolean, audioErrorSent: boolean }>} */
     this.viewers = new Set()
     this.starting = null
     /** @type {null|object} resources of the current run */
@@ -369,26 +483,43 @@ export class ScrcpyStream {
    * only start at the next key frame).
    * @param {(event: object) => void} listener
    * @param {'h264'|'h265'} [codec] desired codec; a single viewer may restart the stream
+   * @param {{ audio?: boolean }} [options] request the audio stream; when it is
+   *   enabled, listeners also receive `audio-meta`, `audio-packet` and
+   *   `audio-error` events.
    * @returns {() => void} unsubscribe
    */
-  subscribe(listener, codec = this.codec) {
+  subscribe(listener, codec = this.codec, options = {}) {
     const requested = codec === 'h265' ? 'h265' : 'h264'
-    this.#diag({ event: 'subscribe', requested, state: this.state, codec: this.codec, viewers: this.viewers.size + 1 })
-    const viewer = { listener, metaSent: false, configSent: false, awaitingKey: true, helloDone: false }
+    const requestedAudio = options.audio === true
+    this.#diag({ event: 'subscribe', requested, requestedAudio, state: this.state, codec: this.codec, viewers: this.viewers.size + 1 })
+    const viewer = {
+      listener,
+      metaSent: false,
+      configSent: false,
+      awaitingKey: true,
+      helloDone: false,
+      audio: requestedAudio,
+      audioMetaSent: false,
+      audioErrorSent: false,
+    }
     this.viewers.add(viewer)
+    const sessionAudio = this.session?.audio === true
 
     if (this.state === 'idle' || this.state === 'error') {
       this.codec = requested
+      this.audio = requestedAudio
       void this.#start()
-    } else if (this.state === 'streaming' && this.codec !== requested && this.viewers.size === 1) {
-      // A single viewer asked for the other codec: restart instead of serving
-      // a stream it cannot decode.
+    } else if (this.state === 'streaming' && this.viewers.size === 1 && (this.codec !== requested || sessionAudio !== requestedAudio)) {
+      // A single viewer asked for the other codec or to toggle audio: restart
+      // instead of serving a stream it cannot decode/does not want to capture.
       this.codec = requested
+      this.audio = requestedAudio
       void this.#start()
     } else if (this.state === 'streaming' && this.meta !== null) {
       this.#hello(viewer)
-    } else if (this.state === 'starting' && this.codec !== requested && this.viewers.size === 1) {
-      this.codec = requested
+    } else if (this.state === 'starting' && this.viewers.size === 1) {
+      if (this.codec !== requested) this.codec = requested
+      if (this.audio !== requestedAudio) this.audio = requestedAudio
     }
 
     return () => {
@@ -426,8 +557,122 @@ export class ScrcpyStream {
       }
       viewer.helloDone = true
       this.#diag({ event: 'hello', codec: this.meta.codec, description: this.meta.description !== null && this.meta.description !== undefined, gop: gop?.length ?? 0, awaitingKey: viewer.awaitingKey })
+      if (viewer.audio) this.#helloAudio(viewer, this.session)
     } catch {
       this.viewers.delete(viewer)
+    }
+  }
+
+  /**
+   * Send or replay audio metadata for one viewer. Called after hello, when
+   * audio metadata becomes available, and when audio errors are reported.
+   * @param {object} viewer
+   * @param {object|null} session
+   */
+  #helloAudio(viewer, session) {
+    if (!viewer.audio || viewer.audioErrorSent || session === null || session === undefined) return
+    if (session.audio !== true) {
+      this.#emitAudioError(viewer, '当前共享视频流未启用声音')
+      return
+    }
+    if (session.audioError !== null && session.audioError !== undefined) {
+      this.#emitAudioError(viewer, session.audioError)
+      return
+    }
+    if (session.audioMeta !== null && session.audioMeta !== undefined && !viewer.audioMetaSent) {
+      viewer.audioMetaSent = true
+      try {
+        viewer.listener({
+          type: 'audio-meta',
+          codec: session.audioMeta.codec,
+          sampleRate: session.audioMeta.sampleRate,
+          channels: session.audioMeta.channels,
+          description: session.audioMeta.description ?? null,
+        })
+      } catch {
+        this.viewers.delete(viewer)
+      }
+    }
+  }
+
+  /** @param {object} viewer @param {string} message */
+  #emitAudioError(viewer, message) {
+    if (viewer.audioErrorSent) return
+    viewer.audioErrorSent = true
+    try {
+      viewer.listener({ type: 'audio-error', message })
+    } catch {
+      this.viewers.delete(viewer)
+    }
+  }
+
+  /**
+   * Publish audio metadata (from the Opus config packet or the fallback
+   * timeout) and flush packets held while waiting for it.
+   * @param {object} session
+   * @param {{ codec: string, sampleRate: number, channels: number, description: Buffer|null }} meta
+   */
+  #publishAudioMeta(session, meta) {
+    if (this.session !== session || session.audioFailed) return
+    if (session.audioMetaTimer !== null) {
+      clearTimeout(session.audioMetaTimer)
+      session.audioMetaTimer = null
+    }
+    session.audioMeta = meta
+    session.audioParser.meta = meta
+    this.#diag({ event: 'audio-meta', codec: meta.codec, sampleRate: meta.sampleRate, channels: meta.channels, description: meta.description !== null && meta.description !== undefined })
+    for (const viewer of [...this.viewers]) {
+      if (viewer.helloDone && viewer.audio) this.#helloAudio(viewer, session)
+    }
+    const held = session.audioHeld
+    session.audioHeld = []
+    for (const event of held) this.#publishAudio(session, event)
+  }
+
+  /**
+   * Forward one audio media packet to every audio-enabled viewer.
+   * @param {object} session
+   * @param {object} event
+   */
+  #publishAudio(session, event) {
+    if (this.session !== session || session.audioFailed) return
+    if (session.audioMeta === null) {
+      if (session.audioHeld.length < 32) session.audioHeld.push(event)
+      return
+    }
+    if (!session.audioFirstLogged) {
+      session.audioFirstLogged = true
+      this.#diag({ event: 'audio-first-packet', pts: String(event.pts), bytes: event.payload.length, key: event.key })
+    }
+    for (const viewer of [...this.viewers]) {
+      if (!viewer.helloDone || !viewer.audio || !viewer.audioMetaSent || viewer.audioErrorSent) continue
+      try {
+        viewer.listener({ type: 'audio-packet', header: event.header, payload: event.payload, config: false, key: event.key, pts: event.pts })
+      } catch {
+        this.viewers.delete(viewer)
+      }
+    }
+  }
+
+  /**
+   * Mark audio as failed for the current session and inform audio viewers.
+   * Video continues normally.
+   * @param {object} session
+   * @param {string} message
+   */
+  #failAudio(session, message) {
+    if (this.session !== session || session.audioFailed) return
+    session.audioFailed = true
+    session.audioError = message
+    session.audioHeld = []
+    if (session.audioMetaTimer !== null) {
+      clearTimeout(session.audioMetaTimer)
+      session.audioMetaTimer = null
+    }
+    this.#diag({ event: 'audio-error', message })
+    this.logger?.warn?.(`[android-control] scrcpy audio unavailable: ${message}`)
+    for (const viewer of [...this.viewers]) {
+      if (viewer.audio && viewer.helloDone) this.#emitAudioError(viewer, message)
     }
   }
 
@@ -483,6 +728,14 @@ export class ScrcpyStream {
     this.session = null
     this.meta = null
     this.state = 'idle'
+    for (const viewer of this.viewers) {
+      viewer.metaSent = false
+      viewer.configSent = false
+      viewer.awaitingKey = true
+      viewer.helloDone = false
+      viewer.audioMetaSent = false
+      viewer.audioErrorSent = false
+    }
     if (session === null) return
     await this.#closeSession(session)
   }
@@ -513,7 +766,17 @@ export class ScrcpyStream {
       serial,
       scid,
       socketName,
+      audio: this.audio === true,
       socket: null,
+      audioSocket: null,
+      audioParser: null,
+      audioCodec: null,
+      audioMeta: null,
+      audioMetaTimer: null,
+      audioHeld: [],
+      audioFailed: false,
+      audioError: null,
+      audioFirstLogged: false,
       server: null,
       port: null,
       buffer: Buffer.alloc(0),
@@ -531,13 +794,16 @@ export class ScrcpyStream {
       controlSocket: null,
       control: null,
     }
+    if (session.audio) session.audioParser = new AudioStreamParser()
     this.session = session
     try {
-      this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${scid}, ${this.codec})`)
+      this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${scid}, ${this.codec}${session.audio ? ', audio=opus' : ''})`)
       session.server = spawn(adbPath, [
         '-s', serial, 'shell',
         `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
-        + `scid=${scid} log_level=info audio=false control=true video_codec=${this.codec} `
+        + `scid=${scid} log_level=info control=true audio=${session.audio ? 'true' : 'false'} `
+        + (session.audio ? 'audio_codec=opus audio_source=output audio_bit_rate=128000 ' : '')
+        + `video_codec=${this.codec} `
         + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
         // A short I-frame interval bounds how long a late viewer (or a client
         // that just reconnected) can wait for a decodable key frame.
@@ -579,9 +845,13 @@ export class ScrcpyStream {
       session.port = port
       await this.#connect(session, port)
       timings.connect = phase() - timings.spawn - timings.bind
-      // The server accepts the control socket right after the video socket and
-      // does not send the video header until that accept returns, so the second
+      // The server accepts video, then audio (when enabled), then control, and
+      // does not send the video header until all accepts return, so every
       // connection has to be opened before waiting for the handshake.
+      if (session.audio) {
+        session.audioSocket = await this.#connectAudio(session, port)
+        this.#diag({ event: 'audio-open' })
+      }
       session.controlSocket = await this.#connectControl(port)
       await this.#handshake(session)
       timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
@@ -609,7 +879,7 @@ export class ScrcpyStream {
       this.#diag({ event: 'control-ready', width: session.meta.width, height: session.meta.height })
       this.meta = session.meta
       this.state = 'streaming'
-      this.#diag({ event: 'ready', codec: this.codec, timings, viewers: this.viewers.size })
+      this.#diag({ event: 'ready', codec: this.codec, audio: session.audio, timings, viewers: this.viewers.size })
       this.logger?.info?.(`[android-control] scrcpy stream ready in ${Date.now() - startedAt}ms ${JSON.stringify(timings)} (${session.meta?.codec} ${session.meta?.width}x${session.meta?.height})`)
       for (const viewer of [...this.viewers]) this.#hello(viewer)
     } catch (error) {
@@ -674,6 +944,43 @@ export class ScrcpyStream {
       }
     }
     throw new Error(`cannot open scrcpy control socket: ${String(lastError?.message ?? lastError)}`)
+  }
+
+  /**
+   * Open the audio socket (second connection to the same forwarded port).
+   * The server only accepts the control socket after the audio socket, so
+   * this must happen before waiting for the video handshake.
+   * @param {object} session
+   * @param {number} port
+   * @returns {Promise<import('node:net').Socket>}
+   */
+  async #connectAudio(session, port) {
+    let lastError = null
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try {
+        return await new Promise((resolve, reject) => {
+          const socket = net.connect(port, '127.0.0.1')
+          const onError = (error) => { socket.destroy(); reject(error) }
+          socket.once('error', onError)
+          socket.once('connect', () => {
+            socket.off('error', onError)
+            socket.setNoDelay(true)
+            socket.on('data', (chunk) => {
+              if (this.session === session) this.#onAudioData(session, chunk)
+            })
+            socket.on('close', () => {
+              if (this.session === session) this.#onAudioClose(session)
+            })
+            socket.on('error', error => this.logger?.warn?.(`[android-control] scrcpy audio socket: ${String(error?.message ?? error)}`))
+            resolve(socket)
+          })
+        })
+      } catch (error) {
+        lastError = error
+        await sleep(100)
+      }
+    }
+    throw new Error(`cannot open scrcpy audio socket: ${String(lastError?.message ?? lastError)}`)
   }
 
   async #connect(session, port) {
@@ -840,6 +1147,49 @@ export class ScrcpyStream {
     }
   }
 
+  /**
+   * Consume events from the scrcpy audio socket.
+   * @param {object} session
+   * @param {Buffer} chunk
+   */
+  #onAudioData(session, chunk) {
+    if (session.audioParser === null || session.audioFailed) return
+    for (const event of session.audioParser.push(chunk)) {
+      if (session.audioFailed) return
+      if (event.type === 'codec') {
+        session.audioCodec = event.codec
+        this.#diag({ event: 'audio-codec', codec: event.codec })
+        if (session.audioMeta === null && session.audioMetaTimer === null) {
+          // Normally the OpusHead config packet arrives first; if an encoder
+          // never sends one, fall back to 48 kHz stereo Opus after 500 ms.
+          const timer = setTimeout(() => {
+            if (this.session !== session || session.audioFailed || session.audioMeta !== null) return
+            this.#publishAudioMeta(session, session.audioParser.defaultMeta())
+          }, 500)
+          timer.unref?.()
+          session.audioMetaTimer = timer
+        }
+      } else if (event.type === 'meta') {
+        this.#publishAudioMeta(session, event.meta)
+      } else if (event.type === 'packet') {
+        this.#publishAudio(session, event)
+      } else if (event.type === 'disabled') {
+        const message = event.codecId <= 1
+          ? '手机不支持音频采集或系统已禁用音频'
+          : `不支持的音频编码（0x${event.codecId.toString(16).padStart(8, '0')}）`
+        this.#failAudio(session, message)
+      } else if (event.type === 'error') {
+        this.#failAudio(session, event.message)
+      }
+    }
+  }
+
+  /** @param {object} session */
+  #onAudioClose(session) {
+    if (this.session !== session) return
+    this.#failAudio(session, '音频流已断开')
+  }
+
   /** @param {object} session */
   #onClose(session) {
     if (this.session !== session) return
@@ -862,6 +1212,15 @@ export class ScrcpyStream {
   async #closeSession(session) {
     for (const timer of session.nudgeTimers ?? []) clearTimeout(timer)
     session.nudgeTimers = []
+    if (session.audioMetaTimer !== null && session.audioMetaTimer !== undefined) clearTimeout(session.audioMetaTimer)
+    session.audioMetaTimer = null
+    session.audioHeld = []
+    if (session.audioSocket !== null && session.audioSocket !== undefined) {
+      session.audioSocket.removeAllListeners('data')
+      session.audioSocket.removeAllListeners('close')
+      session.audioSocket.destroy()
+      session.audioSocket = null
+    }
     if (session.control !== null && session.control !== undefined) session.control.detach()
     session.control = null
     if (session.controlSocket !== null && session.controlSocket !== undefined) {

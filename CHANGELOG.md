@@ -2,6 +2,30 @@
 
 ## [未发布]
 
+### Added
+
+- **视频流同步声音**：面板底栏在切换视频流按钮后新增声音按钮，默认关闭、仅视频流模式可用。
+  开启后宿主以 `audio=true audio_codec=opus audio_source=output audio_bit_rate=128000` 启动
+  scrcpy-server，并按服务端接收顺序连接 video → audio → control 三条 socket；宿主解析音频
+  socket 的 4 字节 codec id（无 dummy 字节/设备名）与 12 字节包头，把 19 字节 OpusHead config
+  解析为 `audio-meta` 的 `description` 并缓存重放给迟到查看者，音频媒体包无需关键帧即可转发。
+  `WS /android/live.ws?audio=opus` 启用新的分帧协议：二进制帧带 1 字节通道前缀（0 视频 /
+  1 音频），新增 `audio-meta` 与 `audio-error` JSON 文本帧；不带 `audio` 参数时保持旧协议完全
+  兼容。`GET /android/info` 新增 `audioCaptureSupported`（Android 11+）。
+  浏览器端用 WebCodecs `AudioDecoder` 解码 Opus、Web Audio 调度播放：首个 PCM 块以包 PTS 建立
+  统一时钟，音频按解码顺序和时长连续排程（目标 120 ms 抖动缓冲，落后或未来积压约 0.45 s 时
+  重锚/丢弃旧包），视频帧通过 `requestAnimationFrame` 按同一时钟延迟到与声音对齐；音频解码/
+  采集失败只显示提示、不影响视频，图片流模式禁用按钮，收起面板、切换设备或离开视频流会释放
+  音频资源。新增 `tools/audio-test.mjs`（音频解析/WS 分帧/假 scrcpy 服务器集成测试）与
+  `tools/audio-probe.mjs`（真机音频协议探针）。要求手机 Android 11+、浏览器支持
+  `AudioDecoder`/`AudioContext`；不提供麦克风采集或录音，应用可 opt-out 或受保护音频不会被捕获。
+
+### Fixed
+
+- **开启声音后视频严重卡顿/冻结**：音画同步的待绘制视频帧队列上限原为 4 帧（60 fps 下仅约
+  67 ms），小于 120 ms 的音频目标延迟，导致帧在到点前被持续丢弃；队列上限提高到 32 帧，
+  可完整覆盖抖动缓冲，仅在真正积压时丢弃最旧帧。
+
 ## [0.17.0] - 2026-12-18
 
 ### Added

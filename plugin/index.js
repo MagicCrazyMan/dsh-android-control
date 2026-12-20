@@ -31,6 +31,55 @@ export const inject = ['tools', 'systemPrompt']
 /** Prompt-section order: tool guidance lives in 100–199 (see system-prompt docs). */
 const SECTION_ORDER = 160
 
+/**
+ * Serialize one ScrcpyStream event for the live WebSocket.
+ *
+ * Without audio the legacy wire format is unchanged: one JSON text frame for
+ * the video metadata, then raw 12-byte-headered video packets as binary
+ * frames. With audio negotiated every binary frame carries a 1-byte channel
+ * id (0 = video, 1 = audio), and audio metadata/errors are JSON text frames.
+ * @param {object} event
+ * @param {boolean} audio
+ * @returns {{ kind: 'text'|'binary', data: string|Buffer }|null}
+ */
+export function encodeLiveWsEvent(event, audio) {
+  if (event.type === 'meta') {
+    return {
+      kind: 'text',
+      data: JSON.stringify({
+        v: 1,
+        codec: event.codec,
+        width: event.width,
+        height: event.height,
+        description: event.description ? Buffer.from(event.description).toString('base64') : null,
+      }),
+    }
+  }
+  if (event.type === 'packet') {
+    const frame = Buffer.concat([event.header, event.payload])
+    return { kind: 'binary', data: audio ? Buffer.concat([Buffer.from([0]), frame]) : frame }
+  }
+  if (event.type === 'audio-meta') {
+    return {
+      kind: 'text',
+      data: JSON.stringify({
+        type: 'audio-meta',
+        codec: event.codec,
+        sampleRate: event.sampleRate,
+        channels: event.channels,
+        description: event.description ? Buffer.from(event.description).toString('base64') : null,
+      }),
+    }
+  }
+  if (event.type === 'audio-packet') {
+    return { kind: 'binary', data: Buffer.concat([Buffer.from([1]), event.header, event.payload]) }
+  }
+  if (event.type === 'audio-error') {
+    return { kind: 'text', data: JSON.stringify({ type: 'audio-error', message: event.message }) }
+  }
+  return null
+}
+
 /** Same-origin mirror stream consumed by `client.js`. */
 const MIRROR_PATH = '/android/live.mjpg'
 /** Same-origin tap endpoint used by the panel's optional control switch. */
@@ -332,8 +381,10 @@ export function apply(ctx) {
       handler: (req, socket) => {
         if (!acceptWebSocket(req, socket)) return
         socket.setNoDelay(true)
-        const requested = new URL(req.url ?? '/', 'http://localhost').searchParams.get('codec')
+        const params = new URL(req.url ?? '/', 'http://localhost').searchParams
+        const requested = params.get('codec')
         const requestedCodec = requested === 'h265' ? 'h265' : 'h264'
+        const requestedAudio = params.get('audio') === 'opus'
         const diag = (record) => {
           if (!debugEnabled()) return
           try {
@@ -342,7 +393,7 @@ export function apply(ctx) {
             // Diagnostics only.
           }
         }
-        diag({ event: 'ws-open', requestedCodec })
+        diag({ event: 'ws-open', requestedCodec, requestedAudio })
         const unsubscribe = scrcpy.subscribe((event) => {
           if (socket.destroyed) return
           if (event.type === 'error') {
@@ -352,20 +403,18 @@ export function apply(ctx) {
           }
           if (event.type === 'meta') {
             diag({ event: 'ws-meta', codec: event.codec, description: event.description !== null && event.description !== undefined })
-            socket.write(websocketFrame(0x1, Buffer.from(JSON.stringify({
-              v: 1,
-              codec: event.codec,
-              width: event.width,
-              height: event.height,
-              description: event.description ? Buffer.from(event.description).toString('base64') : null,
-            }))))
-            return
-          }
-          if (event.type === 'packet') {
+          } else if (event.type === 'packet') {
             if (!event.config) diag({ event: 'ws-first-packet', key: event.key, bytes: event.payload.length })
-            socket.write(websocketFrame(0x2, Buffer.concat([event.header, event.payload])))
+          } else if (event.type === 'audio-meta') {
+            diag({ event: 'ws-audio-meta', codec: event.codec, sampleRate: event.sampleRate, channels: event.channels, description: event.description !== null && event.description !== undefined })
+          } else if (event.type === 'audio-error') {
+            diag({ event: 'ws-audio-error', message: event.message })
           }
-        }, requestedCodec)
+          const encoded = encodeLiveWsEvent(event, requestedAudio)
+          if (encoded === null) return
+          socket.write(websocketFrame(encoded.kind === 'text' ? 0x1 : 0x2,
+            encoded.kind === 'text' ? Buffer.from(encoded.data) : encoded.data))
+        }, requestedCodec, { audio: requestedAudio })
         const cleanup = () => {
           diag({ event: 'ws-close' })
           unsubscribe()
@@ -406,6 +455,7 @@ export function apply(ctx) {
       const model = await read('getprop ro.product.model')
       const brand = await read('getprop ro.product.brand')
       const android = await read('getprop ro.build.version.release')
+      const sdk = Number.parseInt(await read('getprop ro.build.version.sdk'), 10)
       let name = await read('settings get global device_name')
       if (name === '' || name === 'null') name = await read('settings get secure bluetooth_name')
       const size = await controller.deviceSize(serial)
@@ -418,6 +468,7 @@ export function apply(ctx) {
         deviceWidth: size.width,
         deviceHeight: size.height,
         hevcHardwareEncoder: encoders === null ? null : encoders.h265?.hardware === true,
+        audioCaptureSupported: Number.isFinite(sdk) ? sdk >= 30 : null,
       }
       infoCache = { at: Date.now(), serial, data }
       return { ...data, stayAwake }
