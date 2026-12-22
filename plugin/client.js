@@ -766,6 +766,143 @@ window.__ModuleLoader__.load({
       setTimeout(() => URL.revokeObjectURL(url), SCREENSHOT_URL_TTL_MS)
     }
 
+    /** Browser APIs required to record the decoded mirror stream locally. */
+    const RECORDING_SUPPORTED = typeof window !== 'undefined'
+      && typeof window.MediaRecorder === 'function'
+      && typeof HTMLCanvasElement !== 'undefined'
+      && typeof HTMLCanvasElement.prototype.captureStream === 'function'
+    const RECORDING_FPS = 30
+    const RECORDING_VIDEO_BPS = 8_000_000
+    const RECORDING_AUDIO_BPS = 128_000
+    const RECORDING_TIMESLICE_MS = 1000
+    /**
+     * Ordered MediaRecorder MIME candidates. Mainstream MP4 (H.264/AAC) is
+     * preferred for playback compatibility; WebM (VP9/VP8 + Opus) is the
+     * Chromium/Firefox fallback. Container-only entries are last resorts for
+     * browsers that accept the container without codec parameters.
+     */
+    const RECORDING_FORMAT_CANDIDATES = [
+      { mimeType: 'video/mp4;codecs=avc1.64002A,mp4a.40.2', extension: 'mp4', container: 'MP4', audio: true },
+      { mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4', container: 'MP4', audio: true },
+      { mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm', container: 'WebM', audio: true },
+      { mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm', container: 'WebM', audio: true },
+      { mimeType: 'video/mp4;codecs=avc1.64002A', extension: 'mp4', container: 'MP4', audio: false },
+      { mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4', container: 'MP4', audio: false },
+      { mimeType: 'video/webm;codecs=vp9', extension: 'webm', container: 'WebM', audio: false },
+      { mimeType: 'video/webm;codecs=vp8', extension: 'webm', container: 'WebM', audio: false },
+      { mimeType: 'video/mp4', extension: 'mp4', container: 'MP4', audio: null },
+      { mimeType: 'video/webm', extension: 'webm', container: 'WebM', audio: null },
+    ]
+    /** Labels shown after an automatic stop caused by a source change. */
+    const RECORDING_STOP_REASON = {
+      'source-changed': '画面源已变化',
+      'panel-closed': '面板已收起',
+      hidden: '页面已隐藏',
+      secure: '检测到受保护画面',
+      resized: '画面分辨率已变化',
+      error: '录制器发生错误',
+      unmount: '面板已关闭',
+    }
+
+    function recordingMimeSupported(mimeType) {
+      try {
+        return typeof MediaRecorder === 'function'
+          && typeof MediaRecorder.isTypeSupported === 'function'
+          && MediaRecorder.isTypeSupported(mimeType) === true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Pick the best supported MIME candidate. When audio is requested but no
+     * audio-capable format is available, fall back to a video-only candidate
+     * instead of failing the whole recording.
+     * @param {boolean} withAudio
+     * @returns {{ format: object, hasAudio: boolean }|null}
+     */
+    function pickRecordingFormat(withAudio) {
+      if (withAudio) {
+        for (const candidate of RECORDING_FORMAT_CANDIDATES) {
+          if (candidate.audio === false) continue
+          if (recordingMimeSupported(candidate.mimeType)) {
+            return { format: candidate, hasAudio: candidate.audio !== false }
+          }
+        }
+      }
+      for (const candidate of RECORDING_FORMAT_CANDIDATES) {
+        if (candidate.audio === true) continue
+        if (recordingMimeSupported(candidate.mimeType)) {
+          return { format: candidate, hasAudio: false }
+        }
+      }
+      return null
+    }
+
+    /** Map the recorder's actual MIME type to a file extension and UI label. */
+    function recordingFormatInfo(mimeType, fallback = null) {
+      const base = String(mimeType ?? '').split(';')[0].trim().toLowerCase()
+      if (base === 'video/mp4') return { extension: 'mp4', container: 'MP4' }
+      if (base === 'video/webm') return { extension: 'webm', container: 'WebM' }
+      if (fallback !== null) return { extension: fallback.extension, container: fallback.container }
+      return { extension: 'webm', container: 'WebM' }
+    }
+
+    /** Local-time filename for a client-side recording download. */
+    function recordingFilename(extension, now = new Date()) {
+      const date = `${now.getFullYear()}${padNumber(now.getMonth() + 1)}${padNumber(now.getDate())}`
+      const time = `${padNumber(now.getHours())}${padNumber(now.getMinutes())}${padNumber(now.getSeconds())}-${padNumber(now.getMilliseconds(), 3)}`
+      return `android-recording-${date}-${time}.${extension}`
+    }
+
+    function formatRecordingDuration(ms) {
+      const total = Math.max(0, Math.floor(Math.max(0, ms) / 1000))
+      const hours = Math.floor(total / 3600)
+      const minutes = Math.floor((total % 3600) / 60)
+      const seconds = total % 60
+      return hours > 0
+        ? `${hours}:${padNumber(minutes)}:${padNumber(seconds)}`
+        : `${padNumber(minutes)}:${padNumber(seconds)}`
+    }
+
+    function formatRecordingSize(bytes) {
+      if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+      return `${Math.max(1, Math.round(bytes / 1024))} KB`
+    }
+
+    /**
+     * Branch the current audio playback graph into the recording without
+     * changing what the speakers hear. Returns null when sound is unavailable.
+     */
+    function attachRecordingAudio(stream, context, gain) {
+      if (context === null || context === undefined || gain === null || gain === undefined) return null
+      if (context.state !== 'running' || typeof context.createMediaStreamDestination !== 'function') return null
+      let destination = null
+      try {
+        destination = context.createMediaStreamDestination()
+        gain.connect(destination)
+        const track = destination.stream.getAudioTracks()[0] ?? null
+        if (track === null) {
+          try { gain.disconnect(destination) } catch { /* not connected */ }
+          return null
+        }
+        stream.addTrack(track)
+        return { destination, gain, track }
+      } catch {
+        if (destination !== null) {
+          try { gain.disconnect(destination) } catch { /* not connected */ }
+        }
+        return null
+      }
+    }
+
+    function releaseRecordingAudioTap(tap) {
+      if (tap === null || tap === undefined) return
+      try { tap.gain.disconnect(tap.destination) } catch { /* already disconnected */ }
+      try { tap.track.stop() } catch { /* already stopped */ }
+    }
+
     /** Identify the stream session that produced a frame (not just its view). */
     function streamFrameKey(view, reload, codec, open, mode) {
       return view === VIEW.video
@@ -874,8 +1011,23 @@ window.__ModuleLoader__.load({
 .dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }
 .dsh-android-iconbtn:active:not(:disabled),
 .dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }
+.dsh-android-iconbtn.is-recording,
+.dsh-android-iconbtn.is-recording:hover:not(:disabled),
+.dsh-android-iconbtn.is-recording:active:not(:disabled) {
+  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);
+  color: var(--ac-danger);
+}
 .dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
+.dsh-android-rec-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  background: var(--ac-danger);
+  vertical-align: 1px;
+}
 .dsh-android-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -1283,6 +1435,12 @@ window.__ModuleLoader__.load({
       camera: [
         ['path', { d: 'M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z' }],
         ['circle', { cx: 12, cy: 13, r: 3 }],
+      ],
+      record: [
+        ['circle', { cx: 12, cy: 12, r: 7 }],
+      ],
+      stop: [
+        ['rect', { x: 6, y: 6, width: 12, height: 12, rx: 2, fill: 'currentColor', stroke: 'none' }],
       ],
       details: [
         ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
@@ -3391,6 +3549,13 @@ window.__ModuleLoader__.load({
       const [soundError, setSoundError] = React.useState('')
       const [audioDecoderSupported, setAudioDecoderSupported] = React.useState(WEB_AUDIO ? null : false)
       const audioContextRef = React.useRef(null)
+      const audioGainRef = React.useRef(null)
+      const [recordingPhase, setRecordingPhase] = React.useState('idle')
+      const [recordingElapsedMs, setRecordingElapsedMs] = React.useState(0)
+      const [recordingMeta, setRecordingMeta] = React.useState(null)
+      const [recordingNotice, setRecordingNotice] = React.useState('')
+      const [recordingNoticeTone, setRecordingNoticeTone] = React.useState('')
+      const recordingRef = React.useRef(null)
       const [detailsOpen, setDetailsOpen] = React.useState(false)
       const [filesOpen, setFilesOpen] = React.useState(false)
       const [inputOpen, setInputOpen] = React.useState(false)
@@ -3536,6 +3701,10 @@ window.__ModuleLoader__.load({
         ? '未连接'
         : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
       const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
+      // A recording belongs to exactly one mirror session (view, device, codec,
+      // reload, sound mode). Any change finalizes and exports the current file
+      // instead of letting it span a stream restart.
+      const recordingSourceKey = `${currentStreamKey}|${activeDevice?.serial ?? ''}|${soundOn ? 'audio' : 'muted'}`
 
       // Browser side of the hybrid H.265 check: WebCodecs must expose an HEVC
       // decoder for the codec strings the stream can carry.
@@ -4078,6 +4247,7 @@ window.__ModuleLoader__.load({
           closeAudioDecoder()
           stopAudioSources()
           if (audioGain !== null) {
+            if (audioGainRef.current === audioGain) audioGainRef.current = null
             try { audioGain.disconnect() } catch { /* already disconnected */ }
             audioGain = null
           }
@@ -4094,6 +4264,7 @@ window.__ModuleLoader__.load({
           audioGain = context.createGain()
           audioGain.gain.value = 1
           audioGain.connect(context.destination)
+          audioGainRef.current = audioGain
           return audioGain
         }
 
@@ -4427,6 +4598,7 @@ window.__ModuleLoader__.load({
           stopAudioSources()
           closeAudioDecoder()
           if (audioGain !== null) {
+            if (audioGainRef.current === audioGain) audioGainRef.current = null
             try { audioGain.disconnect() } catch { /* already disconnected */ }
             audioGain = null
           }
@@ -4540,6 +4712,314 @@ window.__ModuleLoader__.load({
       React.useEffect(() => () => {
         if (retryRef.current !== null) clearTimeout(retryRef.current)
       }, [])
+
+      /**
+       * Finish one recording: release its tracks/observer, assemble the Blob
+       * and trigger the download. Idempotent, and safe to call after the panel
+       * has been hidden (the download is started by the browser independently).
+       */
+      const finalizeRecording = React.useCallback((session, endedAt = Date.now()) => {
+        if (session === null || session === undefined || session.finished) return
+        session.finished = true
+        if (recordingRef.current === session) recordingRef.current = null
+        if (session.finishTimer !== null) {
+          clearTimeout(session.finishTimer)
+          session.finishTimer = null
+        }
+        if (session.sizeObserver !== null) {
+          try { session.sizeObserver.disconnect() } catch { /* already disconnected */ }
+          session.sizeObserver = null
+        }
+        if (session.audioTap !== null) {
+          releaseRecordingAudioTap(session.audioTap)
+          session.audioTap = null
+        }
+        for (const track of session.stream?.getTracks() ?? []) {
+          try { track.stop() } catch { /* already stopped */ }
+        }
+        const durationMs = Math.max(0, endedAt - session.startedAt)
+        const chunks = session.chunks.filter(chunk => chunk !== null && chunk !== undefined && chunk.size > 0)
+        session.chunks = []
+        setRecordingPhase('idle')
+        setRecordingElapsedMs(0)
+        setRecordingMeta(null)
+        const auto = session.reason !== 'manual'
+        const reasonLabel = RECORDING_STOP_REASON[session.reason] ?? '录制已结束'
+        const errorText = session.error === null || session.error === undefined ? '' : String(session.error)
+        if (chunks.length === 0) {
+          setRecordingNoticeTone('danger')
+          setRecordingNotice(errorText !== ''
+            ? `录制失败：${errorText}`
+            : (auto ? `录制失败（${reasonLabel}）：没有生成视频数据` : '录制失败：没有生成视频数据'))
+          return
+        }
+        let blob
+        try {
+          blob = new Blob(chunks, { type: session.mimeType })
+        } catch (error) {
+          setRecordingNoticeTone('danger')
+          setRecordingNotice(`导出录制视频失败：${error instanceof Error ? error.message : String(error)}`)
+          return
+        }
+        if (blob.size === 0) {
+          setRecordingNoticeTone('danger')
+          setRecordingNotice('录制失败：没有生成视频数据')
+          return
+        }
+        const filename = recordingFilename(session.extension)
+        try {
+          triggerBlobDownload(blob, filename)
+        } catch (error) {
+          setRecordingNoticeTone('danger')
+          setRecordingNotice(`导出录制视频失败：${error instanceof Error ? error.message : String(error)}`)
+          return
+        }
+        const notes = []
+        if (session.audioDropped === true) notes.push('声音未就绪，未包含声音')
+        if (errorText !== '') notes.push(`录制器错误：${errorText}`)
+        const details = `${formatRecordingDuration(durationMs)}，${formatRecordingSize(blob.size)}，${session.hasAudio === true ? '含声音' : '无声'}`
+        const prefix = auto ? `${reasonLabel}，` : ''
+        const verb = auto ? '已自动导出' : '已导出'
+        const note = notes.length > 0 ? `；${notes.join('；')}` : ''
+        setRecordingNoticeTone(notes.length > 0 || auto ? 'warn' : 'success')
+        setRecordingNotice(`${prefix}${verb}录制视频 ${filename}（${details}）${note}`)
+      }, [])
+
+      /**
+       * Request the recorder to stop. The `stop` event (after the final
+       * dataavailable) performs the export. A safety timer prevents the UI
+       * from staying in "exporting" forever if an encoder never emits stop.
+       */
+      const stopRecording = React.useCallback((reason = 'manual') => {
+        const session = recordingRef.current
+        if (session === null || session.state !== 'recording') return
+        session.state = 'finalizing'
+        session.reason = reason
+        session.stopAt = Date.now()
+        setRecordingPhase('finalizing')
+        const armFinishTimer = () => {
+          if (session.finishTimer !== null || session.finished) return
+          session.finishTimer = setTimeout(() => {
+            session.finishTimer = null
+            if (!session.finished) finalizeRecording(session, session.stopAt > 0 ? session.stopAt : Date.now())
+          }, 2000)
+        }
+        try {
+          if (session.recorder.state === 'inactive') {
+            finalizeRecording(session, session.stopAt)
+          } else {
+            session.recorder.stop()
+            armFinishTimer()
+          }
+        } catch (error) {
+          if (session.error === null) session.error = String(error?.message ?? error)
+          finalizeRecording(session, session.stopAt)
+        }
+      }, [finalizeRecording])
+
+      const startRecording = () => {
+        if (recordingRef.current !== null) return
+        const failStart = (message) => {
+          setRecordingNoticeTone('danger')
+          setRecordingNotice(message)
+        }
+        if (!RECORDING_SUPPORTED) {
+          failStart('无法开始录制：当前浏览器不支持录制视频')
+          return
+        }
+        if (view !== VIEW.video) {
+          failStart('无法开始录制：仅视频流支持录制')
+          return
+        }
+        if (secureWindow) {
+          failStart('无法开始录制：当前画面受保护')
+          return
+        }
+        if (!frameReady) {
+          failStart('无法开始录制：画面尚未就绪')
+          return
+        }
+        if (document.visibilityState === 'hidden') {
+          failStart('无法开始录制：页面已隐藏')
+          return
+        }
+        const canvas = canvasRef.current
+        if (canvas === null || canvas.width <= 0 || canvas.height <= 0) {
+          failStart('无法开始录制：画面尚未就绪')
+          return
+        }
+        const context = audioContextRef.current
+        const gain = audioGainRef.current
+        const audioWanted = soundOn && context !== null && context.state === 'running' && gain !== null
+        let selection = pickRecordingFormat(audioWanted)
+        if (selection === null) {
+          failStart('无法开始录制：当前浏览器没有可用的视频录制格式')
+          return
+        }
+        let captureStream = null
+        let audioTap = null
+        let session = null
+        try {
+          captureStream = canvas.captureStream(RECORDING_FPS)
+          if (selection.hasAudio) {
+            audioTap = attachRecordingAudio(captureStream, context, gain)
+            if (audioTap === null) {
+              // Audio could not be tapped: keep recording video-only.
+              selection = pickRecordingFormat(false)
+              if (selection === null) throw new Error('当前浏览器没有可用的视频录制格式')
+            }
+          }
+          const options = {
+            mimeType: selection.format.mimeType,
+            videoBitsPerSecond: RECORDING_VIDEO_BPS,
+          }
+          if (audioTap !== null) options.audioBitsPerSecond = RECORDING_AUDIO_BPS
+          const recorder = new MediaRecorder(captureStream, options)
+          const actualMime = recorder.mimeType || selection.format.mimeType
+          const fileInfo = recordingFormatInfo(actualMime, selection.format)
+          session = {
+            state: 'recording',
+            sourceKey: recordingSourceKey,
+            recorder,
+            stream: captureStream,
+            chunks: [],
+            mimeType: actualMime,
+            extension: fileInfo.extension,
+            container: fileInfo.container,
+            hasAudio: audioTap !== null,
+            audioDropped: soundOn && audioTap === null,
+            audioTap,
+            sizeObserver: null,
+            finishTimer: null,
+            canvasWidth: canvas.width,
+            canvasHeight: canvas.height,
+            startedAt: Date.now(),
+            stopAt: 0,
+            reason: 'manual',
+            error: null,
+            finished: false,
+          }
+          recorder.ondataavailable = (event) => {
+            if (session.finished) return
+            if (event.data !== null && event.data !== undefined && event.data.size > 0) {
+              session.chunks.push(event.data)
+            }
+          }
+          recorder.onstop = () => {
+            const endedAt = session.stopAt > 0 ? session.stopAt : Date.now()
+            finalizeRecording(session, endedAt)
+          }
+          recorder.onerror = (event) => {
+            const message = event?.error?.message ?? event?.error ?? '录制器发生错误'
+            if (session.error === null) session.error = String(message)
+            if (session.state === 'recording') {
+              session.state = 'finalizing'
+              if (session.reason === 'manual') session.reason = 'error'
+              session.stopAt = Date.now()
+              setRecordingPhase('finalizing')
+            }
+            if (session.finishTimer === null && !session.finished) {
+              // The spec follows an error with dataavailable + stop; wait for
+              // that final data instead of finalizing inside onerror.
+              session.finishTimer = setTimeout(() => {
+                session.finishTimer = null
+                if (!session.finished) finalizeRecording(session, session.stopAt > 0 ? session.stopAt : Date.now())
+              }, 1500)
+            }
+            if (recorder.state !== 'inactive') {
+              try { recorder.stop() } catch { /* the stop event is still expected */ }
+            }
+          }
+          recordingRef.current = session
+          recorder.start(RECORDING_TIMESLICE_MS)
+          if (typeof MutationObserver === 'function') {
+            try {
+              session.sizeObserver = new MutationObserver(() => {
+                if (session.finished || session.state !== 'recording') return
+                const current = canvasRef.current
+                if (current !== null && (current.width !== session.canvasWidth || current.height !== session.canvasHeight)) {
+                  stopRecording('resized')
+                }
+              })
+              session.sizeObserver.observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] })
+            } catch {
+              session.sizeObserver = null
+            }
+          }
+          setRecordingNotice('')
+          setRecordingNoticeTone('')
+          setRecordingPhase('recording')
+          setRecordingElapsedMs(0)
+          setRecordingMeta({ hasAudio: session.hasAudio, container: session.container })
+        } catch (error) {
+          releaseRecordingAudioTap(audioTap)
+          if (session !== null) {
+            session.finished = true
+            if (recordingRef.current === session) recordingRef.current = null
+            if (session.sizeObserver !== null) {
+              try { session.sizeObserver.disconnect() } catch { /* already disconnected */ }
+            }
+          }
+          if (captureStream !== null) {
+            for (const track of captureStream.getTracks()) {
+              try { track.stop() } catch { /* already stopped */ }
+            }
+          }
+          failStart(`无法开始录制：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+
+      const isRecording = recordingPhase === 'recording'
+      const isFinalizing = recordingPhase === 'finalizing'
+      const recordingUnfinished = recordingPhase !== 'idle'
+
+      // A recording is tied to one source session: changing view, device,
+      // codec, reload or sound mode finalizes and exports what was captured.
+      React.useEffect(() => {
+        const session = recordingRef.current
+        if (session === null || session.state !== 'recording') return
+        if (session.sourceKey === recordingSourceKey) return
+        stopRecording('source-changed')
+      }, [recordingSourceKey, stopRecording])
+
+      React.useEffect(() => {
+        if (secureWindow) stopRecording('secure')
+      }, [secureWindow, stopRecording])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onVisibilityChange = () => {
+          if (document.visibilityState === 'hidden') stopRecording('hidden')
+        }
+        document.addEventListener('visibilitychange', onVisibilityChange)
+        return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+      }, [open, stopRecording])
+
+      React.useEffect(() => {
+        if (recordingPhase !== 'recording') return undefined
+        const update = () => {
+          const session = recordingRef.current
+          if (session !== null) setRecordingElapsedMs(Math.max(0, Date.now() - session.startedAt))
+        }
+        update()
+        const timer = setInterval(update, 1000)
+        return () => clearInterval(timer)
+      }, [recordingPhase])
+
+      React.useEffect(() => {
+        if (!recordingUnfinished) return undefined
+        const onBeforeUnload = (event) => {
+          event.preventDefault()
+          event.returnValue = ''
+        }
+        window.addEventListener('beforeunload', onBeforeUnload)
+        return () => window.removeEventListener('beforeunload', onBeforeUnload)
+      }, [recordingUnfinished])
+
+      React.useEffect(() => () => {
+        const session = recordingRef.current
+        if (session !== null && session.state === 'recording') stopRecording('unmount')
+      }, [stopRecording])
 
       const schedulePump = React.useCallback((delay = 30) => {
         if (syncTimerRef.current !== null) clearTimeout(syncTimerRef.current)
@@ -5707,6 +6187,7 @@ window.__ModuleLoader__.load({
       }
       const onPanelPointerUp = (event) => { endDrag(event, panelDragRef, null) }
       const closePanel = () => {
+        stopRecording('panel-closed')
         const panel = panelRef.current
         if (panel !== null) {
           const next = anchorFromPanel(panel.getBoundingClientRect(), anchor)
@@ -5895,6 +6376,40 @@ window.__ModuleLoader__.load({
       const fallbackCaption = view === VIEW.video
         ? [hevcFallbackNotice || hevcRuntimeFallback, soundCaption].filter(text => text !== '').join(' · ')
         : ''
+      const recordingIdleFormat = RECORDING_SUPPORTED ? pickRecordingFormat(false) : null
+      const recordingBlockedReason = !RECORDING_SUPPORTED
+        ? '当前浏览器不支持录制视频'
+        : view !== VIEW.video
+          ? '仅视频流支持录制'
+          : secureWindow
+            ? '当前画面受保护，无法录制'
+            : !frameReady
+              ? '画面尚未就绪，暂时无法录制'
+              : recordingIdleFormat === null
+                ? '当前浏览器没有可用的视频录制格式'
+                : ''
+      const recordingDisabled = !isRecording && (isFinalizing || recordingBlockedReason !== '')
+      const recordingSoundHint = isRecording
+        ? (recordingMeta?.hasAudio === true ? '含声音' : '无声')
+        : soundOn && soundError === ''
+          ? '已开启声音，将尽量一并录制'
+          : '无声；先开启声音再录制可包含声音'
+      const recordTitle = isRecording
+        ? `停止录制并导出${recordingMeta?.container ? ` ${recordingMeta.container}` : ''}视频（${formatRecordingDuration(recordingElapsedMs)}，${recordingMeta?.hasAudio === true ? '含声音' : '无声'}）`
+        : isFinalizing
+          ? '正在导出录制视频…'
+          : recordingBlockedReason !== ''
+            ? `无法录制：${recordingBlockedReason}`
+            : `开始录制视频（${recordingIdleFormat.format.container}，${recordingSoundHint}），结束后自动下载`
+      const recordingNoticeClass = isRecording
+        ? 'dsh-android-danger'
+        : recordingNoticeTone === 'danger'
+          ? 'dsh-android-danger'
+          : recordingNoticeTone === 'warn'
+            ? 'dsh-android-warn'
+            : recordingNoticeTone === 'success'
+              ? 'dsh-android-success'
+              : ''
 
       return h(Card, {
         ref: panelRef,
@@ -5991,7 +6506,7 @@ window.__ModuleLoader__.load({
             h(IconButton, {
               name: 'x',
               size: 14,
-              title: '收起',
+              title: isRecording ? '收起（将自动结束录制并导出视频）' : '收起',
               onClick: closePanel,
             }),
           ),
@@ -6115,6 +6630,20 @@ window.__ModuleLoader__.load({
                 style: { marginTop: captionText === '' ? 6 : 2, minHeight: 15 },
               }, fallbackCaption))
           : null,
+        mode === MODE.ready && (isRecording || isFinalizing || recordingNotice !== '')
+          ? h('div', {
+            className: `dsh-android-caption${recordingNoticeClass !== '' ? ` ${recordingNoticeClass}` : ''}`,
+            style: { marginTop: captionText === '' && fallbackCaption === '' ? 6 : 4, minHeight: 15 },
+            'aria-live': isRecording ? undefined : 'polite',
+          },
+            isRecording
+              ? h(React.Fragment, null,
+                h('span', { className: 'dsh-android-rec-dot' }),
+                `录制中 ${formatRecordingDuration(recordingElapsedMs)} · ${recordingMeta?.container ?? '视频'}${recordingMeta?.hasAudio === true ? ' · 含声音' : ' · 无声'}`)
+              : isFinalizing
+                ? '正在导出录制视频…'
+                : recordingNotice)
+          : null,
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {
             value: inputValue,
@@ -6171,7 +6700,10 @@ window.__ModuleLoader__.load({
           h(IconButton, {
             name: view === VIEW.video ? 'image' : 'video',
             size: 14,
-            title: `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
+            disabled: isRecording,
+            title: isRecording
+              ? '录制中，请先停止录制再切换画面模式'
+              : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
             ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
             onClick: () => {
               setStatus('')
@@ -6185,17 +6717,20 @@ window.__ModuleLoader__.load({
             name: soundOn && soundError === '' ? 'sound' : 'mute',
             size: 14,
             active: soundOn && soundError === '',
-            disabled: soundDisabled,
-            title: soundOn
-              ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
-              : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
+            disabled: soundDisabled || isRecording,
+            title: isRecording
+              ? '录制中，请先停止录制再切换声音'
+              : soundOn
+                ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
+                : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
             ariaLabel: soundOn ? '关闭声音' : '开启声音',
             onClick: toggleSound,
           }),
           h(IconButton, {
             name: 'refresh',
             size: 14,
-            title: '刷新视频流',
+            disabled: isRecording,
+            title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
             ariaLabel: '刷新视频流',
             onClick: () => {
               setFrame(null)
@@ -6210,6 +6745,16 @@ window.__ModuleLoader__.load({
             ariaLabel: '截取当前画面',
             disabled: captureDisabled,
             onClick: () => { void captureFrame() },
+          }),
+          h(IconButton, {
+            name: isRecording ? 'stop' : 'record',
+            size: 14,
+            active: isRecording,
+            className: isRecording ? 'is-recording' : undefined,
+            title: recordTitle,
+            ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
+            disabled: recordingDisabled,
+            onClick: isRecording ? () => stopRecording('manual') : startRecording,
           }),
           h(IconButton, {
             name: 'folder',

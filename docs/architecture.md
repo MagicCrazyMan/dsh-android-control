@@ -319,6 +319,40 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   失效；已知 `FLAG_SECURE` 时按钮禁用。浏览器无法绕过系统屏蔽，检测状态滞后时仍可能
   截到黑帧。解码/PNG 编码失败只显示状态提示，不产生下载文件。
 
+### 客户端录制视频
+
+底栏的录制按钮在**浏览器内**把当前视频流录成视频文件并自动下载，不调用 Host 路由、
+adb 或手机，也不新增 WebSocket 字段：
+
+- **采集**：只支持 WebCodecs 视频流模式。用镜像解码 `canvas.captureStream(30)` 取得
+  视频轨，所以静止画面也会按 30 fps 持续供帧，录制内容只包含流帧本身（不含点击标记、
+  手势线、受保护内容遮罩或 CSS 缩放）。固定视频码率 8 Mbps；分辨率等于解码画布。
+  声音开启且 Web Audio 就绪时，从视频 effect 暴露的 `audioGain` 临时分支到
+  `MediaStreamAudioDestinationNode` 取得音轨并加入录制流；扬声器播放路径不变。声音
+  关闭时只录视频（不自动开启声音，因为开启会重连视频流）；声音未就绪时录制继续但
+  标记为无声。
+- **编码与导出**：用 `MediaRecorder` 按 `isTypeSupported()` 顺序选择候选 MIME：优先
+  MP4（H.264/AAC，High@4.2 → Baseline@3.0），否则 WebM（VP9/Opus → VP8/Opus），
+  最后尝试容器级 MIME；实际格式以 `recorder.mimeType` 为准决定 `.mp4`/`.webm`。
+  分片按 1 s 收集，停止或异常时拼成 Blob，用与截图相同的对象 URL + `<a download>` 自动
+  下载，文件名 `android-recording-YYYYMMDD-HHmmss-SSS.mp4|webm`（本地时间）。输出是
+  浏览器二次编码，不是原始 H.264/H.265 码流直存。
+- **状态机**：`idle → recording → finalizing → idle`，会话对象持有 recorder、采集流、
+  分片、音轨分支、画布尺寸监听与安全兜底定时器；`finished` 标记保证停止、错误和超时
+  路径只导出一次。`stop()` 后等待最后的 `dataavailable` + `stop`；若引擎未发 `stop`，
+  2 s 兜底导出已收集分片。没有数据或 Blob 为空时不下载并提示。
+- **生命周期**：一条录制只属于一个画面源会话键（打开状态、视图、模式、reload、编码、
+  设备、声音开关）。录制期间禁用切换画面模式、声音和刷新按钮；收起面板、切换设备/编码、
+  流重连或退回图片流、画布分辨率变化、已知 `FLAG_SECURE`、页面隐藏时自动收尾并导出
+  已录部分。页面卸载/刷新用 `beforeunload` 提醒，组件卸载时尽力停止并导出；新流不会
+  自动续录。`document.hidden` 时自动结束是因为音画同步绘制依赖 `requestAnimationFrame`，
+  隐藏后继续录会出现冻结画面；不承诺后台或关闭页面后的录制。
+- **限制**：需要浏览器支持 `MediaRecorder` + `canvas.captureStream()` 且至少有一个
+  候选 MIME，不支持或图片流模式下按钮禁用并显示原因。全程不发起新的网络请求，因此
+  不需要新增鉴权面；长录制以 Blob 分片保存在浏览器内存，受浏览器 Blob 上限影响，
+  未做分段落盘、暂停/续录或 MP4 强制转换。WebM 在部分浏览器可能缺少时长元数据，
+  播放器仍可播放/拖动。
+
 ## 设备选择
 
 `adb devices -l` 把 USB（如 `4c1c522a`）与 Wi-Fi（`192.168.5.9:5555`）当作两个设备。
@@ -470,8 +504,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   虚拟键盘 91）。AndroidMirror 仍持有详细信息数据和操作，通过模块级 `detailsUi` 桥
   发布状态与动作；主面板只保留底部工具栏的「详细信息」图标按钮，不再在画面下方内嵌
   详情区块。主面板底栏从左到右为 回控、输入框、虚拟键盘、切换视频流（或图片流）、
-  刷新视频流、截取当前画面、文件传输、详细信息、唤醒，全部为 `IconButton`；标题栏只保留品牌图标、
-  切换设备、版本信息与收起。文件传输浮窗 `android-files` 注册为 order 93（见下一节），
+  声音、刷新视频流、截取当前画面、录制视频、文件传输、详细信息、唤醒，全部为
+  `IconButton`；标题栏只保留品牌图标、切换设备、版本信息与收起。文件传输浮窗
+  `android-files` 注册为 order 93（见下一节），
   同样通过模块级 `filesUi` 桥同步开合、设备标签和面板位置。
 - 浮窗沿用面板样式，宽度最多 288px（窄视口自动收窄），标题栏可拖动；位置写入
   `dsh-android-control-details-pos`，首次打开默认贴在主面板左侧（空间不足则右侧，
