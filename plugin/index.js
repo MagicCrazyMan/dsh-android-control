@@ -13,6 +13,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from './lib/device.js'
 import { createPanelChannelHandler } from './lib/channel.js'
 import { FieldHelperClient } from './lib/field-helper.js'
@@ -290,7 +291,7 @@ export function apply(ctx) {
     })
     const debugEnabled = () => controller.config.debug === true
     const scrcpy = new ScrcpyStream(controller, {
-      jarPath: new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url).pathname,
+      jarPath: fileURLToPath(new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url)),
       logger: ctx.logger,
       isDebug: debugEnabled,
       maxSize: controller.config.scrcpyMaxSize,

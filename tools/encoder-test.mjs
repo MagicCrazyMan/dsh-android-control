@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { parseEncoderList, ScrcpyStream } from '../plugin/lib/scrcpy.js'
 
 const HW_OUTPUT = `[server] INFO: Device: [OnePlus] OnePlus KB2000 (Android 14)
@@ -51,7 +52,7 @@ const controller = {
   async resolve() { return { serial: 'test-serial' } },
 }
 const stream = new ScrcpyStream(controller, {
-  jarPath: new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url).pathname,
+  jarPath: fileURLToPath(new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url)),
 })
 try {
   const probed = await stream.probeEncoders()

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 
-const controller = new AndroidController({ stateDir: '/tmp/dsh-android-stay-awake-test' })
+const controller = new AndroidController({ stateDir: fileURLToPath(new URL('./state-stay-awake-test/', import.meta.url)) })
 await controller.ready
 
 let setting = '0'

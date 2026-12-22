@@ -1,7 +1,9 @@
+import { fileURLToPath } from 'node:url'
+
 import { AndroidController } from '../plugin/lib/device.js'
 import { MirrorHub } from '../plugin/lib/live.js'
 
-const controller = new AndroidController({ stateDir: '/tmp/state-mirror-test' })
+const controller = new AndroidController({ stateDir: fileURLToPath(new URL('./state-mirror-test/', import.meta.url)) })
 const hub = new MirrorHub(controller, { logger: console })
 const t0 = Date.now()
 let n = 0

@@ -1,8 +1,9 @@
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 
 const t0 = Date.now()
 const elapsed = () => ((Date.now() - t0) / 1000).toFixed(1)
-const c = new AndroidController({ stateDir: new URL('./state-boot/', import.meta.url).pathname, logger: console })
+const c = new AndroidController({ stateDir: fileURLToPath(new URL('./state-boot/', import.meta.url)), logger: console })
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
 let device

@@ -1,6 +1,7 @@
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 const c = new AndroidController({
-  stateDir: new URL('./state-fallback/', import.meta.url).pathname,
+  stateDir: fileURLToPath(new URL('./state-fallback/', import.meta.url)),
   config: { wirelessFallback: 'tcpip', tcpipPort: 5555 },
   logger: console,
 })

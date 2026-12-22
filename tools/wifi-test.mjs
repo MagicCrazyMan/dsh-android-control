@@ -1,6 +1,7 @@
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 const c = new AndroidController({
-  stateDir: new URL('./state-test-wifi/', import.meta.url).pathname,
+  stateDir: fileURLToPath(new URL('./state-test-wifi/', import.meta.url)),
   config: { transport: 'wifi', serial: '4c1c522a' },
   logger: console,
 })

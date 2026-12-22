@@ -1,5 +1,6 @@
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
-const c = new AndroidController({ stateDir: new URL('./state-awake/', import.meta.url).pathname, logger: console })
+const c = new AndroidController({ stateDir: fileURLToPath(new URL('./state-awake/', import.meta.url)), logger: console })
 const d = await c.resolve()
 console.log('awake now:', await c.ensureAwake(d.serial))
 await c.shell(d.serial, 'input keyevent KEYCODE_SLEEP')

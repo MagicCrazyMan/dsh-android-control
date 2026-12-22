@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 import { createAndroidTools } from '../plugin/lib/tools.js'
 import { FileTransferManager } from '../plugin/lib/files.js'
 
-const controller = new AndroidController({ stateDir: new URL('./state-validate/', import.meta.url).pathname })
+const controller = new AndroidController({ stateDir: fileURLToPath(new URL('./state-validate/', import.meta.url)) })
 const fakeCtx = { get: () => undefined }
 const transfers = new FileTransferManager({ controller })
 const tools = createAndroidTools(fakeCtx, controller, { visionHint: 'test', transfers })

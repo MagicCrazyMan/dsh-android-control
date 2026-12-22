@@ -1,8 +1,9 @@
 import { writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 
 const controller = new AndroidController({
-  stateDir: new URL('./state-test', import.meta.url).pathname,
+  stateDir: fileURLToPath(new URL('./state-test', import.meta.url)),
   logger: console,
 })
 
@@ -15,7 +16,7 @@ if (status.connected) {
     console.log('RESOLVED', device.serial, device.transport)
     await controller.ensureAwake(device.serial)
     const shot = await controller.capture(device.serial)
-    await writeFile(new URL('./state-test/last.png', import.meta.url).pathname, shot.png)
+    await writeFile(fileURLToPath(new URL('./state-test/last.png', import.meta.url)), shot.png)
     console.log('SHOT', shot.width, 'x', shot.height, shot.png.length, 'bytes')
     console.log('FOREGROUND', await controller.foreground(device.serial))
     try {

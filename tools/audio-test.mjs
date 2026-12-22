@@ -3,11 +3,12 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 import { AudioStreamParser, audioCodecName, audioMetaFromConfig, ScrcpyStream } from '../plugin/lib/scrcpy.js'
 import { encodeLiveWsEvent } from '../plugin/index.js'
 
 const OPUS_HEAD = Buffer.from('4f707573486561640102380180bb0000000000', 'hex')
-const JAR_PATH = new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url).pathname
+const JAR_PATH = fileURLToPath(new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url))
 
 // ---- pure helpers ---------------------------------------------------------
 

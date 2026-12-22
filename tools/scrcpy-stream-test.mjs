@@ -1,8 +1,9 @@
+import { fileURLToPath } from 'node:url'
 import { AndroidController } from '../plugin/lib/device.js'
 import { ScrcpyStream } from '../plugin/lib/scrcpy.js'
 
-const controller = new AndroidController({ stateDir: '/tmp/state-scrcpy-stream' })
-const jarPath = new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url).pathname
+const controller = new AndroidController({ stateDir: fileURLToPath(new URL('./state-scrcpy-stream/', import.meta.url)) })
+const jarPath = fileURLToPath(new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url))
 const stream = new ScrcpyStream(controller, { jarPath, logger: console, maxSize: 1080, bitRate: 8_000_000, maxFps: 60 })
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 let packets = 0

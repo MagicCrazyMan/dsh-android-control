@@ -11,8 +11,9 @@
  */
 import { spawn, execFileSync } from 'node:child_process'
 import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 
-const JAR = new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url).pathname
+const JAR = fileURLToPath(new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url))
 const DEVICE_JAR = '/data/local/tmp/dsh-audio-probe.jar'
 const SCID = (Math.floor(Math.random() * 0x7fffffff)).toString(16)
 const SOCKET = `scrcpy_${SCID.padStart(8, '0')}`

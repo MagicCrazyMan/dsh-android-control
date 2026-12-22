@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- **Windows 下视频流无法启动**：宿主原先用 `new URL(...).pathname` 取 scrcpy-server JAR
+  的本地路径，Windows 上会得到以 `/` 开头的 `/C:/...`，JAR 明明存在却被判为
+  「scrcpy server jar not found」，视频流与编码器探测均失败。现在改用
+  `fileURLToPath(...)`，Windows 与其他平台都能正确解析 JAR 路径。`tools/` 中
+  `validate.mjs`、`smoke.mjs` 及探针脚本的同类文件路径写法也一并修正，写死 `/tmp/...`
+  的状态目录改为各脚本旁的 `state-*` 目录。
 - **Windows/macOS 桌面端面板 WebSocket 无法连接**：桌面端页面由 `dsh-app://app/` 提供，
   原先用 `window.location.host` 拼出的 `ws://app/...` 不可连接，导致视频流建连失败并回退
   图片流。现在优先用桌面注入的 `globalThis.__DSH_TRANSPORT__.streamBaseUrl` 推导 WebSocket

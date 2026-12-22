@@ -1,8 +1,9 @@
 import { spawn, execFileSync } from 'node:child_process'
 import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 
 const SERIAL = '4c1c522a'
-const JAR = new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url).pathname
+const JAR = fileURLToPath(new URL('../plugin/assets/scrcpy-server-v5.0.1.jar', import.meta.url))
 const DEVICE_JAR = '/data/local/tmp/scrcpy-server.jar'
 const SCID = 1
 const SOCKET = `scrcpy_${SCID.toString(16).padStart(8, '0')}`
@@ -81,7 +82,7 @@ function finish() {
   if (finished) return
   finished = true
   console.log('finish: packets', packets, 'configSize', configSize)
-  writeFileSync(new URL('../.scrcpy/probe.h264', import.meta.url).pathname, Buffer.concat(outChunks))
+  writeFileSync(fileURLToPath(new URL('../.scrcpy/probe.h264', import.meta.url)), Buffer.concat(outChunks))
   socket.destroy()
   server.kill('SIGKILL')
   try { execFileSync('adb', ['-s', SERIAL, 'forward', '--remove', `tcp:${port}`], { env }) } catch {}
