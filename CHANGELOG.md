@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+### Fixed
+
+- **GitHub 仓库地址无法直接安装插件**：仓库原先只在 `plugin/` 子目录声明 DSH bundle，
+  直接安装 `https://github.com/MagicCrazyMan/dsh-android-control` 时 pnpm 在仓库根目录
+  生成不含 `dsh.bundle` 的占位包，DSH 报错「这个包没有声明组合包，不能作为插件管理」。
+  现在仓库根目录新增指向 `plugin/` 的 bundle 清单（`package.json`），原 GitHub 地址可直接
+  安装，本地安装 `<仓库>/plugin` 与 `#path:plugin` 地址继续有效；`tools/validate.mjs`
+  新增根清单与 `plugin/package.json` 的名称、版本与 DSH 字段一致性校验。
+
 ## [0.18.0] - 2026-12-20
 
 ### Added

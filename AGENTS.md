@@ -15,6 +15,7 @@ DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-
 ## 目录
 
 ```
+package.json      仓库根 bundle 清单（GitHub 地址安装入口，导出并转发到 plugin/）
 plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   index.js        工具/skill/路由注册、镜像与设备信息接口
   client.js       Web 面板（shell.overlay 槽，图标内联）
@@ -77,7 +78,8 @@ plugin_manager set_plugin include:android-control enabled=true
   "发布"动作；功能/修复开发完成时要同步写 `CHANGELOG.md`，版本标记保持
   `[未发布]`，见下方「CHANGELOG 规范」；
 - 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →
-  （需要发布时）`chore(release): vX.Y.Z` 更新 `package.json` + `CHANGELOG`
+  （需要发布时）`chore(release): vX.Y.Z` 同时更新根 `package.json` 与
+  `plugin/package.json` 的版本号 + `CHANGELOG`
   （发布 agent 负责把 `[未发布]` 改为 `[X.Y.Z] - YYYY-MM-DD`）→
   `git tag -a vX.Y.Z` → `git push origin main --follow-tags` → 删除分支（`-D`，
   squash 后 git 认为未合并）；

@@ -109,8 +109,9 @@ cat ~/.dsh/android-control/state.json
 1. 先整理这个分支实际做了什么（`git log main..HEAD --oneline` + diff 过一遍）；
 2. `git switch main && git merge --squash feat/<topic>`；
 3. 用一条汇总提交把整个分支压成一个 commit（信息写清功能、影响面、验证方式）；
-4. 需要发布时，再加一个发布提交：更新 `plugin/package.json` 的 `version`、同步
-   `plugin/client.js` 顶部的 `CLIENT_VERSION`（`tools/validate.mjs` 会校验两者一致）、
+4. 需要发布时，再加一个发布提交：同时更新根 `package.json` 和 `plugin/package.json`
+   的 `version`、同步 `plugin/client.js` 顶部的 `CLIENT_VERSION`
+   （`tools/validate.mjs` 会校验三者一致）、
    由发布 agent 把 `CHANGELOG.md` 的 `## [未发布]` 改为 `## [X.Y.Z] - YYYY-MM-DD`
    （并在顶部新建 `## [未发布]`），然后 `git tag -a vX.Y.Z -m "..."`；
 5. 删除功能分支（本地与远端）。
@@ -124,7 +125,7 @@ git switch main
 git merge --squash feat/panel-drag
 git commit -m "feat(panel): draggable mirror panel"
 # 发布
-$EDITOR plugin/package.json CHANGELOG.md
+$EDITOR package.json plugin/package.json CHANGELOG.md
 git commit -am "chore(release): v0.7.0"
 git tag -a v0.7.0 -m "dsh-android-control 0.7.0"
 git push origin main --follow-tags
@@ -143,4 +144,6 @@ git branch -d feat/panel-drag
 
 仓库本身就是被 profile 链接的源目录，因此提交/切换分支后无需重新安装；
 重载插件即可（见上）。如果要安装到另一台机器的 profile，用
-`plugin_manager action=install_bundle target=<仓库绝对路径>/plugin`。
+`plugin_manager action=install_bundle target=<仓库绝对路径>`（或 GitHub 仓库地址
+`https://github.com/MagicCrazyMan/dsh-android-control`）；根目录的 `package.json`
+是指向 `plugin/` 的 bundle 清单，`target=<仓库绝对路径>/plugin` 也仍然有效。

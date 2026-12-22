@@ -9,6 +9,18 @@ on demand), and a short prompt section. It runs in the Harness Host process, so
 `adb` sees exactly what your terminal sees: the same `~/.android` keypair, the
 same adb server, the same USB device nodes.
 
+## Install
+
+In DSH, open **Plugins → Add plugin** and enter
+`https://github.com/MagicCrazyMan/dsh-android-control`, or run:
+
+```
+plugin_manager action=install_bundle target=https://github.com/MagicCrazyMan/dsh-android-control
+```
+
+Installing this repository's local root directory or its `plugin/` directory
+also works.
+
 ## Tools
 
 | Tool | What it does |

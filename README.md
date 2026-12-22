@@ -18,6 +18,7 @@ agent ──tools──▶ Host 插件（连接管理 + adb + 镜像流）──
 ## 仓库结构
 
 ```
+package.json             仓库根 bundle 清单（GitHub 地址安装入口，转发到 plugin/）
 plugin/                 可安装的 DSH bundle（profile 以符号链接指向本目录）
   index.js              apply()：注册工具、skill、镜像路由、自愈定时器
   client.js             Web 面板（shell.overlay 槽，图标内联为 data URL）
@@ -46,12 +47,21 @@ CHANGELOG.md
 
 ### 1. 安装插件
 
-```bash
-# 在 DSH 会话里让 agent 执行：
-#   plugin_manager action=install_bundle target=<本目录>/plugin
-# 或者已安装后重载：
-#   plugin_manager action=set_plugin target=include:android-control enabled=false
-#   plugin_manager action=set_plugin target=include:android-control enabled=true
+在 DSH 的 **插件 → 添加插件** 里填入 GitHub 仓库地址，或者让 agent 执行：
+
+```
+plugin_manager action=install_bundle target=https://github.com/MagicCrazyMan/dsh-android-control
+```
+
+也可以安装本地仓库目录（`target=<本仓库绝对路径>`；`target=<本仓库绝对路径>/plugin` 同样有效）。
+旧提交没有根 `package.json`，如果需要安装旧版本，可把地址写成
+`https://github.com/MagicCrazyMan/dsh-android-control#path:plugin`。
+
+已安装后重载：
+
+```
+plugin_manager action=set_plugin target=include:android-control enabled=false
+plugin_manager action=set_plugin target=include:android-control enabled=true
 ```
 
 插件装载到 `web` profile 的 `dsh.profile.bundles`，Host 与 Client 两半会一起加载。

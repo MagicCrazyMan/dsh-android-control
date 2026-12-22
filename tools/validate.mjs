@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { AndroidController } from '../plugin/lib/device.js'
 import { createAndroidTools } from '../plugin/lib/tools.js'
 import { FileTransferManager } from '../plugin/lib/files.js'
@@ -22,6 +22,26 @@ console.log('validated', tools.length, 'tools:', tools.map(t => t.name).join(', 
 // must be bumped together with the package manifest on release.
 const packageJson = JSON.parse(readFileSync(new URL('../plugin/package.json', import.meta.url), 'utf8'))
 const clientSource = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8')
+
+// The repository root manifest is the entry GitHub URL installs look up first;
+// it must stay a facade over plugin/ and keep the same identity and DSH fields.
+const rootPackageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+assert.equal(rootPackageJson.name, packageJson.name, 'root package.json name must match plugin/package.json')
+assert.equal(rootPackageJson.version, packageJson.version, 'root package.json version must match plugin/package.json')
+assert.deepEqual(rootPackageJson.dsh, {
+  bundle: { patch: './plugin/cordis.patch.yml' },
+  client: packageJson.dsh.client,
+}, 'root package.json must declare the plugin/ bundle patch and the plugin client manifest')
+for (const [key, target] of Object.entries(rootPackageJson.exports ?? {})) {
+  if (key.includes('*')) continue
+  assert.ok(existsSync(new URL(`../${target}`, import.meta.url)), `root package.json export ${key} must exist: ${target}`)
+}
+assert.equal(rootPackageJson.exports['.'], './plugin/index.js')
+assert.equal(rootPackageJson.exports['./client'], './plugin/client.js')
+assert.equal(rootPackageJson.exports['./locale/*.json'], './plugin/locale/*.json')
+assert.equal(rootPackageJson.exports['./icon'], './plugin/icon.webp')
+console.log('validated root package.json facade matches plugin/package.json')
+
 const clientVersion = clientSource.match(/const CLIENT_VERSION = '([^']+)'/)?.[1]
 assert.ok(clientVersion, 'plugin/client.js must declare CLIENT_VERSION')
 assert.equal(
