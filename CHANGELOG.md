@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [0.18.2] - 2026-12-22
+
 ### Fixed
 
 - **Windows 下视频流无法启动**：宿主原先用 `new URL(...).pathname` 取 scrcpy-server JAR
