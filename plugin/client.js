@@ -75,6 +75,29 @@ window.__ModuleLoader__.load({
     const RELEASE_URL = '/android/release'
     const DRAG_URL = '/android/drag'
     const PANEL_WS_PATH = '/android/panel.ws'
+    /**
+     * Absolute WebSocket URL for one of this plugin's Host routes. A browser
+     * page uses its own origin; the Desktop shell serves the page from
+     * `dsh-app://app/` and publishes the owned Host's loopback HTTP origin as
+     * `globalThis.__DSH_TRANSPORT__.streamBaseUrl` (Electron only rewrites
+     * Origin and attaches credentials for that Host's `ws://127.0.0.1` URLs).
+     * @param {string} path route beginning with `/`
+     * @returns {string}
+     */
+    function websocketUrl(path) {
+      const transport = globalThis.__DSH_TRANSPORT__
+      const raw = typeof transport?.streamBaseUrl === 'string' && transport.streamBaseUrl !== ''
+        ? transport.streamBaseUrl
+        : window.location.origin
+      let base
+      try {
+        base = new URL(raw)
+      } catch {
+        base = new URL(window.location.origin)
+      }
+      const scheme = base.protocol === 'https:' ? 'wss:' : 'ws:'
+      return `${scheme}//${base.host}${path}`
+    }
     const WS_RECONNECT_BASE_MS = 300
     const WS_RECONNECT_MAX_MS = 5000
     const WS_REQUEST_TIMEOUT_MS = 60_000
@@ -262,8 +285,7 @@ window.__ModuleLoader__.load({
         }
         let ws
         try {
-          const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws'
-          ws = new WebSocket(`${scheme}://${window.location.host}${PANEL_WS_PATH}`)
+          ws = new WebSocket(websocketUrl(PANEL_WS_PATH))
         } catch {
           scheduleReconnect()
           return
@@ -4351,10 +4373,9 @@ window.__ModuleLoader__.load({
         }
         document.addEventListener('visibilitychange', onVisibilityChange)
         reportDiag({ event: 'h264-open', codec, view, reload })
-        const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
         try {
           const audioQuery = audioNegotiated ? '&audio=opus' : ''
-          socket = new WebSocket(`${scheme}//${window.location.host}/android/live.ws?codec=${codec}${audioQuery}`)
+          socket = new WebSocket(websocketUrl(`/android/live.ws?codec=${codec}${audioQuery}`))
         } catch (error) {
           fail(error?.message ?? '无法建立视频连接')
           return undefined

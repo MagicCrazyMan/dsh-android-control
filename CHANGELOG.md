@@ -2,6 +2,13 @@
 
 ## [未发布]
 
+### Fixed
+
+- **Windows/macOS 桌面端面板 WebSocket 无法连接**：桌面端页面由 `dsh-app://app/` 提供，
+  原先用 `window.location.host` 拼出的 `ws://app/...` 不可连接，导致视频流建连失败并回退
+  图片流。现在优先用桌面注入的 `globalThis.__DSH_TRANSPORT__.streamBaseUrl` 推导 WebSocket
+  地址（原生浏览器仍使用当前页面源），覆盖 `/android/panel.ws` 与 `/android/live.ws`。
+
 ## [0.18.1] - 2026-12-22
 
 ### Fixed
