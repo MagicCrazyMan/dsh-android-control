@@ -3,7 +3,10 @@
 ## 环境
 
 - Node 22.19+ / 24（与 DSH 一致）
-- `adb` 在 PATH 中；宿主用户能访问 USB 设备节点（见根 README 的 udev 规则）
+- `adb` 必须配置在**运行 Node/DSH 的进程**的环境变量中（`PATH` 中，不是只需交互终端可用；
+  systemd、容器等按自身环境配置），或在启动前设置 `DSH_ANDROID_ADB` 指向绝对路径；
+  `config.json` 里的 `adbPath` 目前不会替换主 adb 客户端；宿主用户能访问 USB 设备节点
+  （见根 README 的 udev 规则）
 - DSH 以 `web` profile 运行，插件已安装（profile 的 `node_modules` 里是
   `dsh-android-control -> 本仓库/plugin` 的符号链接）
 

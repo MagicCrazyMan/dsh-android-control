@@ -45,6 +45,12 @@ CHANGELOG.md
 
 ## 快速开始
 
+> **前提：`adb` 必须配置在运行 DSH Host 的进程的环境变量里。** 插件默认直接执行 `adb`，
+> 按该进程的 `PATH` 查找；交互终端里能运行 `adb` 并不够（systemd、桌面自启、Docker 等启动方式的
+> `PATH` 可能不同，需要在启动 DSH 的服务/容器环境里配置 `PATH`）。也可以不改 `PATH`，在启动
+> DSH 前设置环境变量 `DSH_ANDROID_ADB=/绝对路径/adb`。环境变量在插件加载时读取，修改后需重载
+> 插件或重启 DSH。插件不自动探测常见 SDK 目录，找不到时会报 `spawn adb ENOENT`。
+
 ### 1. 安装插件
 
 在 DSH 的 **插件 → 添加插件** 里填入 GitHub 仓库地址，或者让 agent 执行：
@@ -321,6 +327,11 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
 
+`adbPath` 默认是 `"adb"`，由运行 DSH Host 的进程按 `PATH` 解析（不是交互终端的 `PATH`）。
+请通过该进程的 `PATH` 或启动前设置的 `DSH_ANDROID_ADB=/绝对路径/adb` 配置 adb；当前
+`config.json` 里的 `adbPath` 不会替换主 adb 客户端。环境变量在插件加载时读取，修改后需重载插件
+或重启 DSH。
+
 运行状态（每台手机记忆的无线端点 `endpoints`、最近端点、无线兜底结果、镜像首帧编码信息）
 保存在 `${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。文件传输的宿主
 临时文件位于 `${DSH_HOME}/android-control/transfers/`（启动时清理、每次结束后删除）。
@@ -405,6 +416,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 | 现象 | 处理 |
 |---|---|
+| `spawn adb ENOENT` / 找不到 `adb` | 确认**运行 DSH Host 的进程**的 `PATH` 包含 adb（在启动 DSH 的服务/容器环境里配置）；或启动前设 `DSH_ANDROID_ADB=/绝对路径/adb`，再重载插件 |
 | 工具列表里没有 `android_*` | 插件未加载：检查 profile bundle 是否启用；用 `plugin_manager` 对 `include:android-control` 禁用再启用可重载 |
 | `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / 记忆端点 / mDNS 端点；确认手机无线调试仍开启 |
 | 重启后只有一台手机恢复无线 | 旧版只记一个端点；升级后每台手机的端点在 `state.json` 的 `endpoints` 里，`android_connect action=reconnect` 可立即补回 |
