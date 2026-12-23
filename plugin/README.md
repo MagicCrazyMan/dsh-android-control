@@ -11,15 +11,21 @@ same adb server, the same USB device nodes.
 
 ## Install
 
-In DSH, open **Plugins → Add plugin** and enter
-`https://github.com/MagicCrazyMan/dsh-android-control`, or run:
+In DSH, open **Plugins → Add plugin** and enter the npm package name
+`dsh-android-control`, or run:
 
 ```
-plugin_manager action=install_bundle target=https://github.com/MagicCrazyMan/dsh-android-control
+plugin_manager action=install_bundle target=dsh-android-control
 ```
 
-Installing this repository's local root directory or its `plugin/` directory
-also works.
+Pin a version with `dsh-android-control@<version>`. When installed from the npm
+registry, the DSH Plugins page checks for newer versions and offers an update;
+updates are rolled back if installation fails. Local directory and GitHub URL
+installs do not participate in npm update checks.
+
+Installing the GitHub repository URL
+`https://github.com/MagicCrazyMan/dsh-android-control`, or this repository's
+local root directory or its `plugin/` directory, also works.
 
 ## Tools
 

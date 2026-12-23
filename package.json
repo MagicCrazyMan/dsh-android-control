@@ -1,10 +1,17 @@
 {
   "name": "dsh-android-control",
   "version": "0.20.0",
-  "private": true,
   "type": "module",
   "description": "Control a physical Android phone over adb (USB or Wi-Fi): screenshots for vision models, taps, swipes, keys, text input and UI-tree dumps.",
   "license": "GPL-3.0-or-later",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MagicCrazyMan/dsh-android-control.git"
+  },
+  "homepage": "https://github.com/MagicCrazyMan/dsh-android-control#readme",
+  "bugs": {
+    "url": "https://github.com/MagicCrazyMan/dsh-android-control/issues"
+  },
   "exports": {
     ".": "./plugin/index.js",
     "./client": "./plugin/client.js",
@@ -19,7 +26,8 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": "^0.3.0-rc.4"
   },
   "dsh": {
     "bundle": {

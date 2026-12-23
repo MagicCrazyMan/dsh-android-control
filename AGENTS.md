@@ -15,7 +15,7 @@ DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-
 ## 目录
 
 ```
-package.json      仓库根 bundle 清单（GitHub 地址安装入口，导出并转发到 plugin/）
+package.json      仓库根 bundle 清单（npm 包与 GitHub 地址安装入口，导出并转发到 plugin/）
 plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   index.js        工具/skill/路由注册、镜像与设备信息接口
   client.js       Web 面板（shell.overlay 槽，图标内联）
@@ -82,10 +82,17 @@ plugin_manager set_plugin include:android-control enabled=true
   `[未发布]`，见下方「CHANGELOG 规范」；
 - 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →
   （需要发布时）`chore(release): vX.Y.Z` 同时更新根 `package.json` 与
-  `plugin/package.json` 的版本号 + `CHANGELOG`
-  （发布 agent 负责把 `[未发布]` 改为 `[X.Y.Z] - YYYY-MM-DD`）→
-  `git tag -a vX.Y.Z` → `git push origin main --follow-tags` → 删除分支（`-D`，
+  `plugin/package.json` 的版本号、`plugin/client.js` 的 `CLIENT_VERSION`、`README.md`
+  的当前版本 + `CHANGELOG`
+  （发布 agent 负责把 `[未发布]` 改为 `[X.Y.Z] - YYYY-MM-DD`，并在顶部新建空的
+  `## [未发布]`）→ `npm publish` 发布到 npm 并用 `npm view dsh-android-control version`
+  验证（发布前先在仓库根跑 `npm publish --dry-run`；npm token 只放用户级 `~/.npmrc`
+  或 `NODE_AUTH_TOKEN`，不要提交）→ `git tag -a vX.Y.Z` →
+  `git push origin main --follow-tags` → 删除分支（`-D`，
   squash 后 git 认为未合并）；
+- 发版必须同步发布到 npm：根 `package.json` 不能是 `private`，根与 `plugin/package.json`
+  的 `version` 和 `engines.dsh` 保持一致；仅在 Git 打 tag 不会让按包名安装的 DSH 用户
+  检测到新版本，必须真正执行 `npm publish`；
 - 纯文档/杂务的 squash 合并可以不发布版本；
 - 细节与命令示例见 `docs/development.md`。
 

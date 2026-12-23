@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+### Added
+
+- **支持从 npm 按包名安装并检测版本更新**：根 `package.json` 去掉 `private` 并补充仓库
+  元信息与 `engines.dsh`（`^0.3.0-rc.4`），包发布到 npm 后可直接在 DSH **插件 → 添加插件**
+  输入包名 `dsh-android-control`（或执行
+  `plugin_manager action=install_bundle target=dsh-android-control`）安装。按包名从 npm
+  注册表安装的第三方插件会由 DSH 插件页自动检查并提示新版本，支持一键更新并在安装失败时
+  回滚；本地目录和 GitHub 地址安装仍可用，但不参与 npm 更新检查。发版流程同步发布到 npm
+  仓库，README、plugin README、AGENTS.md 与开发文档已更新安装和发版说明。
+
 ## [0.20.0] - 2026-12-23
 
 ### Added

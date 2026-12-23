@@ -18,7 +18,7 @@ agent ──tools──▶ Host 插件（连接管理 + adb + 镜像流）──
 ## 仓库结构
 
 ```
-package.json             仓库根 bundle 清单（GitHub 地址安装入口，转发到 plugin/）
+package.json             仓库根 bundle 清单（npm 包与 GitHub 地址安装入口，转发到 plugin/）
 plugin/                 可安装的 DSH bundle（profile 以符号链接指向本目录）
   index.js              apply()：注册工具、skill、镜像路由、自愈定时器
   client.js             Web 面板（shell.overlay 槽，图标内联为 data URL）
@@ -53,15 +53,21 @@ CHANGELOG.md
 
 ### 1. 安装插件
 
-在 DSH 的 **插件 → 添加插件** 里填入 GitHub 仓库地址，或者让 agent 执行：
+在 DSH 的 **插件 → 添加插件** 里输入包名 `dsh-android-control`，或者让 agent 执行：
 
 ```
-plugin_manager action=install_bundle target=https://github.com/MagicCrazyMan/dsh-android-control
+plugin_manager action=install_bundle target=dsh-android-control
 ```
 
-也可以安装本地仓库目录（`target=<本仓库绝对路径>`；`target=<本仓库绝对路径>/plugin` 同样有效）。
-旧提交没有根 `package.json`，如果需要安装旧版本，可把地址写成
-`https://github.com/MagicCrazyMan/dsh-android-control#path:plugin`。
+需要固定版本时在包名后加 `@<版本>`（例如 `target=dsh-android-control@0.21.0`）。从 npm
+注册表按包名安装后，DSH 的插件页会自动检查并提示新版本（“可更新”/更新点），点击更新即可
+升级；更新失败会恢复原版本。只有按包名从 npm 注册表安装的第三方插件才参与自动更新检查，
+`link:` 或本地目录安装不会。
+
+也可以安装 GitHub 仓库地址（`target=https://github.com/MagicCrazyMan/dsh-android-control`）
+或本地仓库目录（`target=<本仓库绝对路径>`；`target=<本仓库绝对路径>/plugin` 同样有效），
+但这些方式不参与 npm 自动更新检查。旧提交没有根 `package.json`，如果需要安装旧版本，可把
+地址写成 `https://github.com/MagicCrazyMan/dsh-android-control#path:plugin`。
 
 已安装后重载：
 

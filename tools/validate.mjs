@@ -29,6 +29,11 @@ const clientSource = readFileSync(new URL('../plugin/client.js', import.meta.url
 const rootPackageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 assert.equal(rootPackageJson.name, packageJson.name, 'root package.json name must match plugin/package.json')
 assert.equal(rootPackageJson.version, packageJson.version, 'root package.json version must match plugin/package.json')
+assert.notEqual(rootPackageJson.private, true, 'root package.json must be publishable to npm')
+assert.ok(typeof packageJson.engines?.dsh === 'string' && packageJson.engines.dsh !== '',
+  'plugin/package.json must declare engines.dsh')
+assert.equal(rootPackageJson.engines?.dsh, packageJson.engines.dsh,
+  'root package.json engines.dsh must match plugin/package.json')
 assert.deepEqual(rootPackageJson.dsh, {
   bundle: { patch: './plugin/cordis.patch.yml' },
   client: packageJson.dsh.client,

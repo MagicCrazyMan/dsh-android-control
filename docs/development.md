@@ -121,9 +121,14 @@ cat ~/.dsh/android-control/state.json
 4. 需要发布时，再加一个发布提交：同时更新根 `package.json` 和 `plugin/package.json`
    的 `version`、同步 `plugin/client.js` 顶部的 `CLIENT_VERSION`
    （`tools/validate.mjs` 会校验三者一致）、
+   更新 `README.md` 的“当前版本”、
    由发布 agent 把 `CHANGELOG.md` 的 `## [未发布]` 改为 `## [X.Y.Z] - YYYY-MM-DD`
-   （并在顶部新建 `## [未发布]`），然后 `git tag -a vX.Y.Z -m "..."`；
-5. 删除功能分支（本地与远端）。
+   （并在顶部新建 `## [未发布]`）；
+5. 在仓库根先运行 `npm publish --dry-run` 检查打包内容（根清单不能是 `private`），
+   再运行 `npm publish` 发布到 npm，并用 `npm view dsh-android-control version`
+   确认线上版本；npm 凭证只放在用户级 `~/.npmrc` 或 `NODE_AUTH_TOKEN`，不要写进仓库；
+6. `git tag -a vX.Y.Z -m "..."` → `git push origin main --follow-tags`；
+7. 删除功能分支（本地与远端）。
 
 示例：
 
@@ -134,8 +139,12 @@ git switch main
 git merge --squash feat/panel-drag
 git commit -m "feat(panel): draggable mirror panel"
 # 发布
-$EDITOR package.json plugin/package.json CHANGELOG.md
+$EDITOR package.json plugin/package.json plugin/client.js README.md CHANGELOG.md
+node tools/validate.mjs
+npm publish --dry-run
 git commit -am "chore(release): v0.7.0"
+npm publish
+npm view dsh-android-control version
 git tag -a v0.7.0 -m "dsh-android-control 0.7.0"
 git push origin main --follow-tags
 git branch -d feat/panel-drag
@@ -152,7 +161,14 @@ git branch -d feat/panel-drag
 ## 发布到 profile
 
 仓库本身就是被 profile 链接的源目录，因此提交/切换分支后无需重新安装；
-重载插件即可（见上）。如果要安装到另一台机器的 profile，用
-`plugin_manager action=install_bundle target=<仓库绝对路径>`（或 GitHub 仓库地址
-`https://github.com/MagicCrazyMan/dsh-android-control`）；根目录的 `package.json`
-是指向 `plugin/` 的 bundle 清单，`target=<仓库绝对路径>/plugin` 也仍然有效。
+重载插件即可（见上）。如果要安装到另一台机器的 profile，优先用 npm 包名：
+
+```
+plugin_manager action=install_bundle target=dsh-android-control
+```
+
+从 npm 注册表按包名安装后，DSH 插件页会自动检测新版本并支持一键更新；也可以用
+`target=<仓库绝对路径>` 或 GitHub 仓库地址
+`https://github.com/MagicCrazyMan/dsh-android-control` 安装，但这些本地/GitHub URL
+安装不参与 npm 版本更新检查。根目录的 `package.json` 是 npm 包和指向 `plugin/` 的
+bundle 清单，`target=<仓库绝对路径>/plugin` 也仍然有效。
