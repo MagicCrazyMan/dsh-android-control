@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
      */
     const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
-    const CLIENT_VERSION = '0.19.0'
+    const CLIENT_VERSION = '0.19.1'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
     const ZOOM_KEY = 'dsh-android-control-zoom'
     /** Last device picked in the panel (adb serial / Wi-Fi endpoint). */
