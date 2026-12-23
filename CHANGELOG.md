@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [0.21.1] - 2026-12-23
+
 ### Fixed
 
 - **适配 DSH 0.4.0-alpha.1**：`engines.dsh` 扩为 `^0.3.0-rc.4 || ^0.4.0-alpha.1`（根 `package.json`
