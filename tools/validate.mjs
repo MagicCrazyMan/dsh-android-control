@@ -66,3 +66,13 @@ console.log('validated client icon matches plugin/icon.webp')
 const helperIcon = readFileSync(new URL('../helper/res/drawable-nodpi/ic_logo.webp', import.meta.url))
 assert.ok(helperIcon.equals(packagedIcon), 'helper/res/drawable-nodpi/ic_logo.webp must match plugin/icon.webp')
 console.log('validated helper icon matches plugin/icon.webp')
+
+// Windows Desktop marks the top caption row as a window-drag region. Keep the
+// floating geometry aware of the host-provided caption height so plugin
+// surfaces are confined below it instead of becoming unclickable drag area.
+assert.match(
+  clientSource,
+  /function windowsCaptionInset\(\)[^{]*\{[\s\S]*?data-windows-titlebar[\s\S]*?--dsh-windows-titlebar-height/,
+  'floating geometry must read the Windows caption inset from DSH',
+)
+console.log('validated floating geometry respects the Windows caption inset')

@@ -136,6 +136,15 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
 ### 客户端
 
 - 面板注册在 `shell.overlay`（`@deepseek-ai/dsh-client-ui-layout` 提供）。
+- Windows 桌面端的顶部标题栏（`html[data-windows-titlebar]`）由 DSH preload 画成
+  `-webkit-app-region: drag` 的窗口拖拽区（高度取 `--dsh-windows-titlebar-height`，
+  当前 40px），Electron 会吞掉该区域的指针事件，原生最小化/最大化/关闭按钮也在
+  这一带。`windowsCaptionInset()` 只在 Windows 标记存在且非 `data-fullscreen` 时
+  返回该高度；`clampPosition()`、`panelRectForAnchor()` 与
+  `detailsDefaultPosition()` 用它抬高可用视口的上边界（再加 8px 常规边距），因此
+  悬浮按钮与所有浮窗在拖动、初始摆放和保存位置恢复时都不会进入标题栏。普通浏览器
+  与 macOS 返回 0，行为不变；`Card` 的 `max-height` 也扣除该内缩，避免窗口较矮时
+  面板底部被挤出可用区域。
 - 用 `fetch` + `AbortController` 读 MJPEG；按 `FFD8 … FFD9` 切帧，转 Blob URL 显示。
   收起面板时 abort，服务端收到 `close` 后订阅者清零，采集停止。
 - 图标以 data URL 内联，避免额外请求；插件清单图标用 `icon.webp`。

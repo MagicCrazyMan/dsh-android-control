@@ -476,14 +476,29 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /** Keep a floating element fully inside the viewport. */
+    /**
+     * Height DSH Desktop reserves at the top of its Windows window for the
+     * native caption row. The preload marks the root with data-windows-titlebar
+     * and publishes the height in --dsh-windows-titlebar-height; native
+     * fullscreen hides the row. Browsers and other platforms return zero, so
+     * their floating geometry is unchanged.
+     */
+    function windowsCaptionInset() {
+      const root = document.documentElement
+      if (root === null || !root.hasAttribute('data-windows-titlebar') || root.hasAttribute('data-fullscreen')) return 0
+      const height = Number.parseFloat(root.style.getPropertyValue('--dsh-windows-titlebar-height'))
+      return Number.isFinite(height) && height > 0 ? height : 40
+    }
+
+    /** Keep a floating element fully inside the usable viewport. */
     function clampPosition(x, y, width, height) {
       const margin = 8
+      const minTop = windowsCaptionInset() + margin
       const maxX = Math.max(margin, window.innerWidth - width - margin)
-      const maxY = Math.max(margin, window.innerHeight - height - margin)
+      const maxY = Math.max(minTop, window.innerHeight - height - margin)
       return {
         x: Math.min(Math.max(margin, x), maxX),
-        y: Math.min(Math.max(margin, y), maxY),
+        y: Math.min(Math.max(minTop, y), maxY),
       }
     }
 
@@ -498,14 +513,15 @@ window.__ModuleLoader__.load({
       const size = 52
       const viewportWidth = window.innerWidth
       const viewportHeight = window.innerHeight
+      const minTop = windowsCaptionInset() + margin
       const horizontal = anchor.x + size / 2 <= viewportWidth / 2 ? 'left' : 'right'
       const rawLeft = horizontal === 'left' ? anchor.x : anchor.x + size - width
       const left = Math.min(Math.max(margin, rawLeft), Math.max(margin, viewportWidth - width - margin))
       const spaceBelow = viewportHeight - (anchor.y + size) - gap - margin
-      const spaceAbove = anchor.y - gap - margin
+      const spaceAbove = anchor.y - gap - minTop
       const below = spaceBelow >= height || spaceBelow >= spaceAbove
       const rawTop = below ? anchor.y + size + gap : anchor.y - gap - height
-      const top = Math.min(Math.max(margin, rawTop), Math.max(margin, viewportHeight - height - margin))
+      const top = Math.min(Math.max(minTop, rawTop), Math.max(minTop, viewportHeight - height - margin))
       return { left, top }
     }
 
@@ -533,9 +549,10 @@ window.__ModuleLoader__.load({
       const margin = 8
       const gap = 10
       if (panelBounds !== null && typeof panelBounds === 'object') {
+        const minTop = windowsCaptionInset() + margin
         const y = Math.min(
-          Math.max(margin, panelBounds.top),
-          Math.max(margin, window.innerHeight - height - margin),
+          Math.max(minTop, panelBounds.top),
+          Math.max(minTop, window.innerHeight - height - margin),
         )
         const left = panelBounds.left - width - gap
         if (left >= margin) return { x: left, y }
@@ -1552,7 +1569,10 @@ window.__ModuleLoader__.load({
       return h('div', {
         ...rest,
         className: `dsh-android-ui dsh-android-card${typeof className === 'string' && className !== '' ? ` ${className}` : ''}`,
-        style: { ...(style ?? {}) },
+        // Keep a tall window inside the usable viewport too: its top is held
+        // below the Windows caption row, so its height cap must subtract that
+        // inset from the bottom margin as well.
+        style: { maxHeight: `calc(100vh - ${windowsCaptionInset() + 16}px)`, ...(style ?? {}) },
       }, ...kids)
     }
 
@@ -3570,9 +3590,14 @@ window.__ModuleLoader__.load({
       const [mode, setMode] = React.useState(MODE.loading)
       const [secureWindow, setSecureWindow] = React.useState(false)
       const [zoom, setZoom] = React.useState(readStoredZoom)
-      const [anchor, setAnchor] = React.useState(() => readPosition(ANCHOR_POS_KEY) ?? {
-        x: window.innerWidth - 52 - 20,
-        y: window.innerHeight - 52 - 112,
+      const [anchor, setAnchor] = React.useState(() => {
+        const saved = readPosition(ANCHOR_POS_KEY) ?? {
+          x: window.innerWidth - 52 - 20,
+          y: window.innerHeight - 52 - 112,
+        }
+        // A stored anchor from an older session may predate the Windows caption
+        // inset; clamp it before the panel is laid out relative to the button.
+        return clampPosition(saved.x, saved.y, 52, 52)
       })
       const [panelPosition, setPanelPosition] = React.useState(null)
       const [versionHover, setVersionHover] = React.useState(false)
