@@ -58,6 +58,8 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
     let closed = false
     let alive = true
     let holding = false
+    /** Multi-touch pointer ids this connection has successfully put down. */
+    const rawPointers = new Set()
 
     const releaseHeldTouch = () => {
       if (!holding) return
@@ -70,6 +72,42 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
         }
       } catch {
         // Disconnect cleanup is best effort.
+      }
+    }
+
+    const releaseRawPointers = () => {
+      if (rawPointers.size === 0) return
+      const pointerIds = [...rawPointers]
+      rawPointers.clear()
+      if (typeof ops.touch !== 'function') return
+      try {
+        // One pointer per request: if one id is no longer active (e.g. a
+        // partially failed batch), it must not reject the whole cleanup.
+        for (const pointerId of pointerIds) {
+          const result = ops.touch({ events: [{ pointerId, action: 'up' }] })
+          if (result !== null && typeof result === 'object' && typeof result.catch === 'function') {
+            result.catch(() => {})
+          }
+        }
+      } catch {
+        // Disconnect cleanup is best effort.
+      }
+    }
+
+    const releaseTouches = () => {
+      releaseHeldTouch()
+      releaseRawPointers()
+    }
+
+    /** @param {Record<string, unknown>} params */
+    const trackTouchBatch = (params) => {
+      const events = params.events
+      if (!Array.isArray(events)) return
+      for (const event of events) {
+        if (event === null || typeof event !== 'object') continue
+        if (typeof event.pointerId !== 'number') continue
+        if (event.action === 'down') rawPointers.add(event.pointerId)
+        else if (event.action === 'up') rawPointers.delete(event.pointerId)
       }
     }
 
@@ -139,17 +177,27 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
           } else if (op === 'release') {
             holding = false
           }
+          if (op === 'touch') {
+            trackTouchBatch(params)
+            if (closed || socket.destroyed) releaseRawPointers()
+          }
           if (!hasId) return
           const payload = result !== null && typeof result === 'object' && !Array.isArray(result)
             ? result
             : { value: result }
           sendFrame({ id, ok: true, ...payload })
         } catch (error) {
+          const status = errorStatus(error)
+          if (op === 'touch' && status >= 500) {
+            // The host may have written part of the batch before failing.
+            trackTouchBatch(params)
+            releaseRawPointers()
+          }
           if (hasId) {
             sendFrame({
               id,
               ok: false,
-              status: errorStatus(error),
+              status,
               ...errorExtra(error),
               message: String(error?.message ?? error),
             })
@@ -233,7 +281,7 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
           }
           closed = true
           if (heartbeat !== null) clearInterval(heartbeat)
-          releaseHeldTouch()
+          releaseTouches()
           socket.end()
           return
         }
@@ -257,7 +305,7 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
     const cleanup = () => {
       closed = true
       if (heartbeat !== null) clearInterval(heartbeat)
-      releaseHeldTouch()
+      releaseTouches()
     }
     socket.on('close', cleanup)
     socket.on('error', cleanup)

@@ -107,6 +107,10 @@ window.__ModuleLoader__.load({
     const LONG_PRESS_HOLD_MS = 650
     /** Minimum interval between live-drag move frames. */
     const LIVE_MOVE_INTERVAL_MS = 28
+    /** Coalesce raw multi-touch moves to one batch per frame-ish interval. */
+    const MULTI_MOVE_INTERVAL_MS = 16
+    /** Simultaneous touch pointers accepted by scrcpy-server. */
+    const MAX_TOUCH_POINTERS = 10
     /** Coalesce high-rate wheel events into roughly one batch per frame. */
     const WHEEL_COALESCE_MS = 16
     /** Browser wheel units: one standard notch maps to one Android scroll unit. */
@@ -633,6 +637,24 @@ window.__ModuleLoader__.load({
         width,
         height,
       }
+    }
+
+    /**
+     * Per-page random prefix for protocol pointer ids. Combined with a slot
+     * in 0..9 this avoids collisions between tabs and reloads. scrcpy accepts
+     * a u64 pointer id; a uint32 prefix stays well inside JS safe integers.
+     */
+    function makeTouchPrefix() {
+      try {
+        if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+          const value = new Uint32Array(1)
+          crypto.getRandomValues(value)
+          return value[0]
+        }
+      } catch {
+        // Fall through to Math.random.
+      }
+      return Math.floor(Math.random() * 0x100000000)
     }
 
     /**
@@ -1339,6 +1361,7 @@ window.__ModuleLoader__.load({
 .dsh-android-gesture-line { stroke: var(--ac-accent); }
 .dsh-android-gesture-dot { fill: var(--ac-accent); }
 .dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }
+.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }
 .dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }
 .dsh-android-warn { color: var(--ac-warn); }
 .dsh-android-danger { color: var(--ac-danger); }
@@ -3563,6 +3586,7 @@ window.__ModuleLoader__.load({
       const [failed, setFailed] = React.useState(false)
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
+      const [multiPoints, setMultiPoints] = React.useState([])
       const [view, setView] = React.useState(WEB_CODECS ? VIEW.video : VIEW.image)
       const [soundOn, setSoundOn] = React.useState(false)
       const [soundNotice, setSoundNotice] = React.useState('')
@@ -5835,11 +5859,24 @@ window.__ModuleLoader__.load({
           timer: null,
           chain: Promise.resolve(),
           release: null,
+          holdWaiters: [],
         }
         liveDragRef.current = state
+        const notifyHoldWaiters = (ok) => {
+          const waiters = state.holdWaiters
+          state.holdWaiters = []
+          for (const waiter of waiters) {
+            try {
+              waiter(ok)
+            } catch {
+              // A waiter must never break the single-finger hold path.
+            }
+          }
+        }
         requestPanelOp('hold', { normalized: true, x: normalizedX, y: normalizedY }).then(
           () => {
             state.holdDone = true
+            notifyHoldWaiters(true)
             if (state.release !== null) {
               completeLiveRelease(state)
               return
@@ -5857,6 +5894,7 @@ window.__ModuleLoader__.load({
               state.holdFailed = true
               setStatus(`长按失败：${error.message}`)
             }
+            notifyHoldWaiters(false)
             if (state.release !== null) completeLiveRelease(state)
           },
         )
@@ -5908,13 +5946,554 @@ window.__ModuleLoader__.load({
 
       const gestureRef = React.useRef(null)
       const liveDragRef = React.useRef(null)
+      const multiRef = React.useRef(null)
+      const multiNonceRef = React.useRef(null)
+      const multiSeqRef = React.useRef(null)
 
-      const onPointerDown = React.useCallback((event) => {
+      const armSingleLongPress = (gesture) => {
+        if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
+          clearTimeout(gesture.longPressTimer)
+        }
+        gesture.longPressTimer = setTimeout(() => {
+          gesture.longPressTimer = null
+          if (gestureRef.current !== gesture || multiRef.current !== null) return
+          if (gesture.moved || gesture.longPressSent) return
+          gesture.longPressSent = true
+          beginLiveDrag(gesture.startNormX, gesture.startNormY, gesture.startX, gesture.startY)
+        }, LONG_PRESS_TRIGGER_MS)
+      }
+
+      const clearSingleLongPress = (gesture) => {
+        if (gesture !== null && gesture !== undefined
+          && gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
+          clearTimeout(gesture.longPressTimer)
+          gesture.longPressTimer = null
+        }
+      }
+
+      const syncMultiMarkers = (session) => {
+        if (session === null || session.closed) {
+          setMultiPoints([])
+          return
+        }
+        const points = []
+        for (const entry of session.pointers.values()) {
+          if (entry.lifted) continue
+          points.push({ id: entry.browserId, x: entry.localX, y: entry.localY })
+        }
+        setMultiPoints(points)
+      }
+
+      const closeMultiSession = (session, silent = false) => {
+        if (session === null || session.closed) return
+        session.closed = true
+        if (session.timer !== null) {
+          clearTimeout(session.timer)
+          session.timer = null
+        }
+        if (multiRef.current === session) multiRef.current = null
+        if (!silent) {
+          setMultiPoints([])
+          setGesture(null)
+        }
+      }
+
+      const applyRestoredGesture = (gesture) => {
+        if (gesture === null || gesture === undefined) {
+          gestureRef.current = null
+          return
+        }
+        gestureRef.current = gesture
+        clearSingleLongPress(gesture)
+        if (gesture.longPressSent !== true && gesture.moved !== true) armSingleLongPress(gesture)
+        if (gesture.moved === true) {
+          setGesture({
+            startX: gesture.startX,
+            startY: gesture.startY,
+            x: gesture.lastX ?? gesture.startX,
+            y: gesture.lastY ?? gesture.startY,
+          })
+        }
+      }
+
+      const finishMultiSession = (session) => {
+        if (session === null || session.closed) return
+        closeMultiSession(session)
+        session.pointers.clear()
+        gestureRef.current = null
+        setStatus('')
+      }
+
+      const restoreVirtualSingle = (session) => {
+        if (session === null || session.closed) return
+        const gesture = session.backup?.gesture ?? null
+        closeMultiSession(session)
+        session.pointers.clear()
+        applyRestoredGesture(gesture)
+        const live = liveDragRef.current
+        if (live !== null && live.active === true) setStatus(live.moved ? '拖动中…' : '长按中…')
+      }
+
+      /**
+       * Drop a multi-touch session and lift everything that may have reached
+       * the phone. `releaseEntries` covers an uncertain initial batch: each
+       * pointer is released separately so an unknown id cannot reject the
+       * whole cleanup batch.
+       */
+      const abortMultiSession = (session, options = {}) => {
+        if (session === null || session.closed) return
+        const {
+          message = '',
+          silent = false,
+          releaseEntries = [],
+          releaseVirtual = true,
+        } = options
+        const entries = [...session.pointers.values()]
+        closeMultiSession(session, silent)
+        session.pointers.clear()
+        gestureRef.current = null
+        const confirmed = []
+        const uncertain = []
+        for (const entry of entries) {
+          if (entry.virtual) continue
+          if (entry.down === true) {
+            confirmed.push({ pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y })
+            entry.down = false
+            entry.dirty = false
+          } else if (releaseEntries.includes(entry)) {
+            uncertain.push({ pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y })
+          }
+        }
+        if (panelChannel.isOpen()) {
+          if (confirmed.length > 0) panelChannel.trySend('touch', { events: confirmed })
+          for (const event of uncertain) panelChannel.trySend('touch', { events: [event] })
+        }
+        if (releaseVirtual) {
+          const live = liveDragRef.current
+          const virtual = entries.find(entry => entry.virtual === true && entry.lifted !== true)
+          if (virtual !== undefined && live !== null && live.active === true) {
+            endLiveDrag(
+              virtual.x,
+              virtual.y,
+              session.backup?.gesture?.startNormX ?? virtual.x,
+              session.backup?.gesture?.startNormY ?? virtual.y,
+              800,
+            )
+          }
+        }
+        if (!silent && message !== '') setStatus(message)
+      }
+
+      /** Restore the first pointer's single-finger path after a definite
+       *  rejection (nothing was injected for the multi-touch batch). */
+      const failInitialMulti = (session, message) => {
+        if (session === null || session.closed) return
+        const entries = [...session.pointers.values()]
+        const gesture = session.backup?.gesture ?? null
+        const first = gesture === null
+          ? undefined
+          : entries.find(entry => entry.browserId === gesture.pointerId)
+        closeMultiSession(session)
+        session.pointers.clear()
+        if (first !== undefined && first.lifted !== true) {
+          applyRestoredGesture(gesture)
+        } else {
+          gestureRef.current = null
+        }
+        if (message !== '') setStatus(message)
+      }
+
+      const flushMultiMoves = (session) => {
+        if (session === null || session.closed || multiRef.current !== session) return
+        const events = []
+        for (const entry of session.pointers.values()) {
+          if (entry.virtual || entry.lifted || entry.down !== true || entry.dirty !== true) continue
+          entry.dirty = false
+          events.push({ pointerId: entry.protocolId, action: 'move', x: entry.x, y: entry.y })
+        }
+        if (events.length === 0) return
+        if (!panelChannel.trySend('touch', { events })) {
+          abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+        }
+      }
+
+      const queueMultiFlush = (session) => {
+        if (session === null || session.closed || multiRef.current !== session || session.timer !== null) return
+        session.timer = setTimeout(() => {
+          session.timer = null
+          flushMultiMoves(session)
+        }, MULTI_MOVE_INTERVAL_MS)
+      }
+
+      const allocateMultiPointerId = (session) => {
+        if (session.pointers.size >= MAX_TOUCH_POINTERS) return null
+        if (multiNonceRef.current === null) multiNonceRef.current = makeTouchPrefix()
+        if (multiSeqRef.current === null) multiSeqRef.current = Math.floor(Math.random() * 0x100000)
+        const sequence = multiSeqRef.current
+        multiSeqRef.current = (sequence + 1) % 0x100000
+        // Prefix is uint32; shifting by 20 bits keeps ids within 2^52.
+        return multiNonceRef.current * 0x100000 + sequence
+      }
+
+      const newRawEntry = (session, browserId, x, y, localX, localY) => {
+        const protocolId = allocateMultiPointerId(session)
+        if (protocolId === null) return null
+        const entry = {
+          browserId,
+          protocolId,
+          virtual: false,
+          x,
+          y,
+          localX,
+          localY,
+          down: false,
+          downInFlight: false,
+          dirty: false,
+          lifted: false,
+        }
+        session.pointers.set(browserId, entry)
+        return entry
+      }
+
+      const sendPendingDowns = (session) => {
+        const batch = []
+        for (const entry of session.pointers.values()) {
+          if (entry.virtual || entry.lifted || entry.down === true || entry.downInFlight === true) continue
+          batch.push(entry)
+        }
+        if (batch.length === 0) return true
+        const events = batch.map(entry => ({
+          pointerId: entry.protocolId,
+          action: 'down',
+          x: entry.x,
+          y: entry.y,
+        }))
+        if (!panelChannel.trySend('touch', { events })) return false
+        for (const entry of batch) {
+          entry.down = true
+          entry.dirty = true
+        }
+        return true
+      }
+
+      const checkMultiAfterChange = (session) => {
+        if (session === null || session.closed || multiRef.current !== session) return
+        const entries = [...session.pointers.values()]
+        const active = entries.filter(entry => entry.lifted !== true)
+        const inFlight = entries.some(entry => entry.downInFlight === true)
+        if (session.phase === 'active') {
+          if (active.length === 0) {
+            finishMultiSession(session)
+          } else if (active.length === 1 && active[0].virtual) {
+            restoreVirtualSingle(session)
+          }
+          return
+        }
+        // waiting-hold / arming: the initial-down callback finishes the
+        // session when no active pointers remain and nothing is in flight.
+        if (active.length === 0) {
+          if (!inFlight) finishMultiSession(session)
+          return
+        }
+        if (active.length === 1 && active[0].virtual && !inFlight) {
+          restoreVirtualSingle(session)
+        }
+      }
+
+      const beginInitialDownloads = (session) => {
+        if (session === null || session.closed || multiRef.current !== session) return
+        const batch = []
+        for (const entry of session.pointers.values()) {
+          if (entry.virtual || entry.lifted || entry.down === true || entry.downInFlight === true) continue
+          batch.push(entry)
+        }
+        if (batch.length === 0) {
+          checkMultiAfterChange(session)
+          return
+        }
+        if (!panelChannel.isOpen()) {
+          failInitialMulti(session, '多点触控需要可用的面板 WebSocket')
+          return
+        }
+        session.phase = 'arming'
+        for (const entry of batch) entry.downInFlight = true
+        const events = batch.map(entry => ({
+          pointerId: entry.protocolId,
+          action: 'down',
+          x: entry.x,
+          y: entry.y,
+        }))
+        panelChannel.request('touch', { events }).then(
+          () => {
+            for (const entry of batch) entry.downInFlight = false
+            if (session.closed) {
+              // Cancelled/aborted while the batch was in flight: every
+              // pointer in it has now gone down on the phone.
+              if (panelChannel.isOpen()) {
+                panelChannel.trySend('touch', {
+                  events: batch.map(entry => ({
+                    pointerId: entry.protocolId,
+                    action: 'up',
+                    x: entry.x,
+                    y: entry.y,
+                  })),
+                })
+              }
+              return
+            }
+            const ups = []
+            for (const entry of batch) {
+              if (entry.lifted === true) {
+                ups.push({ pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y })
+                session.pointers.delete(entry.browserId)
+              } else {
+                entry.down = true
+                entry.dirty = true
+              }
+            }
+            if (ups.length > 0
+              && panelChannel.isOpen()
+              && !panelChannel.trySend('touch', { events: ups })) {
+              abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+              return
+            }
+            session.phase = 'active'
+            if (!sendPendingDowns(session)) {
+              abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+              return
+            }
+            syncMultiMarkers(session)
+            checkMultiAfterChange(session)
+            if (session.closed) return
+            setStatus('多点触控中…')
+            queueMultiFlush(session)
+          },
+          (error) => {
+            for (const entry of batch) entry.downInFlight = false
+            const definitive = error?.unsent === true || error?.status === 400 || error?.status === 409
+            if (session.closed) {
+              if (!definitive && panelChannel.isOpen()) {
+                for (const entry of batch) {
+                  panelChannel.trySend('touch', {
+                    events: [{ pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y }],
+                  })
+                }
+              }
+              return
+            }
+            if (definitive) {
+              failInitialMulti(session, '多点触控需要视频控制通道')
+            } else {
+              abortMultiSession(session, {
+                message: '多点触控失败，请重试',
+                releaseEntries: batch,
+              })
+            }
+          },
+        )
+      }
+
+      const addRawMultiEntry = (session, event, surface) => {
+        if (session.pointers.has(event.pointerId)) return false
+        const point = elementPoint(event, surface)
+        const x = Math.min(1, Math.max(0, point.x / point.width))
+        const y = Math.min(1, Math.max(0, point.y / point.height))
+        const entry = newRawEntry(session, event.pointerId, x, y, point.localX, point.localY)
+        if (entry === null) {
+          setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+          return false
+        }
+        syncMultiMarkers(session)
+        if (session.phase === 'active') {
+          if (!sendPendingDowns(session)) {
+            abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+            return false
+          }
+          queueMultiFlush(session)
+        }
+        return true
+      }
+
+      const moveMultiPointer = (event) => {
+        const session = multiRef.current
+        if (session === null || session.closed) return
+        const entry = session.pointers.get(event.pointerId)
+        if (entry === undefined || entry.lifted === true) return
+        const point = elementPoint(event, event.currentTarget)
+        const x = Math.min(1, Math.max(0, point.x / point.width))
+        const y = Math.min(1, Math.max(0, point.y / point.height))
+        entry.x = x
+        entry.y = y
+        entry.localX = point.localX
+        entry.localY = point.localY
+        const gesture = session.backup?.gesture
+        if (gesture !== null && gesture !== undefined && gesture.pointerId === entry.browserId) {
+          gesture.lastNormX = x
+          gesture.lastNormY = y
+          gesture.lastX = point.localX
+          gesture.lastY = point.localY
+          if (!gesture.moved && Math.hypot(point.localX - gesture.startX, point.localY - gesture.startY) > 8) {
+            gesture.moved = true
+            clearSingleLongPress(gesture)
+          }
+        }
+        if (entry.virtual) {
+          moveLiveDrag(x, y)
+        } else {
+          entry.dirty = true
+          if (entry.down === true) queueMultiFlush(session)
+        }
+        syncMultiMarkers(session)
+      }
+
+      const endMultiPointer = (event) => {
+        const session = multiRef.current
+        if (session === null || session.closed) return
+        const entry = session.pointers.get(event.pointerId)
+        if (entry === undefined || entry.lifted === true) return
+        const point = elementPoint(event, event.currentTarget)
+        entry.x = Math.min(1, Math.max(0, point.x / point.width))
+        entry.y = Math.min(1, Math.max(0, point.y / point.height))
+        entry.localX = point.localX
+        entry.localY = point.localY
+        entry.lifted = true
+        syncMultiMarkers(session)
+        if (entry.virtual) {
+          const gesture = session.backup?.gesture
+          endLiveDrag(
+            entry.x,
+            entry.y,
+            gesture?.startNormX ?? entry.x,
+            gesture?.startNormY ?? entry.y,
+            Math.max(200, Date.now() - (gesture?.time ?? Date.now())),
+          )
+          session.pointers.delete(entry.browserId)
+          if (session.phase !== 'active') {
+            abortMultiSession(session, { releaseVirtual: false })
+            return
+          }
+          checkMultiAfterChange(session)
+          return
+        }
+        if (entry.down === true) {
+          entry.dirty = false
+          entry.down = false
+          flushMultiMoves(session)
+          if (session.closed) return
+          const up = { pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y }
+          if (!panelChannel.trySend('touch', { events: [up] })) {
+            session.pointers.delete(entry.browserId)
+            abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+            return
+          }
+          session.pointers.delete(entry.browserId)
+          checkMultiAfterChange(session)
+          return
+        }
+        if (entry.downInFlight === true) return
+        session.pointers.delete(entry.browserId)
+        checkMultiAfterChange(session)
+      }
+
+      const onPointerDown = (event) => {
         if (!control) return
         // Side buttons are forwarded by the capture-phase mouse listener
         // below. Never let them also start a touch gesture.
         if (event.button === 3 || event.button === 4) return
         const surface = event.currentTarget
+        const activeMulti = multiRef.current
+        if (activeMulti !== null) {
+          if (activeMulti.closed) return
+          if (activeMulti.pointers.has(event.pointerId)) {
+            event.preventDefault()
+            return
+          }
+          try { surface.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+          addRawMultiEntry(activeMulti, event, surface)
+          event.preventDefault()
+          return
+        }
+        const existing = gestureRef.current
+        const live = liveDragRef.current
+        if (existing !== null || (live !== null && live.active === true)) {
+          event.preventDefault()
+          if (existing !== null && existing.pointerId === event.pointerId) return
+          if (view !== VIEW.video || !panelChannel.isOpen()) {
+            setStatus('多点触控需要视频流和可用的面板 WebSocket')
+            return
+          }
+          if (existing === null) {
+            setStatus('多点触控暂不可用')
+            return
+          }
+          if (live !== null && live.active === true
+            && (live.fallback || live.holdFailed || live.release !== null)) {
+            setStatus('多点触控需要视频控制通道')
+            return
+          }
+          try { surface.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+          const session = {
+            closed: false,
+            phase: live !== null && live.active === true && !live.holdDone ? 'waiting-hold' : 'arming',
+            pointers: new Map(),
+            backup: { gesture: existing, live: live !== null && live.active === true ? live : null },
+            timer: null,
+          }
+          const point = elementPoint(event, surface)
+          const x = Math.min(1, Math.max(0, point.x / point.width))
+          const y = Math.min(1, Math.max(0, point.y / point.height))
+          if (live !== null && live.active === true) {
+            session.pointers.set(existing.pointerId, {
+              browserId: existing.pointerId,
+              protocolId: null,
+              virtual: true,
+              x: live.lastX,
+              y: live.lastY,
+              localX: existing.lastX ?? existing.startX,
+              localY: existing.lastY ?? existing.startY,
+              down: true,
+              downInFlight: false,
+              dirty: false,
+              lifted: false,
+            })
+            if (newRawEntry(session, event.pointerId, x, y, point.localX, point.localY) === null) {
+              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+              return
+            }
+          } else {
+            newRawEntry(
+              session,
+              existing.pointerId,
+              existing.lastNormX ?? existing.startNormX,
+              existing.lastNormY ?? existing.startNormY,
+              existing.lastX ?? existing.startX,
+              existing.lastY ?? existing.startY,
+            )
+            if (newRawEntry(session, event.pointerId, x, y, point.localX, point.localY) === null) {
+              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+              return
+            }
+          }
+          clearSingleLongPress(existing)
+          multiRef.current = session
+          gestureRef.current = null
+          setGesture(null)
+          setMarker(null)
+          syncMultiMarkers(session)
+          if (session.phase === 'waiting-hold') {
+            live.holdWaiters.push((ok) => {
+              if (multiRef.current !== session || session.closed) return
+              if (!ok || live.active !== true || live.fallback || live.holdFailed || live.release !== null) {
+                failInitialMulti(session, live.fallback ? '多点触控需要视频控制通道' : '')
+                return
+              }
+              beginInitialDownloads(session)
+            })
+            return
+          }
+          beginInitialDownloads(session)
+          return
+        }
         const point = elementPoint(event, surface)
         gestureRef.current = {
           pointerId: event.pointerId,
@@ -5922,47 +6501,67 @@ window.__ModuleLoader__.load({
           startY: point.localY,
           startNormX: Math.min(1, Math.max(0, point.x / point.width)),
           startNormY: Math.min(1, Math.max(0, point.y / point.height)),
+          lastX: point.localX,
+          lastY: point.localY,
+          lastNormX: Math.min(1, Math.max(0, point.x / point.width)),
+          lastNormY: Math.min(1, Math.max(0, point.y / point.height)),
           time: Date.now(),
           moved: false,
         }
         surface.setPointerCapture?.(event.pointerId)
         setMarker(null)
         setGesture({ startX: point.localX, startY: point.localY, x: point.localX, y: point.localY })
-        const pending = gestureRef.current
-        pending.longPressTimer = setTimeout(() => {
-          const current = gestureRef.current
-          if (current === null || current.pointerId !== event.pointerId) return
-          if (current.moved || current.longPressSent) return
-          current.longPressSent = true
-          beginLiveDrag(current.startNormX, current.startNormY, current.startX, current.startY)
-        }, LONG_PRESS_TRIGGER_MS)
+        armSingleLongPress(gestureRef.current)
         event.preventDefault()
-      }, [beginLiveDrag, control])
+      }
 
-      const onPointerMove = React.useCallback((event) => {
+      const onPointerMove = (event) => {
+        const session = multiRef.current
+        if (session !== null) {
+          if (!session.closed) moveMultiPointer(event)
+          event.preventDefault()
+          return
+        }
         const gesture = gestureRef.current
-        if (gesture === null || gesture.pointerId !== event.pointerId) return
+        if (gesture === null) return
+        if (gesture.pointerId !== event.pointerId) {
+          event.preventDefault()
+          return
+        }
         const point = elementPoint(event, event.currentTarget)
+        const x = Math.min(1, Math.max(0, point.x / point.width))
+        const y = Math.min(1, Math.max(0, point.y / point.height))
+        gesture.lastNormX = x
+        gesture.lastNormY = y
+        gesture.lastX = point.localX
+        gesture.lastY = point.localY
         if (!gesture.moved && Math.hypot(point.localX - gesture.startX, point.localY - gesture.startY) > 8) {
           gesture.moved = true
-          if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
-            clearTimeout(gesture.longPressTimer)
-            gesture.longPressTimer = null
-          }
+          clearSingleLongPress(gesture)
         }
         if (gesture.moved) setGesture({ startX: gesture.startX, startY: gesture.startY, x: point.localX, y: point.localY })
         const live = liveDragRef.current
         if (live !== null && live.active === true) {
-          moveLiveDrag(Math.min(1, Math.max(0, point.x / point.width)), Math.min(1, Math.max(0, point.y / point.height)))
+          moveLiveDrag(x, y)
         }
         event.preventDefault()
-      }, [moveLiveDrag])
+      }
 
-      const onPointerUp = React.useCallback((event) => {
+      const onPointerUp = (event) => {
+        const session = multiRef.current
+        if (session !== null) {
+          if (!session.closed) endMultiPointer(event)
+          event.preventDefault()
+          return
+        }
         const gesture = gestureRef.current
+        if (gesture === null) return
+        if (gesture.pointerId !== event.pointerId) {
+          event.preventDefault()
+          return
+        }
         gestureRef.current = null
         setGesture(null)
-        if (gesture === null || gesture.pointerId !== event.pointerId) return
         if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
           clearTimeout(gesture.longPressTimer)
           gesture.longPressTimer = null
@@ -5984,18 +6583,86 @@ window.__ModuleLoader__.load({
           sendSwipe({ x: gesture.startNormX, y: gesture.startNormY }, { x: endX, y: endY }, durationMs)
         }
         event.preventDefault()
-      }, [endLiveDrag, sendSwipe, sendTap])
+      }
 
-      const onPointerCancel = React.useCallback(() => {
-        const gesture = gestureRef.current
-        if (gesture !== null && gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
-          clearTimeout(gesture.longPressTimer)
+      const onPointerCancel = (event) => {
+        const session = multiRef.current
+        if (session !== null) {
+          if (!session.closed) abortMultiSession(session, { message: '多点触控已取消' })
+          event.preventDefault()
+          return
         }
+        const gesture = gestureRef.current
+        if (gesture === null || gesture.pointerId !== event.pointerId) return
+        clearSingleLongPress(gesture)
         gestureRef.current = null
         setGesture(null)
         const live = liveDragRef.current
         if (live !== null && live.active === true) endLiveDrag(live.lastX, live.lastY, live.lastX, live.lastY, 800)
-      }, [endLiveDrag])
+      }
+
+      const onLostPointerCapture = (event) => {
+        const session = multiRef.current
+        if (session !== null) {
+          const entry = session.pointers.get(event.pointerId)
+          if (!session.closed && entry !== undefined && entry.lifted !== true) {
+            abortMultiSession(session, { message: '多点触控已取消' })
+          }
+          return
+        }
+        const gesture = gestureRef.current
+        if (gesture === null || gesture.pointerId !== event.pointerId) return
+        clearSingleLongPress(gesture)
+        gestureRef.current = null
+        setGesture(null)
+        const live = liveDragRef.current
+        if (live !== null && live.active === true) endLiveDrag(live.lastX, live.lastY, live.lastX, live.lastY, 800)
+      }
+
+      // A raw multi-touch gesture belongs to one mirror session. Leaving the
+      // view, switching device/stream, disabling control or closing the panel
+      // must lift every pointer instead of leaking it into the next screen.
+      React.useEffect(() => () => {
+        const session = multiRef.current
+        if (session !== null) abortMultiSession(session, { releaseVirtual: true })
+      }, [currentStreamKey])
+
+      React.useEffect(() => {
+        if (control) return
+        const session = multiRef.current
+        if (session !== null) abortMultiSession(session, { releaseVirtual: true })
+      }, [control])
+
+      React.useEffect(() => {
+        const release = () => {
+          const session = multiRef.current
+          if (session !== null) {
+            abortMultiSession(session, { message: '窗口失去焦点，多点触控已结束', releaseVirtual: true })
+          }
+        }
+        const onVisibility = () => {
+          if (document.visibilityState === 'hidden') release()
+        }
+        window.addEventListener('blur', release)
+        window.addEventListener('pagehide', release)
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => {
+          window.removeEventListener('blur', release)
+          window.removeEventListener('pagehide', release)
+          document.removeEventListener('visibilitychange', onVisibility)
+        }
+      }, [])
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        return panelChannel.subscribe(() => {
+          if (panelChannel.isOpen()) return
+          const session = multiRef.current
+          if (session !== null) {
+            abortMultiSession(session, { message: '面板连接断开，多点触控已结束', releaseVirtual: true })
+          }
+        })
+      }, [open])
 
       // Native wheel must be registered with passive: false so that handing a
       // scroll to the phone does not also scroll the Harness page. React's
@@ -6046,7 +6713,7 @@ window.__ModuleLoader__.load({
         const onWheel = (event) => {
           // Ctrl/Cmd+wheel is browser zoom (also delivered for trackpad pinch).
           if (event.ctrlKey || event.metaKey) return
-          if (gestureRef.current !== null || liveDragRef.current !== null) {
+          if (gestureRef.current !== null || liveDragRef.current !== null || multiRef.current !== null) {
             // A held pointer owns the control channel; drop the wheel instead
             // of mixing it into a live touch gesture.
             event.preventDefault()
@@ -6580,6 +7247,7 @@ window.__ModuleLoader__.load({
               onPointerMove: onPointerMove,
               onPointerUp: onPointerUp,
               onPointerCancel: onPointerCancel,
+              onLostPointerCapture: onLostPointerCapture,
               style: {
                 display: 'block',
                 width: '100%',
@@ -6598,6 +7266,7 @@ window.__ModuleLoader__.load({
                 onPointerMove: onPointerMove,
                 onPointerUp: onPointerUp,
                 onPointerCancel: onPointerCancel,
+                onLostPointerCapture: onLostPointerCapture,
                 draggable: false,
                 style: {
                   display: 'block',
@@ -6623,6 +7292,19 @@ window.__ModuleLoader__.load({
             }),
             h('circle', { className: 'dsh-android-gesture-dot', cx: gesture.startX, cy: gesture.startY, r: 5 }),
           ),
+          multiPoints.length === 0 ? null : multiPoints.map(point => h('span', {
+            key: `multi-${point.id}`,
+            className: 'dsh-android-marker dsh-android-touch-marker',
+            style: {
+              position: 'absolute',
+              left: point.x,
+              top: point.y,
+              width: 14,
+              height: 14,
+              marginLeft: -7,
+              marginTop: -7,
+            },
+          })),
           marker === null ? null : h('span', {
             className: 'dsh-android-marker',
             style: {
@@ -6692,7 +7374,7 @@ window.__ModuleLoader__.load({
             name: 'pointer',
             size: 14,
             active: control,
-            title: '回控：开启后，点击或拖动画面即可操作手机；视频流下支持鼠标滚轮，鼠标后退/前进侧键可发送手机返回/前进键',
+            title: '回控：开启后，点击或拖动画面即可操作手机；触屏设备在视频流下支持多指缩放/旋转，鼠标滚轮与后退/前进侧键可用',
             ariaLabel: '回控',
             onClick: () => setControl(value => !value),
           }),

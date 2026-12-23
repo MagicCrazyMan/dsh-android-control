@@ -113,8 +113,11 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
 
 - Apps with `FLAG_SECURE` (banking, DRM video, some password managers) capture as a black
   image; this cannot be bypassed without root.
-- Multi-touch (pinch zoom, two-finger rotate) is not available: `input` only sends
-  single-pointer gestures. Work around with double-tap zoom or in-app controls.
+- Multi-touch (pinch zoom, two-finger rotate) is not available through these
+  tools: `input` only sends single-pointer gestures. The web panel can inject it
+  over a live video scrcpy control channel from a touch-capable browser, but
+  agents still cannot send it through these tools. Work around with double-tap
+  zoom or in-app controls.
 - Screenshot and UI dumps see the current display only; split-screen and floating windows
   may report elements outside the visible area.
 - Text fields in some WebViews ignore broadcast input; tap the field, wait for the cursor,

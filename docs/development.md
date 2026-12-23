@@ -43,9 +43,9 @@ export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 node tools/smoke.mjs        # status + 截图 + UI dump（dump 不可用时记录跳过，不算失败）
 node tools/validate.mjs     # 11 个工具的 schema/定义校验
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
-node tools/channel-test.mjs # 面板 WebSocket 帧/lane/旧按键帧/断线 release 离线测试
-node tools/control-test.mjs # scrcpy SCROLL 编码与归一化滚动离线测试
-node tools/ops-test.mjs     # 共享操作层 mock 设备离线测试
+node tools/channel-test.mjs # 面板 WebSocket 帧/lane/旧按键帧/断线/多指清理离线测试
+node tools/control-test.mjs # scrcpy SCROLL/多指批量编码、上限与清理离线测试
+node tools/ops-test.mjs     # 共享操作层（含 touch 校验/回退）mock 设备离线测试
 node tools/stay-awake-test.mjs # 充电不休眠读写/回退 mock 测试
 node tools/encoder-test.mjs   # scrcpy list_encoders 解析与手机编码器探测离线测试
 node tools/audio-test.mjs     # 音频协议解析/WS 分帧/假 scrcpy 服务器集成离线测试

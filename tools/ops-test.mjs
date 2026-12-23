@@ -97,6 +97,67 @@ await assert.rejects(() => ops.scroll({ x: 0.5, y: 0.5, vScroll: 1 }), /control 
 assert.equal(shells.length, scrollShellCount, 'a failed control write must not become a swipe')
 scrcpy.control = null
 
+// Raw multi-touch: validation, no adb fallback, atomic error mapping.
+const shellsBeforeTouch = shells.length
+const touchDown = { pointerId: 42, action: 'down', x: 0.5, y: 0.5 }
+await assert.rejects(() => ops.touch(null), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [touchDown, ...Array.from({ length: 32 }, () => touchDown)] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [{ ...touchDown, action: 'cancel' }] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [{ ...touchDown, pointerId: -1 }] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [{ ...touchDown, pointerId: 1.5 }] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [{ pointerId: 42, action: 'down', x: 0.5 }] }), error => error.status === 400)
+await assert.rejects(() => ops.touch({ events: [{ ...touchDown, y: '0.5' }] }), error => error.status === 400)
+await assert.rejects(
+  () => ops.touch({ events: [touchDown] }),
+  error => error.status === 409 && /video control channel/.test(error.message),
+)
+assert.equal(shells.length, shellsBeforeTouch, 'touch must never fall back to adb')
+
+const touchCalls = []
+const touchScrollCalls = []
+const touchControl = {
+  ready: true,
+  holding: false,
+  hasActivePointers: false,
+  async touchNormalized(events) {
+    touchCalls.push(events)
+    return { count: events.length }
+  },
+  async scrollNormalized(...args) {
+    touchScrollCalls.push(args)
+  },
+}
+scrcpy.control = touchControl
+const touchResult = await ops.touch({ events: [{ pointerId: 42, action: 'down', x: 2, y: -1 }] })
+assert.equal(touchResult.ok, true)
+assert.equal(touchResult.via, 'scrcpy')
+assert.equal(touchResult.events, 1)
+assert.deepEqual(touchCalls.at(-1), [{ pointerId: 42, action: 'down', x: 1, y: 0 }])
+
+await ops.touch({ events: [{ pointerId: 42, action: 'up' }] })
+assert.deepEqual(touchCalls.at(-1), [{ pointerId: 42, action: 'up' }])
+
+touchControl.touchNormalized = async () => {
+  throw Object.assign(new Error('too many pointers (max 10)'), { status: 409 })
+}
+await assert.rejects(
+  () => ops.touch({ events: [touchDown] }),
+  error => error.status === 409 && /too many pointers/.test(error.message),
+)
+touchControl.touchNormalized = async () => { throw new Error('control write failed') }
+await assert.rejects(() => ops.touch({ events: [touchDown] }), error => error.status === 500)
+
+touchControl.hasActivePointers = true
+await assert.rejects(
+  () => ops.scroll({ x: 0.5, y: 0.5, vScroll: 1 }),
+  error => error.status === 409 && /touch gesture is active/.test(error.message),
+)
+assert.equal(touchScrollCalls.length, 0)
+touchControl.hasActivePointers = false
+assert.equal(shells.length, shellsBeforeTouch, 'touch/scroll errors must not inject adb input')
+scrcpy.control = null
+
 await assert.rejects(() => ops.text({}), error => error.status === 400 && error.message === 'nothing to send')
 const textResult = await ops.text({ text: 'abc' })
 assert.equal(textResult.ok, true)

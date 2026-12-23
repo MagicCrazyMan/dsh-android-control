@@ -26,6 +26,8 @@ const KEY_ACTION_UP = 1
 
 /** scrcpy's synthetic pointer ids (u64). */
 const POINTER_VIRTUAL_FINGER = 0xfffffffffffffffdn
+/** Pointers tracked by scrcpy-server v5.0.1 (PointersState.MAX_POINTERS). */
+const MAX_POINTERS = 10
 
 /** The server truncates text messages to 300 bytes. */
 const TEXT_CHUNK_BYTES = 300
@@ -41,6 +43,25 @@ function sleep(ms) {
 /** @param {number} value @param {number} min @param {number} max */
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value))
+}
+
+/** @param {unknown} value */
+function pointerIdOf(value) {
+  if (typeof value === 'bigint') {
+    if (value < 0n || value > 0xffffffffffffffffn) throw new Error('pointerId is out of range')
+    return value
+  }
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('pointerId must be a non-negative safe integer')
+  }
+  return BigInt(value)
+}
+
+/** @param {string} message */
+function touchStateError(message) {
+  const error = new Error(message)
+  error.status = 409
+  return error
 }
 
 /**
@@ -156,9 +177,13 @@ export class ScrcpyControl {
     /** Serializes gestures so move streams never interleave. */
     this.queue = Promise.resolve()
     this.lastGestureAt = 0
-    /** A finger is currently down (long-press → drag mode). */
-    this.holding = false
-    this.holdPoint = { x: 0, y: 0 }
+    /**
+     * Injected pointers keyed by protocol pointer id, storing their last
+     * video-frame coordinates. The virtual finger keeps the legacy single
+     * gesture id; multi-touch uses client-provided non-negative ids.
+     * @type {Map<bigint, { x: number, y: number }>}
+     */
+    this.pointers = new Map()
   }
 
   /** @param {import('node:net').Socket} socket @param {{ width: number, height: number }} screen */
@@ -175,20 +200,45 @@ export class ScrcpyControl {
     return this.socket !== null && this.socket.destroyed !== true && this.socket.writable !== false
   }
 
+  /** A virtual finger is down (long-press → drag mode). */
+  get holding() {
+    return this.pointers.has(POINTER_VIRTUAL_FINGER)
+  }
+
+  /** Any injected pointer is still down. */
+  get hasActivePointers() {
+    return this.pointers.size > 0
+  }
+
   detach() {
-    if (this.holding) {
-      try {
-        this.socket?.write(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, this.holdPoint.x, this.holdPoint.y, this.screen.width, this.screen.height, 0))
-      } catch {
-        // The socket is going away anyway.
-      }
-      this.holding = false
-    }
+    this.#releaseAllNow()
     if (this.socket !== null) {
       this.socket.removeAllListeners('data')
       this.socket.destroy()
       this.socket = null
     }
+  }
+
+  /**
+   * Lift every active pointer in insertion order. scrcpy-server turns each
+   * UP after the first into ACTION_POINTER_UP itself, and removes pointers
+   * only on ACTION_UP (never on ACTION_CANCEL).
+   */
+  #releaseAllNow() {
+    const active = [...this.pointers.entries()]
+    this.pointers.clear()
+    for (const [pointerId, point] of active) {
+      try {
+        this.socket?.write(encodeTouch(ACTION_UP, pointerId, point.x, point.y, this.screen.width, this.screen.height, 0))
+      } catch {
+        // The socket is going away anyway.
+      }
+    }
+  }
+
+  /** @returns {Error} */
+  #busyError() {
+    return new Error(this.holding ? 'a hold is active' : 'a touch gesture is active')
   }
 
   /** @param {Buffer} buffer */
@@ -222,8 +272,9 @@ export class ScrcpyControl {
    * @param {number} x @param {number} y
    */
   tap(x, y) {
-    if (this.holding) return Promise.reject(new Error('a hold is active'))
+    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
       await sleep(40)
@@ -238,7 +289,9 @@ export class ScrcpyControl {
    * @param {number} holdMs how long the finger stays down
    */
   longPress(x, y, holdMs = 650) {
+    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw this.#busyError()
       const point = this.#point(x, y)
       const hold = clamp(Math.round(holdMs), 250, 5000)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
@@ -269,10 +322,10 @@ export class ScrcpyControl {
   hold(x, y) {
     return this.#enqueue(async () => {
       if (this.holding) return
+      if (this.pointers.size > 0) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
-      this.holding = true
-      this.holdPoint = point
+      this.pointers.set(POINTER_VIRTUAL_FINGER, point)
       this.diag({ event: 'control-hold', x: point.x, y: point.y })
     })
   }
@@ -294,7 +347,7 @@ export class ScrcpyControl {
       if (!this.holding) return
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_MOVE, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
-      this.holdPoint = point
+      this.pointers.set(POINTER_VIRTUAL_FINGER, point)
     })
   }
 
@@ -313,9 +366,10 @@ export class ScrcpyControl {
   release(x, y) {
     return this.#enqueue(async () => {
       if (!this.holding) return
-      const point = x === undefined || y === undefined ? this.holdPoint : this.#point(x, y)
+      const last = this.pointers.get(POINTER_VIRTUAL_FINGER)
+      const point = x === undefined || y === undefined ? last : this.#point(x, y)
       this.#send(encodeTouch(ACTION_UP, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 0))
-      this.holding = false
+      this.pointers.delete(POINTER_VIRTUAL_FINGER)
       this.diag({ event: 'control-release', x: point.x, y: point.y })
     })
   }
@@ -344,7 +398,9 @@ export class ScrcpyControl {
    * @param {number} durationMs
    */
   swipe(from, to, durationMs) {
+    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw this.#busyError()
       const start = this.#point(from.x, from.y)
       const end = this.#point(to.x, to.y)
       const duration = clamp(Math.round(durationMs), 60, 2000)
@@ -361,6 +417,83 @@ export class ScrcpyControl {
         this.#send(encodeTouch(action, POINTER_VIRTUAL_FINGER, x, y, this.screen.width, this.screen.height, pressure))
       }
       this.diag({ event: 'control-swipe', from: start, to: end, duration })
+    })
+  }
+
+  /**
+   * Apply a normalized multi-touch batch atomically. Events use pointer ids
+   * chosen by the caller (non-negative, unique among active pointers) and
+   * actions down/move/up only. The whole batch is validated against a
+   * simulated pointer table before any frame is written.
+   * @param {Array<{ pointerId: number|bigint, action: 'down'|'move'|'up', x?: number, y?: number }>} events
+   */
+  touchNormalized(events) {
+    if (!Array.isArray(events) || events.length === 0) {
+      return Promise.reject(new Error('touch events must be a non-empty array'))
+    }
+    return this.#enqueue(async () => {
+      const simulated = new Map(this.pointers)
+      const plan = []
+      for (const event of events) {
+        if (event === null || typeof event !== 'object' || Array.isArray(event)) {
+          throw new Error('invalid touch event')
+        }
+        const action = event.action
+        if (action !== 'down' && action !== 'move' && action !== 'up') {
+          throw new Error(`invalid touch action "${String(action)}"`)
+        }
+        const pointerId = pointerIdOf(event.pointerId)
+        const current = simulated.get(pointerId)
+        const hasX = event.x !== undefined && event.x !== null
+        const hasY = event.y !== undefined && event.y !== null
+        if (hasX !== hasY) throw new Error('x and y must be provided together')
+        let point
+        if (action === 'up' && !hasX) {
+          if (current === undefined) throw touchStateError('pointer is not down')
+          point = current
+        } else {
+          if (typeof event.x !== 'number' || !Number.isFinite(event.x)
+            || typeof event.y !== 'number' || !Number.isFinite(event.y)) {
+            throw new Error('x and y must be finite numbers')
+          }
+          point = this.#point(
+            clamp(event.x, 0, 1) * (this.screen.width - 1),
+            clamp(event.y, 0, 1) * (this.screen.height - 1),
+          )
+        }
+        if (action === 'down') {
+          if (current !== undefined) throw touchStateError('pointer is already down')
+          if (simulated.size >= MAX_POINTERS) throw touchStateError(`too many pointers (max ${MAX_POINTERS})`)
+          simulated.set(pointerId, point)
+          plan.push({ action: ACTION_DOWN, pointerId, point, pressure: 1 })
+        } else if (action === 'move') {
+          if (current === undefined) throw touchStateError('pointer is not down')
+          simulated.set(pointerId, point)
+          plan.push({ action: ACTION_MOVE, pointerId, point, pressure: 1 })
+        } else {
+          if (current === undefined) throw touchStateError('pointer is not down')
+          simulated.delete(pointerId)
+          plan.push({ action: ACTION_UP, pointerId, point, pressure: 0 })
+        }
+      }
+      // Only start writing once the whole batch validated. Track applied
+      // frames individually so a socket failure cannot desynchronize state.
+      const applied = new Map(this.pointers)
+      for (const item of plan) {
+        this.#send(encodeTouch(
+          item.action,
+          item.pointerId,
+          item.point.x,
+          item.point.y,
+          this.screen.width,
+          this.screen.height,
+          item.pressure,
+        ))
+        if (item.action === ACTION_UP) applied.delete(item.pointerId)
+        else applied.set(item.pointerId, item.point)
+        this.pointers = applied
+      }
+      return { count: plan.length }
     })
   }
 
@@ -386,8 +519,9 @@ export class ScrcpyControl {
    * @param {number} [horizontal]
    */
   scroll(x, y, vertical, horizontal = 0) {
-    if (this.holding) return Promise.reject(new Error('a hold is active'))
+    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeScroll(point.x, point.y, this.screen.width, this.screen.height, horizontal, vertical))
     })

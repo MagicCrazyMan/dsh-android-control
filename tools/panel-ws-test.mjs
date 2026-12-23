@@ -51,6 +51,10 @@ const control = {
   async swipeNormalized(fx, fy, tx, ty, durationMs) {
     controlEvents.push({ op: 'swipe', fx, fy, tx, ty, durationMs })
   },
+  async touchNormalized(events) {
+    for (const event of events) controlEvents.push({ op: 'touch', ...event })
+    return { count: events.length }
+  },
   async scrollNormalized(x, y, vertical, horizontal) {
     controlEvents.push({ op: 'scroll', x, y, vertical, horizontal })
   },
@@ -409,6 +413,42 @@ assert.ok(
 )
 holdDelay = 0
 assert.equal((await cMulti.request(402, 'secure.get', {})).ok, true)
+
+// Multi-touch batches stay ordered over the input lane, and closing a
+// connection lifts only the raw pointers that connection left down.
+controlEvents.length = 0
+const cTouch = connectPanel(port)
+await cTouch.opened
+const touchDownReply = await cTouch.request(610, 'touch', {
+  events: [
+    { pointerId: 910, action: 'down', x: 0.25, y: 0.5 },
+    { pointerId: 911, action: 'down', x: 0.75, y: 0.5 },
+  ],
+})
+assert.equal(touchDownReply.ok, true)
+assert.equal(touchDownReply.via, 'scrcpy')
+cTouch.ws.send(JSON.stringify({
+  op: 'touch',
+  params: { events: [{ pointerId: 910, action: 'move', x: 0.3, y: 0.5 }] },
+}))
+const touchUpReply = await cTouch.request(611, 'touch', {
+  events: [{ pointerId: 911, action: 'up', x: 0.8, y: 0.5 }],
+})
+assert.equal(touchUpReply.ok, true)
+assert.deepEqual(
+  controlEvents.map(event => [event.pointerId, event.action]),
+  [[910, 'down'], [911, 'down'], [910, 'move'], [911, 'up']],
+)
+const touchClosed = new Promise(resolve => cTouch.ws.addEventListener('close', resolve))
+cTouch.ws.close()
+await touchClosed
+await waitUntil(() => controlEvents.some(event => event.op === 'touch'
+  && event.pointerId === 910 && event.action === 'up'))
+assert.equal(
+  controlEvents.filter(event => event.op === 'touch' && event.pointerId === 911 && event.action === 'up').length,
+  1,
+  'an explicitly lifted pointer must not be lifted again on close',
+)
 c1.ws.close()
 cMulti.ws.close()
 

@@ -395,6 +395,31 @@ adb 或手机，也不新增 WebSocket 字段：
   （含缩放/旋转），面板只需把归一化坐标乘以帧尺寸。
 - **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后
   UP（压力 1→0），指针 id 用 `-3`（scrcpy 的 virtual finger）。手势在宿主串行化。
+- **多指触控**：客户端为每个原始指针分配非负协议 id（随机页面前缀 + 页内单调序号，
+  避免标签页/重载之间撞 id），经面板 WebSocket 的 `touch` 操作把归一化
+  `down` / `move` / `up` 批次交给 `ScrcpyControl.touchNormalized`。协议只发送
+  `ACTION_DOWN(0)` / `MOVE(2)` / `UP(1)`（压力 1→0）：scrcpy-server 5.0.1 的
+  `PointersState` 最多跟踪 10 个指针（含 `-3` 虚拟手指），并在当前指针数 >1 时自行把
+  DOWN/UP 改为带 pointer index 的 `ACTION_POINTER_DOWN/UP`，宿主**不能**预编码
+  `POINTER_*`，也**不能**用 `ACTION_CANCEL`（服务端只在 `ACTION_UP` 时移除指针）。
+  整批先按模拟指针表校验再写 socket：重复 down、未知指针的 move/up、超过 10 个都拒绝
+  且不产生半批写入；写入中若 socket 异常，指针表按已写帧更新，通道关闭/控制 detach
+  时逐个补发 UP。批次与单指合成手势共用控制队列，单指合成手势进行中拒绝新的原生手势。
+  - 面板仅在视频流、回控开启且面板 WebSocket 打开时尝试多指；第二指按下才进入，第一指
+    尚未注入时一次批量下发全部活动指针，若第一指已是长按虚拟手指则只下发新指针。
+    初始批次确认前不发送 move；`400/409/未发出` 是确定未注入，恢复第一指的单指路径，
+    传输错误/500 结果不确定时只清理、不回退 adb，避免重复注入。图片流、无控制通道或
+    WebSocket 断开时忽略额外手指并保留单指回退。
+  - 多指期间 move 约每 16 ms 合并成一批（每个指针只发最新坐标），down/up 立即发送，
+    up 可省略坐标沿用最后位置、发 up 前先刷出待发 move；滚轮在任意活动指针期间被丢弃。
+    剩余最后一指保持原始 move/up，不追溯成单指点击/滑动；若剩下的是原长按虚拟手指，
+    额外指针全部抬起后恢复该次长按拖动。`pointercancel`、失去指针捕获、窗口失焦/
+    隐藏、切换画面/设备/编码、关闭回控、收起面板、组件卸载或 WebSocket 断开时释放在该
+    手势中的所有指针，不把残留手指带入下一次单指操作。
+  - 面板通道按 WebSocket 连接记录本连接成功下发的指针 id；断线时逐个补发 UP（单个
+    指针的拒绝不影响其他指针），只清理自己拥有的 id，不误放其他连接的手势；旧虚拟
+    手指仍由 `holding` 标记与 `release` 清理。普通鼠标/触控板不产生多个 Pointer Events，
+    所以多指只在触屏浏览器或 CDP 触摸模拟下可用；目标 App 是否消费手势由应用决定。
 - **长按拖拽**：`/android/hold` 建立按住（只发 DOWN 并保持）、`/android/move` 实时
   转发 MOVE、`/android/release` 在落点 UP；面板在按住 0.55 s 后进入该模式，直到抬手
   或指针取消（会话关闭时 `detach()` 会补发 UP，避免手指卡住）。没有控制通道时回退
@@ -424,7 +449,8 @@ adb 或手机，也不新增 WebSocket 字段：
   Options+ 或把侧键改成键盘快捷键）时无法接管；`KEYCODE_FORWARD` 是否产生前进效果由
   手机当前 App 决定。
 - **回退**：控制通道不可用时 `/android/tap|swipe` 自动回到 adb `input`；
-  `/android/scroll` **没有** adb 回退（`input roll` 是轨迹球，不是滚轮），直接返回 409。
+  `/android/scroll` **没有** adb 回退（`input roll` 是轨迹球，不是滚轮），直接返回 409；
+  `touch` 只走面板 WebSocket 且要求控制通道就绪，不提供 HTTP 路由或 adb 回退。
 - **文本输入**：面板输入条先 `POST /android/field` 读取焦点字段（`uiautomator dump`，
   可移动光标到末尾；若安装并启用了可选字段读取助手则优先通过它读取）并建立
   Host 侧会话；之后每次变化发送**完整目标文本 + 单调

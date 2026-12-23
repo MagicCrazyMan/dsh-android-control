@@ -46,6 +46,13 @@ The client half adds a floating button to the bottom-right of the Harness page
 (the artwork in `icon.webp`). Opening it streams the device screen; the
 **回控** switch turns clicks and drags on the mirror into phone input, and, in
 video mode, forwards mouse-wheel scrolling as native Android scroll events.
+On a touch-capable browser in video mode with the panel WebSocket open, a
+second touch pointer switches the mirror into raw multi-touch (pinch/rotate,
+up to 10 simultaneous pointers including a held virtual finger); moves are
+coalesced per frame and every pointer lifts independently. It is injected only
+through the scrcpy control channel over the WebSocket `touch` operation (no
+HTTP route, no adb fallback); image mode, a closed WebSocket, or a desktop
+mouse/trackpad ignores extra pointers and keeps the single-finger path.
 While **回控** is on, the mouse back/forward side buttons pressed over the
 mirror are sent as Android `KEYCODE_BACK`/`KEYCODE_FORWARD`, and the browser's
 own history navigation is suppressed. This relies on the browser delivering
@@ -233,7 +240,12 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   (Details) floating window (the mirror no longer changes that setting on its own).
   A scrcpy-server based mirror (phase 2) can turn the display off with
   `--turn-screen-off` while still capturing.
-- **Multi-touch** (pinch, two-finger rotate) is not available through `input`.
+- **Multi-touch** (pinch, two-finger rotate) is unavailable to the
+  `android_*` tools and adb `input`. The web panel can inject it over a live
+  video scrcpy control channel when a touch-capable browser supplies real
+  multi-pointer events (up to 10 fingers), but not over adb, image mode, or
+  with a desktop mouse/trackpad. Target apps must handle the gestures; agent
+  tools should work around with double-tap zoom or in-app controls.
 - A secure PIN/password cannot be dismissed from adb. A non-secure swipe lock is
   dismissed with `wm dismiss-keyguard`, and the plugin adds one swipe-up fallback
   for the boot charge-animation/lock window that ignores the dismiss command.

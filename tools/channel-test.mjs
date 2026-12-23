@@ -72,6 +72,10 @@ const ops = {
     calls.push(['hold'])
     return { ok: true }
   },
+  touch: async (params) => {
+    calls.push(['touch', params.events])
+    return { ok: true }
+  },
   release: async () => {
     calls.push(['release'])
     return { ok: true }
@@ -83,7 +87,7 @@ const ops = {
 }
 const handler = createPanelChannelHandler({
   ops,
-  lanes: { tap: 'input', key: 'input', input: 'input', hold: 'input', release: 'input', query: 'query' },
+  lanes: { tap: 'input', key: 'input', input: 'input', hold: 'input', touch: 'input', release: 'input', query: 'query' },
   heartbeatMs: 60,
 })
 const server = http.createServer((req, res) => {
@@ -168,6 +172,38 @@ while (!calls.some(call => call[0] === 'release') && Date.now() - releaseWaitSta
   await new Promise(resolve => setTimeout(resolve, 10))
 }
 assert.ok(calls.some(call => call[0] === 'release'))
+
+// Raw touch pointers are tracked per connection: closing an unrelated socket
+// must not lift them, while closing their owner must.
+const touchA = new WebSocket(`ws://127.0.0.1:${port}/android/panel.ws`)
+const touchB = new WebSocket(`ws://127.0.0.1:${port}/android/panel.ws`)
+await Promise.all([touchA, touchB].map(socket => new Promise((resolve, reject) => {
+  socket.onopen = resolve
+  socket.onerror = reject
+})))
+const touchAReplies = []
+touchA.onmessage = (event) => touchAReplies.push(JSON.parse(String(event.data)))
+touchA.send(JSON.stringify({
+  id: 9,
+  op: 'touch',
+  params: { events: [{ pointerId: 7, action: 'down', x: 0.5, y: 0.5 }] },
+}))
+while (!touchAReplies.some(message => message.id === 9)) await new Promise(resolve => setTimeout(resolve, 10))
+assert.equal(touchAReplies.find(message => message.id === 9).ok, true)
+touchB.close()
+await new Promise(resolve => setTimeout(resolve, 80))
+assert.equal(
+  calls.some(call => call[0] === 'touch' && call[1]?.some(event => event.action === 'up')),
+  false,
+)
+touchA.close()
+const touchReleaseStart = Date.now()
+while (!calls.some(call => call[0] === 'touch' && call[1]?.some(event => event.action === 'up'))) {
+  if (Date.now() - touchReleaseStart > 1000) throw new Error('owner close did not release raw touch pointers')
+  await new Promise(resolve => setTimeout(resolve, 10))
+}
+const released = calls.find(call => call[0] === 'touch' && call[1]?.some(event => event.action === 'up'))
+assert.deepEqual(released[1], [{ pointerId: 7, action: 'up' }])
 
 ws.close()
 await new Promise(resolve => server.close(resolve))

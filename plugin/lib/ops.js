@@ -54,6 +54,9 @@ const SAFE_KEYCODES = new Set([
 ])
 /** The panel's saved IME string is passed back to `ime set`; keep it shell-safe. */
 const SAFE_IME = /^[A-Za-z0-9_./-]+$/
+/** Raw multi-pointer batches accepted by the panel WebSocket. */
+const TOUCH_ACTIONS = new Set(['down', 'move', 'up'])
+const MAX_TOUCH_EVENTS = 32
 
 /**
  * Validate semantic modifier names and return them in a stable order.
@@ -119,6 +122,7 @@ export const OP_LANES = {
   hold: 'input',
   move: 'input',
   release: 'input',
+  touch: 'input',
   drag: 'input',
   wake: 'input',
   text: 'text',
@@ -384,12 +388,76 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     if (control === null || control.ready !== true) {
       throw new OpError(409, 'native scroll requires a video control channel')
     }
-    if (control.holding === true) {
-      throw new OpError(409, 'a hold is active')
+    if (control.hasActivePointers === true || control.holding === true) {
+      throw new OpError(409, control.holding === true ? 'a hold is active' : 'a touch gesture is active')
     }
     const point = controlPoint(body)
     await control.scrollNormalized(point.x, point.y, vertical, horizontal)
     return { ok: true, via: 'scrcpy' }
+  }
+
+  /**
+   * Apply normalized raw multi-pointer events over the scrcpy control
+   * channel. The batch is all-or-nothing before any socket write. This has no
+   * adb fallback (input cannot inject multiple pointers) and is intentionally
+   * exposed only over the panel WebSocket, never as an HTTP route.
+   * @param {Record<string, unknown>} [body]
+   */
+  const touch = async (body = {}) => {
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      throw new OpError(400, 'body must be an object')
+    }
+    const events = body.events
+    if (!Array.isArray(events) || events.length === 0) {
+      throw new OpError(400, 'events must be a non-empty array')
+    }
+    if (events.length > MAX_TOUCH_EVENTS) {
+      throw new OpError(400, `events must contain at most ${MAX_TOUCH_EVENTS} items`)
+    }
+    const normalized = []
+    for (const event of events) {
+      if (event === null || typeof event !== 'object' || Array.isArray(event)) {
+        throw new OpError(400, 'each touch event must be an object')
+      }
+      if (!TOUCH_ACTIONS.has(event.action)) {
+        throw new OpError(400, 'touch action must be down, move or up')
+      }
+      const pointerId = event.pointerId
+      if (typeof pointerId !== 'number' || !Number.isSafeInteger(pointerId) || pointerId < 0) {
+        throw new OpError(400, 'pointerId must be a non-negative safe integer')
+      }
+      const hasX = event.x !== undefined && event.x !== null
+      const hasY = event.y !== undefined && event.y !== null
+      if (hasX !== hasY) {
+        throw new OpError(400, 'x and y must be provided together')
+      }
+      if (!hasX) {
+        if (event.action !== 'up') throw new OpError(400, 'x and y are required for down and move')
+        normalized.push({ pointerId, action: event.action })
+        continue
+      }
+      if (typeof event.x !== 'number' || !Number.isFinite(event.x)
+        || typeof event.y !== 'number' || !Number.isFinite(event.y)) {
+        throw new OpError(400, 'x and y must be finite numbers')
+      }
+      normalized.push({
+        pointerId,
+        action: event.action,
+        x: clamp01(event.x),
+        y: clamp01(event.y),
+      })
+    }
+    const control = scrcpy.control
+    if (control === null || control.ready !== true || typeof control.touchNormalized !== 'function') {
+      throw new OpError(409, 'multi-touch requires a ready video control channel')
+    }
+    try {
+      await control.touchNormalized(normalized)
+    } catch (error) {
+      const status = Number(error?.status) === 409 ? 409 : 500
+      throw new OpError(status, String(error?.message ?? error))
+    }
+    return { ok: true, via: 'scrcpy', events: normalized.length }
   }
 
   /** @param {Record<string, unknown>} [body] */
@@ -763,6 +831,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     hold,
     move,
     release,
+    touch,
     drag,
     wake,
     text,
