@@ -60,6 +60,24 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
     let holding = false
     /** Multi-touch pointer ids this connection has successfully put down. */
     const rawPointers = new Set()
+    /** Mouse buttons this connection put down and must lift on disconnect. */
+    const mouseButtons = new Set()
+
+    function releaseMouseButtons() {
+      if (mouseButtons.size === 0) return
+      mouseButtons.clear()
+      if (typeof ops.mouse !== 'function') return
+      // Queue behind any still-running input operation; the control channel
+      // itself also serializes writes, but keeping the lane preserves order
+      // with a down that was in flight when the socket closed.
+      schedule('input', async () => {
+        try {
+          await ops.mouse({ action: 'release' })
+        } catch {
+          // Disconnect cleanup is best effort.
+        }
+      })
+    }
 
     const releaseHeldTouch = () => {
       if (!holding) return
@@ -97,6 +115,7 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
     const releaseTouches = () => {
       releaseHeldTouch()
       releaseRawPointers()
+      releaseMouseButtons()
     }
 
     /** @param {Record<string, unknown>} params */
@@ -176,6 +195,16 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
             }
           } else if (op === 'release') {
             holding = false
+          } else if (op === 'mouse') {
+            const action = params.action
+            if (action === 'down' && typeof params.button === 'string') {
+              mouseButtons.add(params.button)
+              if (closed || socket.destroyed) releaseMouseButtons()
+            } else if (action === 'up' && typeof params.button === 'string') {
+              mouseButtons.delete(params.button)
+            } else if (action === 'release') {
+              mouseButtons.clear()
+            }
           }
           if (op === 'touch') {
             trackTouchBatch(params)
@@ -192,6 +221,12 @@ export function createPanelChannelHandler({ ops, lanes = {}, heartbeatMs = HEART
             // The host may have written part of the batch before failing.
             trackTouchBatch(params)
             releaseRawPointers()
+          }
+          if (op === 'mouse' && params.action === 'down'
+            && typeof params.button === 'string' && status >= 500) {
+            // A failed down may still have reached the control socket.
+            mouseButtons.add(params.button)
+            if (closed) releaseMouseButtons()
           }
           if (hasId) {
             sendFrame({

@@ -44,6 +44,7 @@ const controller = {
   imeCache: null,
 }
 
+const mouseHeld = new Set()
 const control = {
   ready: true,
   async tapNormalized(x, y) { controlEvents.push({ op: 'tap', x, y }) },
@@ -57,6 +58,23 @@ const control = {
   },
   async scrollNormalized(x, y, vertical, horizontal) {
     controlEvents.push({ op: 'scroll', x, y, vertical, horizontal })
+  },
+  async mouseHoverNormalized(x, y) { controlEvents.push({ op: 'mouse-hover', x, y }) },
+  async mouseMoveNormalized(x, y) { controlEvents.push({ op: 'mouse-move', x, y }) },
+  async mouseDownNormalized(x, y, button) {
+    if (mouseHeld.has(button)) throw Object.assign(new Error('mouse button is already down'), { status: 409 })
+    mouseHeld.add(button)
+    controlEvents.push({ op: 'mouse-down', x, y, button })
+  },
+  async mouseUpNormalized(x, y, button) {
+    if (!mouseHeld.has(button)) throw Object.assign(new Error('mouse button is not down'), { status: 409 })
+    mouseHeld.delete(button)
+    controlEvents.push({ op: 'mouse-up', x, y, button })
+  },
+  async releaseMouse() {
+    if (mouseHeld.size === 0) return
+    mouseHeld.clear()
+    controlEvents.push({ op: 'mouse-release' })
   },
   async holdNormalized(x, y) {
     if (holdDelay > 0) await delay(holdDelay)
@@ -451,6 +469,33 @@ assert.equal(
 )
 c1.ws.close()
 cMulti.ws.close()
+
+// A mouse button left down by a closing connection is released through the
+// input lane, mirroring the touch cleanup above.
+controlEvents.length = 0
+const cMouse = connectPanel(port)
+await cMouse.opened
+assert.equal((await cMouse.request(620, 'mouse', { action: 'hover', x: 0.5, y: 0.5 })).ok, true)
+assert.equal(
+  (await cMouse.request(621, 'mouse', { action: 'down', x: 0.4, y: 0.6, button: 'left' })).ok,
+  true,
+)
+cMouse.ws.send(JSON.stringify({ op: 'mouse', params: { action: 'move', x: 0.45, y: 0.6 } }))
+assert.equal(
+  (await cMouse.request(622, 'mouse', { action: 'up', x: 0.45, y: 0.6, button: 'right' })).ok,
+  false,
+  'lifting a button that is not down must be rejected',
+)
+assert.equal(
+  (await cMouse.request(623, 'mouse', { action: 'down', x: 0.5, y: 0.6, button: 'right' })).ok,
+  true,
+)
+const mouseClosed = new Promise(resolve => cMouse.ws.addEventListener('close', resolve))
+cMouse.ws.close()
+await mouseClosed
+await waitUntil(() => controlEvents.some(event => event.op === 'mouse-release'))
+const mouseOps = controlEvents.filter(event => event.op.startsWith('mouse-')).map(event => event.op)
+assert.ok(mouseOps.indexOf('mouse-down') < mouseOps.indexOf('mouse-release'))
 
 // 5. Simulated 100 ms RTT: 20 fire-and-forget moves + release must cost about
 //    one round trip, not 20 sequential round trips, and must stay ordered.

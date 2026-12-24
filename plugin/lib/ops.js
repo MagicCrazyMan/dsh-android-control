@@ -11,6 +11,7 @@
 import { ADB_KEYBOARD_IME, ADB_KEYBOARD_PACKAGE, KEY_CODES } from './device.js'
 import { computeTextDelta } from './input.js'
 import { CLIPBOARD_TEXT_MAX_BYTES } from './control.js'
+import { UhidMouse } from './uhid-mouse.js'
 
 /** @param {number} ms */
 function delay(ms) {
@@ -58,6 +59,9 @@ const SAFE_IME = /^[A-Za-z0-9_./-]+$/
 /** Raw multi-pointer batches accepted by the panel WebSocket. */
 const TOUCH_ACTIONS = new Set(['down', 'move', 'up'])
 const MAX_TOUCH_EVENTS = 32
+/** Mouse gestures accepted by the panel WebSocket. */
+const MOUSE_ACTIONS = new Set(['enable', 'disable', 'hover', 'move', 'down', 'up', 'release'])
+const MOUSE_BUTTONS = new Set(['left', 'right', 'middle'])
 
 /**
  * Validate semantic modifier names and return them in a stable order.
@@ -120,6 +124,7 @@ export const OP_LANES = {
   tap: 'input',
   swipe: 'input',
   scroll: 'input',
+  mouse: 'input',
   hold: 'input',
   move: 'input',
   release: 'input',
@@ -148,6 +153,10 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
   const imeBackups = new Map()
   let imeCache = null
   let secureCache = null
+  /** Active panel mouse backend: { control, mode: 'uhid'|'sdk', uhid } */
+  let mouseBackend = null
+  /** Cached /dev/uhid access probe per adb serial. */
+  let uhidProbe = null
 
   /**
    * Apply one integral text edit. With the scrcpy control channel available
@@ -396,6 +405,163 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     }
     const point = controlPoint(body)
     await control.scrollNormalized(point.x, point.y, vertical, horizontal)
+    return { ok: true, via: 'scrcpy' }
+  }
+
+  const resetMouseBackend = () => {
+    if (mouseBackend?.uhid !== null && mouseBackend?.uhid !== undefined) {
+      try {
+        mouseBackend.uhid.disable()
+      } catch {
+        // Best effort; a closed stream removes the UHID devices itself.
+      }
+    }
+    mouseBackend = null
+  }
+
+  /** Shell users share the scrcpy-server process uid/context, so this probe
+   *  predicts whether UHID_CREATE will be permitted on the phone. */
+  const probeUhidAccess = async (serial) => {
+    if (uhidProbe !== null && uhidProbe.serial === serial) return uhidProbe.available
+    let available = false
+    try {
+      const output = await controller.shell(serial, 'exec 3<>/dev/uhid && echo ok || echo no')
+      available = String(output ?? '').trim().endsWith('ok')
+    } catch {
+      // A transient adb failure must not permanently pin the SDK fallback.
+      return false
+    }
+    uhidProbe = { serial, available }
+    return available
+  }
+
+  /**
+   * Pick the mouse backend for the current scrcpy control session. UHID is
+   * preferred when /dev/uhid is accessible; otherwise fall back to the SDK
+   * synthetic mouse (protocol id -1) so mouse mode still works.
+   * @param {import('./control.js').ScrcpyControl} control
+   * @returns {Promise<'uhid'|'sdk'>}
+   */
+  const enableMouseBackend = async (control) => {
+    if (mouseBackend !== null && mouseBackend.control === control) return mouseBackend.mode
+    if (mouseBackend !== null) resetMouseBackend()
+    const serial = scrcpy.session?.serial ?? (await controller.resolve()).serial
+    const available = await probeUhidAccess(serial)
+    if (!available) {
+      mouseBackend = { control, mode: 'sdk', uhid: null }
+      return 'sdk'
+    }
+    const natural = await controller.deviceSize(serial)
+    const getDisplaySize = () => {
+      const meta = scrcpy.meta
+      const naturalPortrait = natural.height >= natural.width
+      const framePortrait = meta !== null && meta !== undefined
+        && Number(meta.width) > 0 && Number(meta.height) > 0
+        ? meta.height >= meta.width
+        : naturalPortrait
+      return naturalPortrait === framePortrait
+        ? { width: natural.width, height: natural.height }
+        : { width: natural.height, height: natural.width }
+    }
+    const uhid = new UhidMouse({
+      control,
+      getDisplaySize,
+      logger,
+      diag: record => logger?.debug?.(`[android-control] ${JSON.stringify(record)}`),
+    })
+    try {
+      await uhid.enable()
+    } catch (error) {
+      try {
+        uhid.disable()
+      } catch {
+        // Best effort.
+      }
+      if (control.ready !== true) {
+        throw new OpError(409, 'scrcpy control channel closed while enabling the UHID mouse')
+      }
+      logger?.warn?.(`[android-control] UHID mouse unavailable, falling back to SDK mouse: ${String(error?.message ?? error)}`)
+      mouseBackend = { control, mode: 'sdk', uhid: null }
+      return 'sdk'
+    }
+    mouseBackend = { control, mode: 'uhid', uhid }
+    return 'uhid'
+  }
+
+  /**
+   * Drive the panel mouse. By default this uses a UHID virtual mouse (real
+   * Android cursor); when /dev/uhid is unavailable it falls back to scrcpy's
+   * SDK mouse (protocol pointer id -1). Both require a ready video control
+   * channel and have no adb fallback.
+   * @param {Record<string, unknown>} [body]
+   */
+  const mouse = async (body = {}) => {
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      throw new OpError(400, 'body must be an object')
+    }
+    const action = body.action
+    if (!MOUSE_ACTIONS.has(action)) {
+      throw new OpError(400, 'mouse action must be enable, disable, hover, move, down, up or release')
+    }
+    const button = body.button
+    if (action === 'down' || action === 'up') {
+      if (typeof button !== 'string' || !MOUSE_BUTTONS.has(button)) {
+        throw new OpError(400, 'mouse button must be left, right or middle')
+      }
+    } else if (button !== undefined && button !== null) {
+      throw new OpError(400, 'button is only valid for down and up')
+    }
+    const needsPoint = action === 'hover' || action === 'move' || action === 'down'
+    const allowsPoint = needsPoint || action === 'up'
+    if (allowsPoint) {
+      const hasX = body.x !== undefined && body.x !== null
+      const hasY = body.y !== undefined && body.y !== null
+      if (hasX !== hasY) throw new OpError(400, 'x and y must be provided together')
+      if (!hasX && needsPoint) throw new OpError(400, 'x and y are required for this mouse action')
+      if (hasX && (typeof body.x !== 'number' || !Number.isFinite(body.x)
+        || typeof body.y !== 'number' || !Number.isFinite(body.y))) {
+        throw new OpError(400, 'x and y must be finite numbers')
+      }
+    }
+    const control = scrcpy.control
+    if (control === null || control.ready !== true) {
+      throw new OpError(409, 'mouse input requires a ready video control channel')
+    }
+    const x = body.x === undefined || body.x === null ? undefined : clamp01(body.x)
+    const y = body.y === undefined || body.y === null ? undefined : clamp01(body.y)
+    try {
+      if (action === 'enable') {
+        return { ok: true, via: 'scrcpy', mode: await enableMouseBackend(control) }
+      }
+      if (action === 'disable') {
+        if (mouseBackend !== null) resetMouseBackend()
+        return { ok: true, via: 'scrcpy', mode: 'none' }
+      }
+      let mode
+      if (mouseBackend !== null && mouseBackend.control === control) {
+        mode = mouseBackend.mode
+      } else if (action === 'up' || action === 'release') {
+        // Release/cancel cleanup must never create UHID devices on its own.
+        return { ok: true, via: 'scrcpy' }
+      } else {
+        mode = await enableMouseBackend(control)
+      }
+      if (mode === 'uhid' && mouseBackend?.uhid) {
+        const uhid = mouseBackend.uhid
+        if (action === 'hover') await uhid.hoverTo(x, y)
+        else if (action === 'move') await uhid.move(x, y)
+        else if (action === 'down') await uhid.down(x, y, button)
+        else if (action === 'up') await uhid.up(x, y, button)
+        else uhid.release()
+      } else if (action === 'hover') await control.mouseHoverNormalized(x, y)
+      else if (action === 'move') await control.mouseMoveNormalized(x, y)
+      else if (action === 'down') await control.mouseDownNormalized(x, y, button)
+      else if (action === 'up') await control.mouseUpNormalized(x, y, button)
+      else await control.releaseMouse()
+    } catch (error) {
+      const status = Number(error?.status) === 409 ? 409 : 500
+      throw new OpError(status, String(error?.message ?? error))
+    }
     return { ok: true, via: 'scrcpy' }
   }
 
@@ -919,6 +1085,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     tap,
     swipe,
     scroll,
+    mouse,
     hold,
     move,
     release,

@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { ScrcpyControl, encodeScroll } from '../plugin/lib/control.js'
+import {
+  ScrcpyControl,
+  encodeScroll,
+  encodeUhidCreate,
+  encodeUhidInput,
+  encodeUhidDestroy,
+} from '../plugin/lib/control.js'
 
 // SCROLL wire layout of scrcpy-server v5.0.1:
 // type(1), x(4), y(4), screenW(2), screenH(2), hscroll(2), vscroll(2), buttons(4).
@@ -23,6 +29,31 @@ assert.equal(fractional.readInt16BE(15), -512)
 const bounds = encodeScroll(0, 0, 1080, 2400, 16, -16)
 assert.equal(bounds.readInt16BE(13), 32767)
 assert.equal(bounds.readInt16BE(15), -32767)
+
+// UHID frames of scrcpy-server v5.0.1:
+// CREATE type 12, id u16, vendor u16, product u16, name (u8 length + UTF-8),
+// report descriptor (u16 length + bytes);
+// INPUT type 13, id u16, size u16, report bytes; DESTROY type 14, id u16.
+const uhidDesc = Buffer.from([0x05, 0x01, 0x09, 0x02])
+const uhidCreate = encodeUhidCreate(7, 'dsh-mouse-7', uhidDesc, { vendorId: 0x1234, productId: 0x5678 })
+assert.equal(uhidCreate.readUInt8(0), 12)
+assert.equal(uhidCreate.readUInt16BE(1), 7)
+assert.equal(uhidCreate.readUInt16BE(3), 0x1234)
+assert.equal(uhidCreate.readUInt16BE(5), 0x5678)
+assert.equal(uhidCreate.readUInt8(7), 11)
+assert.equal(uhidCreate.subarray(8, 19).toString('utf8'), 'dsh-mouse-7')
+assert.equal(uhidCreate.readUInt16BE(19), 4)
+assert.deepEqual([...uhidCreate.subarray(21)], [...uhidDesc])
+assert.equal(uhidCreate.length, 1 + 2 + 2 + 2 + 1 + 11 + 2 + 4)
+const uhidInput = encodeUhidInput(7, Buffer.from([1, 0x34, 0x12, 0, 0, 0, 0]))
+assert.equal(uhidInput.readUInt8(0), 13)
+assert.equal(uhidInput.readUInt16BE(1), 7)
+assert.equal(uhidInput.readUInt16BE(3), 7)
+assert.equal(uhidInput.length, 12)
+const uhidDestroy = encodeUhidDestroy(7)
+assert.deepEqual([...uhidDestroy], [14, 0, 7])
+assert.throws(() => encodeUhidCreate(-1, 'x', uhidDesc), /u16/)
+assert.throws(() => encodeUhidInput(7, Buffer.alloc(4097)), /too large/)
 
 class FakeSocket extends EventEmitter {
   constructor() {
@@ -148,6 +179,100 @@ await assert.rejects(() => control.tapNormalized(0.2, 0.2), /hold is active/)
 await control.releaseNormalized(0.5, 0.5)
 assert.equal(control.hasActivePointers, false)
 
+// Mouse injection uses scrcpy's synthetic mouse pointer (protocol id -1) and
+// the actionButton/buttons fields of the touch message. Hover is
+// ACTION_HOVER_MOVE(7); the server keeps SOURCE_MOUSE for hover and any
+// non-primary button while mapping a primary-only press to touchscreen.
+function mouseFrame(buffer) {
+  assert.equal(buffer.length, 32)
+  assert.equal(buffer.readUInt8(0), 2)
+  return {
+    action: buffer.readUInt8(1),
+    pointerId: buffer.readBigUInt64BE(2),
+    x: buffer.readInt32BE(10),
+    y: buffer.readInt32BE(14),
+    pressure: buffer.readUInt16BE(22),
+    actionButton: buffer.readUInt32BE(24),
+    buttons: buffer.readUInt32BE(28),
+  }
+}
+
+const mouseStart = socket.writes.length
+await control.mouseHoverNormalized(0.5, 0.5)
+const hoverFrame = mouseFrame(socket.writes[mouseStart])
+assert.equal(hoverFrame.action, 7)
+assert.equal(hoverFrame.pointerId, 0xffffffffffffffffn)
+assert.equal(hoverFrame.x, 540)
+assert.equal(hoverFrame.y, 1200)
+assert.equal(hoverFrame.pressure, 65535)
+assert.equal(hoverFrame.actionButton, 0)
+assert.equal(hoverFrame.buttons, 0)
+assert.equal(control.hasActivePointers, false)
+
+const mouseDownStart = socket.writes.length
+await control.mouseDownNormalized(0.25, 0.5, 'left')
+const mouseDownFrame = mouseFrame(socket.writes[mouseDownStart])
+assert.equal(mouseDownFrame.action, 0)
+assert.equal(mouseDownFrame.pointerId, 0xffffffffffffffffn)
+assert.equal(mouseDownFrame.actionButton, 1)
+assert.equal(mouseDownFrame.buttons, 1)
+assert.equal(control.hasActivePointers, true)
+await assert.rejects(() => control.scrollNormalized(0.5, 0.5, 1), /mouse button is held/)
+await assert.rejects(() => control.tapNormalized(0.5, 0.5), /mouse button is held/)
+await assert.rejects(
+  () => control.touchNormalized([{ pointerId: 700, action: 'down', x: 0.5, y: 0.5 }]),
+  /mouse button is held/,
+)
+await assert.rejects(() => control.mouseHoverNormalized(0.5, 0.5), /mouse button is held/)
+
+await control.mouseMoveNormalized(0.75, 0.5)
+const mouseMoveFrame = mouseFrame(socket.writes.at(-1))
+assert.equal(mouseMoveFrame.action, 2)
+assert.equal(mouseMoveFrame.x, 809)
+assert.equal(mouseMoveFrame.actionButton, 0)
+assert.equal(mouseMoveFrame.buttons, 1)
+
+await control.mouseUpNormalized(undefined, undefined, 'left')
+const mouseUpFrame = mouseFrame(socket.writes.at(-1))
+assert.equal(mouseUpFrame.action, 1)
+assert.equal(mouseUpFrame.x, 809)
+assert.equal(mouseUpFrame.y, 1200)
+assert.equal(mouseUpFrame.pressure, 0)
+assert.equal(mouseUpFrame.actionButton, 1)
+assert.equal(mouseUpFrame.buttons, 0)
+assert.equal(control.hasActivePointers, false)
+
+// Secondary (right) and tertiary (middle) buttons keep their bit in
+// actionButton and the held-button mask; releasing one button lifts it alone.
+await control.mouseDownNormalized(0.5, 0.5, 'left')
+await control.mouseDownNormalized(0.5, 0.5, 'right')
+const chordFrame = mouseFrame(socket.writes.at(-1))
+assert.equal(chordFrame.actionButton, 2)
+assert.equal(chordFrame.buttons, 3)
+await control.mouseUpNormalized(0.5, 0.5, 'right')
+const chordUpFrame = mouseFrame(socket.writes.at(-1))
+assert.equal(chordUpFrame.actionButton, 2)
+assert.equal(chordUpFrame.buttons, 1)
+await control.releaseMouse()
+const releaseMouseFrame = mouseFrame(socket.writes.at(-1))
+assert.equal(releaseMouseFrame.action, 1)
+assert.equal(releaseMouseFrame.actionButton, 1)
+assert.equal(releaseMouseFrame.buttons, 0)
+assert.equal(control.hasActivePointers, false)
+
+await control.mouseDownNormalized(0.5, 0.5, 'middle')
+assert.equal(mouseFrame(socket.writes.at(-1)).actionButton, 4)
+await assert.rejects(() => control.mouseDownNormalized(0.5, 0.5, 'side'), /unknown mouse button/)
+await control.mouseUpNormalized(0.5, 0.5, 'middle')
+await assert.rejects(() => control.mouseUpNormalized(0.5, 0.5, 'middle'), /mouse button is not down/)
+
+// A live touch pointer blocks mouse injection (scrcpy-server cannot mix
+// pointer sources in one event).
+await control.touchNormalized([{ pointerId: 702, action: 'down', x: 0.5, y: 0.5 }])
+await assert.rejects(() => control.mouseDownNormalized(0.5, 0.5, 'left'), /touch gesture is active/)
+await assert.rejects(() => control.mouseHoverNormalized(0.5, 0.5), /touch gesture is active/)
+await control.touchNormalized([{ pointerId: 702, action: 'up' }])
+
 // Server limit: at most 10 active pointers.
 const ten = []
 for (let index = 0; index < 10; index += 1) {
@@ -170,4 +295,18 @@ const detachUps = socket.writes.slice(beforeDetach).map(touchFrame)
 assert.equal(detachUps.length, 10)
 assert.ok(detachUps.every(frame => frame.action === 1 && frame.pressure === 0))
 assert.deepEqual(new Set(detachUps.map(frame => frame.pointerId)), new Set(ten.map(item => BigInt(item.pointerId))))
+
+// Detach also lifts a held mouse button (a disconnect must not leave the
+// phone thinking a button is still pressed).
+const mouseSocket = new FakeSocket()
+const mouseControl = new ScrcpyControl()
+mouseControl.attach(mouseSocket, { width: 1080, height: 2400 })
+await mouseControl.mouseDownNormalized(0.5, 0.5, 'right')
+mouseControl.detach()
+const mouseDetachUp = mouseFrame(mouseSocket.writes.at(-1))
+assert.equal(mouseDetachUp.action, 1)
+assert.equal(mouseDetachUp.pointerId, 0xffffffffffffffffn)
+assert.equal(mouseDetachUp.actionButton, 2)
+assert.equal(mouseDetachUp.buttons, 0)
+assert.equal(mouseControl.hasActivePointers, false)
 console.log('control tests passed')

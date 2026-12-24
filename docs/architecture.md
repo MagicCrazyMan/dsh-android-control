@@ -393,6 +393,9 @@ adb 或手机，也不新增 WebSocket 字段：
   | TEXT | 5+N B | type, length u32, UTF-8（单条 ≤ 300 B） |
   | GET_CLIPBOARD | 2 B | type 8, copyKey u8（发送 0，不注入 COPY/CUT） |
   | SET_CLIPBOARD | 14+N B | type 9, sequence i64, paste u8（发送 0）, length u32, UTF-8 |
+  | UHID_CREATE | 11+N M | type 12, id u16, vendor u16, product u16, name（u8 长度 + UTF-8）, reportDesc（u16 长度 + 字节） |
+  | UHID_INPUT | 5+N B | type 13, id u16, size u16, HID report 字节 |
+  | UHID_DESTROY | 3 B | type 14, id u16 |
 - **坐标**：`screenW/H` 传视频帧尺寸，服务端用 `PositionMapper` 映射到设备显示
   （含缩放/旋转），面板只需把归一化坐标乘以帧尺寸。
 - **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后
@@ -422,6 +425,34 @@ adb 或手机，也不新增 WebSocket 字段：
     指针的拒绝不影响其他指针），只清理自己拥有的 id，不误放其他连接的手势；旧虚拟
     手指仍由 `holding` 标记与 `release` 清理。普通鼠标/触控板不产生多个 Pointer Events，
     所以多指只在触屏浏览器或 CDP 触摸模拟下可用；目标 App 是否消费手势由应用决定。
+- **鼠标（UHID 虚拟鼠标，SDK 回退）**：`ops.mouse({ action: 'enable' })` 先以
+  `exec 3<>/dev/uhid` 检查手机 shell 能否打开 UHID（结果按 adb serial 缓存），可用时创建
+  `plugin/lib/uhid-mouse.js` 的 `UhidMouse`，否则进入 SDK 回退并在响应中返回
+  `mode: 'uhid' | 'sdk'`。**UHID 路径**通过 `UHID_CREATE` 注册 7 个 16 位相对位移的
+  HID 鼠标：6 个仅用于悬停、1 个用于按键/拖动，名称 `dsh-mouse-1..7`，使用
+  `hid-generic` 可识别的 Mouse/Button/REL_X/REL_Y/Wheel/AC Pan 报告描述符。Android 的
+  `CursorInputMapper` 对每只设备单独做指针加速，且 `VelocityTracker` 在 40 ms 无移动后
+  清空状态；因此宿主以 6 只悬停设备轮换发送（全局最小间隔 16 ms，按设备空闲 ≥50 ms
+  选下一只，实际约 50 Hz/每只 ≥100 ms），每次发送 `目标 - 已跟踪光标` 的 16 位相对位移，
+  由于每次都是该设备的单个新样本，Android 按 scale=1 处理，等价于绝对定位。启用后先向
+  设备 1 发送 `(-32767,-32767)` 把指针夹到 (0,0) 并令 `cursor=(0,0)`；`down()` 先用空闲
+  悬停设备精确对齐到点击坐标，再由按键设备发送仅含按键状态变化的报告；`move()` 在按键
+  按住时改由按键设备发送 50 ms 节流的位移，`up()` 先把最终目标以按住状态补齐（必要时
+  sleep 到 50 ms 间隔）再释放按键。`release` 抬起全部按键并清理定时器；`disable` 销毁
+  7 个设备。旋转/显示尺寸变化由 `scrcpy.meta` 与自然分辨率推断，检测到变化时先释放按键、
+  向下一只悬停设备发送夹紧位移并等待 55 ms 让所有 tracker 清空，再按新尺寸继续。
+  已知边界：极端链路抖动若把同一设备两次报告压缩到 40 ms 内，Android 会加速该次位移，
+  造成偏移，直到重新启用或旋转校准；拖动更新率为 ~20 Hz。**SDK 回退路径**保留原有
+  `mouseHoverNormalized` 等实现（协议 pointer id `-1`、`actionButton`/`buttons`；服务端
+  仅 hover 与非主键按 `SOURCE_MOUSE`，仅左键按触摸屏注入）。`mouse` 操作（仅面板
+  WebSocket，无 HTTP 路由与 adb 回退）接受
+  `enable` / `disable` / `hover` / `move` / `down` / `up` / `release`，down/up 的
+  `button` 为 `left` / `right` / `middle`，up 可省略坐标沿用最后位置；未先调用 enable
+  时首个鼠标操作会隐式启用。`ScrcpyControl` 新增 `encodeUhidCreate/Input/Destroy` 与
+  `uhidCreate/uhidInput/uhidDestroy`（直接写控制 socket，不进入触摸串行队列；UHID 与
+  SDK 鼠标都是 `mouse` 操作独占的路径）。面板连接断开时 `channel.js` 仍按该连接下发的
+  按键调用 `mouse(release)`，若 down 在途时断开则在其返回后补发；控制 session 更换时
+  `ops` 会丢弃旧 backend（旧服务端进程退出会一并移除 UHID 设备）。
 - **长按拖拽**：`/android/hold` 建立按住（只发 DOWN 并保持）、`/android/move` 实时
   转发 MOVE、`/android/release` 在落点 UP；面板在按住 0.55 s 后进入该模式，直到抬手
   或指针取消（会话关闭时 `detach()` 会补发 UP，避免手指卡住）。没有控制通道时回退
@@ -585,7 +616,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 ### 面板 WebSocket 通道（P1–P3）
 
 - **共享操作层**：`plugin/lib/ops.js` 提供 `createOps()`，把 `key`、`tap`、`swipe`、
-  `hold`、`move`、`release`、`drag`、`wake`、`text`、`input`、`field.prepare`、
+  `mouse`、`hold`、`move`、`release`、`drag`、`wake`、`text`、`input`、`field.prepare`、
   `field.read`、`ime.get`、`ime.set`、`secure.get`、`clipboard.read`、`clipboard.write`
   从 HTTP handler 中抽出；HTTP 路由
   与 WebSocket 分发共用同一套校验、锁、scrcpy/adb 回退和响应形状。失败抛 `OpError`
@@ -600,7 +631,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   `{error}`）。无 `op` 的旧按键帧 `{keycode, modifiers, repeat}` 仍按 `key` 处理，
   成功不回包，保持现有捕获模式客户端兼容。
 - **分发 lane**：`OP_LANES` 定义三条保序 FIFO 链：
-  `input`（`key`/`tap`/`swipe`/`hold`/`move`/`release`/`drag`/`wake`）、
+  `input`（`key`/`tap`/`swipe`/`mouse`/`hold`/`move`/`release`/`touch`/`drag`/`wake`）、
   `text`（`text`/`input`）、`clipboard`（`clipboard.read`/`clipboard.write`）；
   `field.*`/`ime.*`/`secure.get` 等查询操作不进入链，
   各自独立分发。同一 lane 内严格保序，不同 lane 与查询之间并发；慢的
@@ -612,7 +643,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   `channel.js` 每 30 s 发送 ping，收不到 pong 时销毁连接，并处理协议错误与 close。
 - **断线清理**：`channel.js` 记录本连接是否处于 `hold` 状态；socket 关闭/出错/对端
   半关闭（`end`，覆盖客户端异常断开未发 close 帧的情况）或 hold 在途期间断开时会调用
-  `ops.release()` 补发抬起事件，避免手机手指卡住。
+  `ops.release()` 补发抬起事件，避免手机手指卡住。连接还记录本连接成功按下的鼠标按钮
+  （down 结果不确定时也计入），关闭/出错时在 input lane 调用 `ops.mouse({ action: 'release' })`
+  抬起全部鼠标按键；down 在途期间断开则在其返回到达后立即补发。
 - **客户端接入（P3）**：`client.js` 模块级 `panelChannel` 维护页面内唯一连接：
   AndroidMirror 面板打开与虚拟键盘窗口打开各 retain 一次，全部关闭时 release 并断开；
   请求带递增 `id` 关联响应，60 s 超时；断开后 300 ms 起指数退避重连（上限 5 s）。
@@ -628,6 +661,26 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   监听；回控关闭、图片流、指针不在画面上都不拦截页面滚动。`Ctrl/Cmd+滚轮` 不处理，
   保留浏览器缩放；指针按住或长按拖动进行中丢弃滚轮，避免与触摸手势并发。发送复用
   `requestPanelOp('scroll')`，面板 WebSocket 不可用时仍走匹配的 HTTP 路由。
+- **输入模式与鼠标路由**：面板保存 `localStorage['dsh-android-control-input-mode']`，
+  取值 `auto`（默认，缺省/非法值都回到它）、`touch`、`mouse`。回控按钮短按仍切换回控
+  开关；长按 500 ms（或右键/键盘上下文菜单键）打开固定的模式弹窗，弹窗按当前
+  `matchMedia`/`navigator.maxTouchPoints` 显示设备输入能力，并显示最近一次
+  `PointerEvent.pointerType` 归类；点击弹窗外或 Esc 关闭。自动模式按每个
+  pointerdown/pointermove 的 `pointerType` 路由（`mouse`→鼠标，`touch`/`pen`→触摸），
+  没有 `pointerType` 时才用媒体查询回退；混合设备因此可逐事件区分。鼠标路径要求
+  `control` 开启、视频流、`frameReady` 且面板 WebSocket 打开，否则左键回退触摸路径、
+  右键/中键提示不可用。客户端在首次进入鼠标路径（首次悬停或按下）前发送带 `id` 的
+  `mouse enable`，Host 返回
+  `mode: 'uhid' | 'sdk'`；回退到 SDK 时状态栏提示一次。随后 `hover` 与拖动 `move` 以
+  不带 `id` 的 `mouse` 帧发送（分别约 20 ms / 16 ms 合并，只保留最新坐标），down/up 带
+  `id` 等待结果，按钮由客户端的 `Set` 追踪并可同时按下；Host 的 UHID 后端再把悬停以
+  约 50 Hz 轮换到多只虚拟鼠标、拖动限制到约 20 Hz。`pointercancel`、失去捕获、切模式、
+  关闭回控、切换画面/流、失焦/隐藏、收起面板、卸载或面板 WebSocket 断开时发送
+  `release`/`disable` 并清理本地状态；切到触摸模式、关闭回控、切换画面/流、关闭面板、
+  卸载或 WebSocket 断开时同时发送 `mouse disable` 销毁 UHID 设备。自动模式下鼠标后端
+  一旦启用会保持到上述清理时机，避免触摸/鼠标混合使用时反复重建。自动/鼠标模式在视口
+  上拦截右键 `contextmenu` 与中键 `mousedown` 默认动作，触摸模式保留浏览器默认。输入
+  模式只影响面板指针事件，Agent 工具与侧键映射不变。
 - **其它面板操作**：`tap`/`swipe`/`scroll`/`key`/`text`/`input`/`wake`/`ime.get`/`ime.set`/
   `field.prepare`/`field.read`/`secure.get` 均经 `requestPanelOp()` 迁移；输入同步继续
   使用 revision + needResync 语义（`needResync` 通过 WS 错误帧的 `body` 传递）。
@@ -639,7 +692,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   模拟 RTT（50 ms 单向延迟代理）下，20 个不带 id 的 move + release 约 103 ms 完成
   （逐帧等待响应约 2000 ms），服务端处理顺序仍为 hold → move×20 → release。
   另用真实 OnePlus 8T 通过本地 WebSocket 对 `secure.get`、`ime.get`、`field.read`
-  做过只读验证。浏览器端仍建议按以下清单手动确认：重载插件并 Ctrl+F5 后 WS 返回 101、
+  做过只读验证；`control-test` 覆盖 UHID_CREATE/INPUT/DESTROY 帧编码，`ops-test` 用假
+  UHID 控制通道覆盖 enable/hover/down/drag/up/disable 与 `/dev/uhid` 不可用时的 SDK
+  回退。浏览器端仍建议按以下清单手动确认：重载插件并 Ctrl+F5 后 WS 返回 101、
   长按拖拽与 swipe 跟手、滚轮只驱动手机而主机页面不滚、虚拟键盘/捕获/输入条同步正常、
   断开后自动重连并回退 HTTP。`tools/control-test.mjs` 另校验 SCROLL 的 21 字节编码、
   小数/边界轴值和归一化坐标。

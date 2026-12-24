@@ -153,6 +153,77 @@ window.__ModuleLoader__.load({
     /** Panel view modes: `video` = WebCodecs H.264/H.265, `image` = MJPEG stills. */
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
     const VIEW_LABEL = Object.freeze({ video: '视频流', image: '图片流' })
+    /** Panel input modes; stored as the user's manual preference. */
+    const INPUT_MODE = Object.freeze({ auto: 'auto', touch: 'touch', mouse: 'mouse' })
+    const INPUT_MODE_KEY = 'dsh-android-control-input-mode'
+    const INPUT_MODE_ORDER = Object.freeze([INPUT_MODE.auto, INPUT_MODE.touch, INPUT_MODE.mouse])
+    const INPUT_MODE_LABEL = Object.freeze({ auto: '自动识别', touch: '触摸', mouse: '鼠标' })
+    const INPUT_MODE_DESC = Object.freeze({
+      auto: '按当前指针类型自动切换',
+      touch: '触屏手势：点击、拖动、长按、多指',
+      mouse: '系统光标、左右中键与滚轮（需要视频流）',
+    })
+    /** Long press on the control button opens the mode menu. */
+    const INPUT_MODE_LONG_PRESS_MS = 500
+    /** Coalesce high-rate mouse motion to about one frame. */
+    const MOUSE_MOVE_INTERVAL_MS = 16
+    const MOUSE_HOVER_INTERVAL_MS = 20
+    /** MouseEvent.button → Android mouse button name. */
+    const MOUSE_BUTTON_NAMES = Object.freeze({ 0: 'left', 1: 'middle', 2: 'right' })
+
+    function readStoredInputMode() {
+      try {
+        const value = window.localStorage.getItem(INPUT_MODE_KEY)
+        return value === 'touch' || value === 'mouse' ? value : INPUT_MODE.auto
+      } catch {
+        return INPUT_MODE.auto
+      }
+    }
+
+    function storeInputMode(mode) {
+      try { window.localStorage.setItem(INPUT_MODE_KEY, String(mode)) } catch { /* private mode */ }
+    }
+
+    function mediaMatches(query) {
+      try {
+        return typeof window.matchMedia === 'function' && window.matchMedia(query).matches === true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Hardware input capabilities for the mode-menu hint and the fallback for
+     * events without a pointerType. Hybrid devices report touch and mouse
+     * together; actual gestures are still routed by PointerEvent.pointerType.
+     */
+    function detectInputCapabilities() {
+      const rawTouchPoints = typeof navigator === 'object' && navigator !== null ? Number(navigator.maxTouchPoints) : 0
+      const maxTouchPoints = Number.isFinite(rawTouchPoints) && rawTouchPoints > 0 ? rawTouchPoints : 0
+      const anyFine = mediaMatches('(any-pointer: fine)')
+      const anyCoarse = mediaMatches('(any-pointer: coarse)')
+      const primaryFine = mediaMatches('(pointer: fine)')
+      const primaryCoarse = mediaMatches('(pointer: coarse)')
+      const hover = mediaMatches('(any-hover: hover)')
+      const touch = maxTouchPoints > 0 || anyCoarse
+      const mouse = anyFine || primaryFine || !touch
+      const primary = primaryFine ? 'mouse' : primaryCoarse ? 'touch' : 'unknown'
+      return { touch, mouse, maxTouchPoints, primary, hover }
+    }
+
+    function inputCapabilitySummary(caps) {
+      if (caps.touch && caps.mouse) return '触摸 + 鼠标（可同时使用）'
+      if (caps.touch) return '触摸设备'
+      if (caps.mouse) return '鼠标设备'
+      return '未检测到输入设备'
+    }
+
+    /** Coarse pointer kind for a PointerEvent, used only for UI hints. */
+    function pointerKindOf(pointerType) {
+      if (pointerType === 'mouse') return 'mouse'
+      if (pointerType === 'touch' || pointerType === 'pen') return 'touch'
+      return null
+    }
     /** Panel lifecycle: fetch devices → pick one → stream. */
     const MODE = Object.freeze({ loading: 'loading', select: 'select', ready: 'ready' })
     /** @param {number} button @returns {{ keycode: number, label: string }|null} */
@@ -1255,6 +1326,67 @@ window.__ModuleLoader__.load({
   padding: 8px 10px;
   pointer-events: auto;
   white-space: normal;
+}
+.dsh-android-inputmode-wrap {
+  position: relative;
+  display: inline-flex;
+  flex: 0 0 auto;
+}
+.dsh-android-popup.is-inputmode {
+  position: fixed;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  z-index: 7;
+  max-height: none;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.dsh-android-mode-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: var(--ac-radius-xs);
+  background: transparent;
+  color: var(--ac-text);
+  font-family: var(--ac-font);
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-mode-item:hover { background: var(--ac-hover); }
+.dsh-android-mode-item.is-active {
+  background: var(--ac-accent-soft);
+  color: var(--ac-accent);
+}
+.dsh-android-mode-item:focus-visible {
+  outline: 2px solid var(--ac-focus);
+  outline-offset: -2px;
+}
+.dsh-android-mode-name {
+  font-size: var(--ac-font-caption);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.dsh-android-mode-desc {
+  color: var(--ac-text-tertiary);
+  font-size: var(--ac-font-caption);
+  line-height: 1.35;
+}
+.dsh-android-mode-item.is-active .dsh-android-mode-desc {
+  color: inherit;
+  opacity: 0.82;
 }
 .dsh-android-detail-row {
   display: flex;
@@ -4542,6 +4674,11 @@ window.__ModuleLoader__.load({
     function AndroidMirror() {
       const [open, setOpen] = React.useState(false)
       const [control, setControl] = React.useState(true)
+      const [inputMode, setInputMode] = React.useState(readStoredInputMode)
+      const [inputModeMenuOpen, setInputModeMenuOpen] = React.useState(false)
+      const [inputModeMenuBox, setInputModeMenuBox] = React.useState(null)
+      const [inputCapabilities, setInputCapabilities] = React.useState(detectInputCapabilities)
+      const [lastPointerKind, setLastPointerKind] = React.useState(null)
       const [reload, setReload] = React.useState(0)
       const [frame, setFrame] = React.useState(null)
       const [frameReadyKey, setFrameReadyKey] = React.useState(null)
@@ -4646,6 +4783,16 @@ window.__ModuleLoader__.load({
       const buttonDragRef = React.useRef(null)
       const panelDragRef = React.useRef(null)
       const panelMovedRef = React.useRef(false)
+      const inputModeWrapRef = React.useRef(null)
+      const inputModePressRef = React.useRef(null)
+      const inputModeSuppressClickRef = React.useRef(false)
+      const pointerKindRef = React.useRef(null)
+      /** Active synthetic mouse press: { pointerId, buttons:Set, ... }. */
+      const mouseRef = React.useRef(null)
+      /** Coalescing state for button-less hover moves. */
+      const mouseHoverRef = React.useRef({ pending: null, timer: null, lastSentAt: 0 })
+      /** Host-side mouse backend lifecycle: idle → pending → enabled. */
+      const mouseBackendRef = React.useRef({ state: 'idle', mode: null, token: 0 })
       // A fresh open always starts from the anchor (manual drags are per-session).
       React.useEffect(() => { if (open) panelMovedRef.current = false }, [open])
       const [info, setInfo] = React.useState(null)
@@ -5014,6 +5161,37 @@ window.__ModuleLoader__.load({
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => document.removeEventListener('pointerdown', onPointerDown, true)
       }, [open, deviceSwitcherOpen])
+
+      // Re-read matchMedia/navigator each time the mode menu opens so a mouse
+      // plugged in after the page loaded is reflected in the hint.
+      React.useEffect(() => {
+        if (!inputModeMenuOpen) return
+        setInputCapabilities(detectInputCapabilities())
+      }, [inputModeMenuOpen])
+
+      React.useEffect(() => {
+        if (!open || !inputModeMenuOpen) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return
+          setInputModeMenuOpen(false)
+          event.preventDefault()
+          event.stopPropagation()
+        }
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [open, inputModeMenuOpen])
+
+      React.useEffect(() => {
+        if (!open || !inputModeMenuOpen) return undefined
+        const onPointerDown = (event) => {
+          const target = event.target
+          if (!(target instanceof Node)) return
+          if (inputModeWrapRef.current?.contains(target)) return
+          setInputModeMenuOpen(false)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return () => document.removeEventListener('pointerdown', onPointerDown, true)
+      }, [open, inputModeMenuOpen])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -7078,6 +7256,242 @@ window.__ModuleLoader__.load({
       const multiNonceRef = React.useRef(null)
       const multiSeqRef = React.useRef(null)
 
+      const notePointerKind = (kind) => {
+        if (kind !== 'mouse' && kind !== 'touch') return
+        if (pointerKindRef.current === kind) return
+        pointerKindRef.current = kind
+        setLastPointerKind(kind)
+      }
+
+      /**
+       * Resolve whether one pointer event should use the synthetic mouse path.
+       * Auto mode decides per event from PointerEvent.pointerType, which is
+       * the reliable way to tell mouse from touch on hybrid devices; the
+       * media-query fallback only covers browsers that omit pointerType.
+       */
+      const usesMousePointer = (pointerType) => {
+        if (inputMode === INPUT_MODE.mouse) return true
+        if (inputMode === INPUT_MODE.touch) return false
+        const kind = pointerKindOf(pointerType)
+        if (kind === 'mouse') return true
+        if (kind === 'touch') return false
+        const caps = detectInputCapabilities()
+        return caps.mouse && !caps.touch
+      }
+
+      const cancelMouseHover = () => {
+        const state = mouseHoverRef.current
+        if (state.timer !== null) {
+          clearTimeout(state.timer)
+          state.timer = null
+        }
+        state.pending = null
+      }
+
+      const flushMouseHover = () => {
+        const state = mouseHoverRef.current
+        state.timer = null
+        const pending = state.pending
+        state.pending = null
+        if (pending === null || mouseRef.current !== null) return
+        state.lastSentAt = Date.now()
+        panelChannel.trySend('mouse', { action: 'hover', x: pending.x, y: pending.y })
+      }
+
+      const queueMouseHover = (x, y) => {
+        const state = mouseHoverRef.current
+        state.pending = { x, y }
+        if (state.timer !== null) return
+        const wait = Math.max(0, MOUSE_HOVER_INTERVAL_MS - (Date.now() - state.lastSentAt))
+        if (wait === 0) {
+          flushMouseHover()
+          return
+        }
+        state.timer = setTimeout(() => {
+          if (mouseRef.current !== null) {
+            state.timer = null
+            state.pending = null
+            return
+          }
+          flushMouseHover()
+        }, wait)
+      }
+
+      const flushMouseMove = (state) => {
+        const pending = state.pending
+        state.pending = null
+        if (pending === null) return
+        state.lastSentAt = Date.now()
+        panelChannel.trySend('mouse', { action: 'move', x: pending.x, y: pending.y })
+      }
+
+      const queueMouseMove = (state) => {
+        if (state.pending === null || state.timer !== null) return
+        const wait = Math.max(0, MOUSE_MOVE_INTERVAL_MS - (Date.now() - state.lastSentAt))
+        if (wait === 0) {
+          flushMouseMove(state)
+          return
+        }
+        state.timer = setTimeout(() => {
+          state.timer = null
+          if (mouseRef.current === state) flushMouseMove(state)
+        }, wait)
+      }
+
+      const cancelMouseMove = (state) => {
+        if (state.timer !== null) {
+          clearTimeout(state.timer)
+          state.timer = null
+        }
+        state.pending = null
+      }
+
+      const noteMouseError = (error) => {
+        const message = typeof error?.message === 'string' && error.message !== ''
+          ? error.message
+          : String(error)
+        setStatus(`鼠标回控失败：${message}`)
+      }
+
+      /** Ask the Host for its mouse backend before the first mouse event of a
+       *  session. UHID is the default; the Host reports an SDK fallback. */
+      const ensureMouseBackend = () => {
+        const backend = mouseBackendRef.current
+        if (backend.state !== 'idle' || !panelChannel.isOpen()) return
+        backend.state = 'pending'
+        const token = backend.token
+        panelChannel.request('mouse', { action: 'enable' }).then(
+          (body) => {
+            if (mouseBackendRef.current !== backend || backend.token !== token) return
+            backend.state = 'enabled'
+            backend.mode = body?.mode === 'sdk' ? 'sdk' : 'uhid'
+            if (backend.mode === 'sdk') {
+              setStatus('鼠标模式：当前设备不可用 UHID，已回退 SDK 鼠标注入')
+            }
+          },
+          (error) => {
+            if (mouseBackendRef.current !== backend || backend.token !== token) return
+            backend.state = 'idle'
+            backend.mode = null
+            noteMouseError(error)
+          },
+        )
+      }
+
+      const disableMouseBackend = () => {
+        const backend = mouseBackendRef.current
+        const wasActive = backend.state !== 'idle'
+        backend.token += 1
+        backend.state = 'idle'
+        backend.mode = null
+        if (wasActive && panelChannel.isOpen()) {
+          panelChannel.request('mouse', { action: 'disable' }).catch(() => {})
+        }
+      }
+
+      /** Lift every held mouse button, e.g. on cancel, blur or mode switch. */
+      const releaseMouseInput = (message = '') => {
+        const state = mouseRef.current
+        mouseRef.current = null
+        if (state === null) return
+        cancelMouseMove(state)
+        const buttons = [...state.buttons]
+        state.buttons.clear()
+        if (buttons.length > 0 && panelChannel.isOpen()) {
+          panelChannel.request('mouse', { action: 'release' }).catch(() => {})
+        }
+        try { state.surface?.releasePointerCapture?.(state.pointerId) } catch { /* ignore */ }
+        if (message !== '') setStatus(message)
+      }
+
+      const cancelInputModePress = () => {
+        const press = inputModePressRef.current
+        inputModePressRef.current = null
+        if (press !== null && press.timer !== null) clearTimeout(press.timer)
+      }
+
+      const openInputModeMenu = () => {
+        cancelInputModePress()
+        const rect = inputModeWrapRef.current?.getBoundingClientRect?.()
+        if (rect !== undefined && rect.width > 0) {
+          const width = Math.max(120, Math.min(210, panelWidth - 20))
+          const left = Math.max(8, Math.min(rect.left, Math.max(8, window.innerWidth - width - 8)))
+          const above = Math.max(0, rect.top - 10)
+          const below = Math.max(0, window.innerHeight - rect.bottom - 10)
+          if (above >= 140 || above >= below) {
+            setInputModeMenuBox({ left, width, bottom: window.innerHeight - rect.top + 6, maxHeight: Math.max(80, above) })
+          } else {
+            setInputModeMenuBox({ left, width, top: rect.bottom + 6, maxHeight: Math.max(80, below) })
+          }
+        } else {
+          setInputModeMenuBox(null)
+        }
+        setInputCapabilities(detectInputCapabilities())
+        setInputModeMenuOpen(true)
+      }
+
+      const chooseInputMode = (next) => {
+        if (next !== INPUT_MODE.auto && next !== INPUT_MODE.touch && next !== INPUT_MODE.mouse) return
+        cancelInputModePress()
+        cancelMouseHover()
+        releaseMouseInput()
+        if (next === INPUT_MODE.touch) disableMouseBackend()
+        setInputMode(next)
+        storeInputMode(next)
+        setInputModeMenuOpen(false)
+        if (next === INPUT_MODE.mouse && view !== VIEW.video) {
+          setStatus('输入模式：鼠标（鼠标回控需要视频流，当前图片流下点击仍按触摸发送）')
+        } else {
+          setStatus(`输入模式：${INPUT_MODE_LABEL[next]}`)
+        }
+      }
+
+      // Long press (or the context-menu key / right click) on the control
+      // button opens the mode menu; a short click still toggles control.
+      const onInputModePointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        inputModeSuppressClickRef.current = false
+        cancelInputModePress()
+        const press = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          timer: null,
+        }
+        press.timer = setTimeout(() => {
+          press.timer = null
+          if (inputModePressRef.current !== press) return
+          inputModePressRef.current = null
+          inputModeSuppressClickRef.current = true
+          openInputModeMenu()
+        }, INPUT_MODE_LONG_PRESS_MS)
+        inputModePressRef.current = press
+      }
+
+      const onInputModePointerMove = (event) => {
+        const press = inputModePressRef.current
+        if (press === null || press.pointerId !== event.pointerId) return
+        if (Math.hypot(event.clientX - press.startX, event.clientY - press.startY) > 8) cancelInputModePress()
+      }
+
+      const onInputModePointerEnd = () => {
+        cancelInputModePress()
+      }
+
+      const onInputModeClick = (event) => {
+        const suppressed = inputModeSuppressClickRef.current
+        inputModeSuppressClickRef.current = false
+        if (suppressed && event.detail !== 0) return
+        setControl(value => !value)
+      }
+
+      const onInputModeContextMenu = (event) => {
+        event.preventDefault()
+        event.stopPropagation()
+        inputModeSuppressClickRef.current = true
+        openInputModeMenu()
+      }
+
       const armSingleLongPress = (gesture) => {
         if (gesture.longPressTimer !== undefined && gesture.longPressTimer !== null) {
           clearTimeout(gesture.longPressTimer)
@@ -7525,10 +7939,86 @@ window.__ModuleLoader__.load({
 
       const onPointerDown = (event) => {
         if (!control) return
+        cancelMouseHover()
         // Side buttons are forwarded by the capture-phase mouse listener
         // below. Never let them also start a touch gesture.
         if (event.button === 3 || event.button === 4) return
         const surface = event.currentTarget
+        const pointerKind = pointerKindOf(event.pointerType)
+        notePointerKind(pointerKind)
+        const buttonName = MOUSE_BUTTON_NAMES[event.button]
+        const wantsMouse = usesMousePointer(event.pointerType)
+        const mouseUsable = view === VIEW.video && frameReady && panelChannel.isOpen()
+        if (wantsMouse) {
+          if (buttonName !== undefined && mouseUsable) {
+            const activeMouse = mouseRef.current
+            if (activeMouse !== null) {
+              if (activeMouse.pointerId !== event.pointerId || activeMouse.buttons.has(buttonName)) {
+                event.preventDefault()
+                return
+              }
+              const point = elementPoint(event, surface)
+              const x = Math.min(1, Math.max(0, point.x / point.width))
+              const y = Math.min(1, Math.max(0, point.y / point.height))
+              activeMouse.buttons.add(buttonName)
+              activeMouse.lastX = x
+              activeMouse.lastY = y
+              activeMouse.pending = null
+              cancelMouseHover()
+              ensureMouseBackend()
+              panelChannel.request('mouse', { action: 'down', x, y, button: buttonName }).catch(noteMouseError)
+              event.preventDefault()
+              return
+            }
+            if (gestureRef.current !== null || liveDragRef.current !== null || multiRef.current !== null) {
+              event.preventDefault()
+              return
+            }
+            const point = elementPoint(event, surface)
+            const x = Math.min(1, Math.max(0, point.x / point.width))
+            const y = Math.min(1, Math.max(0, point.y / point.height))
+            mouseRef.current = {
+              pointerId: event.pointerId,
+              surface,
+              buttons: new Set([buttonName]),
+              startX: point.localX,
+              startY: point.localY,
+              lastX: x,
+              lastY: y,
+              moved: false,
+              timer: null,
+              pending: null,
+              lastSentAt: 0,
+            }
+            cancelMouseHover()
+            ensureMouseBackend()
+            try { surface.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+            // A touch point in manual mouse mode has no hover phase: position
+            // the remote pointer before pressing so hover-aware apps see it.
+            if (event.pointerType !== 'mouse') {
+              panelChannel.trySend('mouse', { action: 'hover', x, y })
+            }
+            panelChannel.request('mouse', { action: 'down', x, y, button: buttonName }).catch(noteMouseError)
+            event.preventDefault()
+            return
+          }
+          if (event.button !== 0) {
+            setStatus(mouseUsable ? '该鼠标按键未处理' : '鼠标回控需要视频流与可用的面板连接')
+            event.preventDefault()
+            return
+          }
+          // Mouse mode without a usable video control channel falls through
+          // to the touch path so image mode keeps its adb tap/swipe fallback.
+        } else if (event.pointerType === 'mouse' && event.button !== 0) {
+          // Touch mode keeps primary clicks on the touch path; other mouse
+          // buttons must not start a touch gesture.
+          return
+        }
+        if (mouseRef.current !== null) {
+          // Never mix a touch pointer with a held mouse button.
+          event.preventDefault()
+          return
+        }
         const activeMulti = multiRef.current
         if (activeMulti !== null) {
           if (activeMulti.closed) return
@@ -7644,6 +8134,27 @@ window.__ModuleLoader__.load({
       }
 
       const onPointerMove = (event) => {
+        const activeMouse = mouseRef.current
+        if (activeMouse !== null) {
+          if (activeMouse.pointerId !== event.pointerId) {
+            event.preventDefault()
+            return
+          }
+          const point = elementPoint(event, event.currentTarget)
+          const x = Math.min(1, Math.max(0, point.x / point.width))
+          const y = Math.min(1, Math.max(0, point.y / point.height))
+          activeMouse.lastX = x
+          activeMouse.lastY = y
+          if (!activeMouse.moved
+            && Math.hypot(point.localX - activeMouse.startX, point.localY - activeMouse.startY) > 2) {
+            activeMouse.moved = true
+          }
+          activeMouse.pending = { x, y }
+          queueMouseMove(activeMouse)
+          event.preventDefault()
+          return
+        }
+        if (pointerKindOf(event.pointerType) === 'mouse') notePointerKind('mouse')
         const session = multiRef.current
         if (session !== null) {
           if (!session.closed) moveMultiPointer(event)
@@ -7651,7 +8162,21 @@ window.__ModuleLoader__.load({
           return
         }
         const gesture = gestureRef.current
-        if (gesture === null) return
+        if (gesture === null) {
+          // Button-less hover updates the synthetic pointer. Only a real mouse
+          // pointer hover is forwarded, and never while a touch gesture or
+          // long-press drag owns the control channel.
+          if (control && event.pointerType === 'mouse' && usesMousePointer('mouse')
+            && view === VIEW.video && frameReady && panelChannel.isOpen()
+            && liveDragRef.current === null) {
+            const point = elementPoint(event, event.currentTarget)
+            const x = Math.min(1, Math.max(0, point.x / point.width))
+            const y = Math.min(1, Math.max(0, point.y / point.height))
+            ensureMouseBackend()
+            queueMouseHover(x, y)
+          }
+          return
+        }
         if (gesture.pointerId !== event.pointerId) {
           event.preventDefault()
           return
@@ -7676,6 +8201,34 @@ window.__ModuleLoader__.load({
       }
 
       const onPointerUp = (event) => {
+        const activeMouse = mouseRef.current
+        if (activeMouse !== null) {
+          if (activeMouse.pointerId !== event.pointerId) {
+            event.preventDefault()
+            return
+          }
+          const buttonName = MOUSE_BUTTON_NAMES[event.button]
+            ?? (activeMouse.buttons.size === 1 ? [...activeMouse.buttons][0] : undefined)
+          event.preventDefault()
+          if (buttonName === undefined || !activeMouse.buttons.has(buttonName)) return
+          const point = elementPoint(event, event.currentTarget)
+          const x = Math.min(1, Math.max(0, point.x / point.width))
+          const y = Math.min(1, Math.max(0, point.y / point.height))
+          activeMouse.lastX = x
+          activeMouse.lastY = y
+          activeMouse.buttons.delete(buttonName)
+          cancelMouseMove(activeMouse)
+          panelChannel.request('mouse', { action: 'up', x, y, button: buttonName }).catch(noteMouseError)
+          if (activeMouse.buttons.size === 0) {
+            mouseRef.current = null
+            try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+            if (activeMouse.moved) setStatus('已拖动')
+            else if (buttonName === 'left') setStatus('已点击')
+            else if (buttonName === 'right') setStatus('已右键')
+            else setStatus('已中键')
+          }
+          return
+        }
         const session = multiRef.current
         if (session !== null) {
           if (!session.closed) endMultiPointer(event)
@@ -7714,6 +8267,12 @@ window.__ModuleLoader__.load({
       }
 
       const onPointerCancel = (event) => {
+        const activeMouse = mouseRef.current
+        if (activeMouse !== null) {
+          if (activeMouse.pointerId === event.pointerId) releaseMouseInput()
+          event.preventDefault()
+          return
+        }
         const session = multiRef.current
         if (session !== null) {
           if (!session.closed) abortMultiSession(session, { message: '多点触控已取消' })
@@ -7730,6 +8289,11 @@ window.__ModuleLoader__.load({
       }
 
       const onLostPointerCapture = (event) => {
+        const activeMouse = mouseRef.current
+        if (activeMouse !== null) {
+          if (activeMouse.pointerId === event.pointerId) releaseMouseInput()
+          return
+        }
         const session = multiRef.current
         if (session !== null) {
           const entry = session.pointers.get(event.pointerId)
@@ -7747,18 +8311,40 @@ window.__ModuleLoader__.load({
         if (live !== null && live.active === true) endLiveDrag(live.lastX, live.lastY, live.lastX, live.lastY, 800)
       }
 
+      const onSurfaceContextMenu = (event) => {
+        if (!control || inputMode === INPUT_MODE.touch) return
+        // Auto/mouse modes turn the right click (or a long press) into a
+        // remote action; never open the host page menu over the mirror.
+        event.preventDefault()
+      }
+
+      const onSurfaceMouseDown = (event) => {
+        if (!control || inputMode === INPUT_MODE.touch) return
+        if (event.button === 1 || event.button === 2) event.preventDefault()
+      }
+
+      const onSurfacePointerLeave = () => {
+        cancelMouseHover()
+      }
+
       // A raw multi-touch gesture belongs to one mirror session. Leaving the
       // view, switching device/stream, disabling control or closing the panel
       // must lift every pointer instead of leaking it into the next screen.
       React.useEffect(() => () => {
         const session = multiRef.current
         if (session !== null) abortMultiSession(session, { releaseVirtual: true })
+        cancelMouseHover()
+        releaseMouseInput()
+        disableMouseBackend()
       }, [currentStreamKey])
 
       React.useEffect(() => {
         if (control) return
         const session = multiRef.current
         if (session !== null) abortMultiSession(session, { releaseVirtual: true })
+        cancelMouseHover()
+        releaseMouseInput()
+        disableMouseBackend()
       }, [control])
 
       React.useEffect(() => {
@@ -7767,6 +8353,8 @@ window.__ModuleLoader__.load({
           if (session !== null) {
             abortMultiSession(session, { message: '窗口失去焦点，多点触控已结束', releaseVirtual: true })
           }
+          cancelMouseHover()
+          releaseMouseInput()
         }
         const onVisibility = () => {
           if (document.visibilityState === 'hidden') release()
@@ -7789,6 +8377,9 @@ window.__ModuleLoader__.load({
           if (session !== null) {
             abortMultiSession(session, { message: '面板连接断开，多点触控已结束', releaseVirtual: true })
           }
+          cancelMouseHover()
+          releaseMouseInput()
+          disableMouseBackend()
         })
       }, [open])
 
@@ -7841,7 +8432,8 @@ window.__ModuleLoader__.load({
         const onWheel = (event) => {
           // Ctrl/Cmd+wheel is browser zoom (also delivered for trackpad pinch).
           if (event.ctrlKey || event.metaKey) return
-          if (gestureRef.current !== null || liveDragRef.current !== null || multiRef.current !== null) {
+          if (gestureRef.current !== null || liveDragRef.current !== null
+            || multiRef.current !== null || mouseRef.current !== null) {
             // A held pointer owns the control channel; drop the wheel instead
             // of mixing it into a live touch gesture.
             event.preventDefault()
@@ -8008,6 +8600,11 @@ window.__ModuleLoader__.load({
       const onPanelPointerUp = (event) => { endDrag(event, panelDragRef, null) }
       const closePanel = () => {
         stopRecording('panel-closed')
+        cancelInputModePress()
+        setInputModeMenuOpen(false)
+        cancelMouseHover()
+        releaseMouseInput()
+        disableMouseBackend()
         const panel = panelRef.current
         if (panel !== null) {
           const next = anchorFromPanel(panel.getBoundingClientRect(), anchor)
@@ -8367,6 +8964,9 @@ window.__ModuleLoader__.load({
             className: 'dsh-android-viewport',
             ref: viewportRef,
             style: { cursor: control ? 'crosshair' : 'default' },
+            onContextMenu: onSurfaceContextMenu,
+            onMouseDown: onSurfaceMouseDown,
+            onPointerLeave: onSurfacePointerLeave,
           },
           view === VIEW.video
             ? h('canvas', {
@@ -8498,14 +9098,63 @@ window.__ModuleLoader__.load({
         mode !== MODE.ready
           ? null
           : h('div', { className: 'dsh-android-toolbar' },
-          h(IconButton, {
-            name: 'pointer',
-            size: 14,
-            active: control,
-            title: '回控：开启后，点击或拖动画面即可操作手机；触屏设备在视频流下支持多指缩放/旋转，鼠标滚轮与后退/前进侧键可用',
-            ariaLabel: '回控',
-            onClick: () => setControl(value => !value),
-          }),
+          h('div', {
+            ref: inputModeWrapRef,
+            className: 'dsh-android-inputmode-wrap',
+          },
+            h(IconButton, {
+              name: 'pointer',
+              size: 14,
+              active: control,
+              title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
+              ariaLabel: '回控',
+              'aria-haspopup': 'menu',
+              'aria-expanded': inputModeMenuOpen,
+              onPointerDown: onInputModePointerDown,
+              onPointerMove: onInputModePointerMove,
+              onPointerUp: onInputModePointerEnd,
+              onPointerCancel: onInputModePointerEnd,
+              onPointerLeave: onInputModePointerEnd,
+              onContextMenu: onInputModeContextMenu,
+              onClick: onInputModeClick,
+            }),
+            inputModeMenuOpen
+              ? h('div', {
+                role: 'menu',
+                'aria-label': '回控输入模式',
+                className: 'dsh-android-popup is-inputmode',
+                style: inputModeMenuBox === null
+                  ? undefined
+                  : {
+                      left: inputModeMenuBox.left,
+                      width: inputModeMenuBox.width,
+                      maxHeight: inputModeMenuBox.maxHeight,
+                      ...(inputModeMenuBox.bottom !== undefined
+                        ? { bottom: inputModeMenuBox.bottom }
+                        : { top: inputModeMenuBox.top }),
+                    },
+              },
+                h('div', { className: 'dsh-android-caption' },
+                  `设备输入：${inputCapabilitySummary(inputCapabilities)}`),
+                lastPointerKind === null
+                  ? null
+                  : h('div', { className: 'dsh-android-caption' },
+                    `最近指针：${lastPointerKind === 'mouse' ? '鼠标' : '触摸'}`),
+                INPUT_MODE_ORDER.map(mode => h('button', {
+                  key: mode,
+                  type: 'button',
+                  role: 'menuitemradio',
+                  'aria-checked': inputMode === mode,
+                  className: `dsh-android-mode-item${inputMode === mode ? ' is-active' : ''}`,
+                  onClick: () => chooseInputMode(mode),
+                },
+                  h('span', { className: 'dsh-android-mode-name' },
+                    `${inputMode === mode ? '✓ ' : ''}${INPUT_MODE_LABEL[mode]}`),
+                  h('span', { className: 'dsh-android-mode-desc' }, INPUT_MODE_DESC[mode]),
+                )),
+              )
+              : null,
+          ),
           h(IconButton, {
             name: 'type',
             size: 14,

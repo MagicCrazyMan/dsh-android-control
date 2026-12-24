@@ -16,6 +16,14 @@ const TYPE_TOUCH = 2
 const TYPE_SCROLL = 3
 const TYPE_GET_CLIPBOARD = 8
 const TYPE_SET_CLIPBOARD = 9
+const TYPE_UHID_CREATE = 12
+const TYPE_UHID_INPUT = 13
+const TYPE_UHID_DESTROY = 14
+
+/** HID report payload maximum accepted by scrcpy-server's UhidManager. */
+const UHID_MAX_INPUT_SIZE = 4096
+const UHID_MAX_NAME_BYTES = 127
+const UHID_MAX_REPORT_DESC_BYTES = 4096
 
 /** scrcpy-server device message types. */
 const DEVICE_CLIPBOARD = 0
@@ -44,12 +52,25 @@ const clipboardDecoder = new TextDecoder('utf-8', { fatal: true })
 const ACTION_DOWN = 0
 const ACTION_UP = 1
 const ACTION_MOVE = 2
+const ACTION_HOVER_MOVE = 7
+
+/**
+ * Android MotionEvent button bits forwarded through the touch message.
+ * scrcpy-server turns primary-only mouse presses into touchscreen events for
+ * app compatibility; hover moves and any non-primary button stay SOURCE_MOUSE.
+ */
+const MOUSE_BUTTON_BITS = Object.freeze({
+  left: 1, // AMOTION_EVENT_BUTTON_PRIMARY
+  right: 2, // AMOTION_EVENT_BUTTON_SECONDARY
+  middle: 4, // AMOTION_EVENT_BUTTON_TERTIARY
+})
 
 /** AKeyEvent actions. */
 const KEY_ACTION_DOWN = 0
 const KEY_ACTION_UP = 1
 
 /** scrcpy's synthetic pointer ids (u64). */
+const POINTER_MOUSE = 0xffffffffffffffffn
 const POINTER_VIRTUAL_FINGER = 0xfffffffffffffffdn
 /** Pointers tracked by scrcpy-server v5.0.1 (PointersState.MAX_POINTERS). */
 const MAX_POINTERS = 10
@@ -99,7 +120,7 @@ function touchStateError(message) {
  * @param {number} height
  * @param {number} pressure 0..1
  */
-export function encodeTouch(action, pointerId, x, y, width, height, pressure) {
+export function encodeTouch(action, pointerId, x, y, width, height, pressure, actionButton = 0, buttons = 0) {
   const buffer = Buffer.alloc(32)
   buffer.writeUInt8(TYPE_TOUCH, 0)
   buffer.writeUInt8(action, 1)
@@ -109,8 +130,8 @@ export function encodeTouch(action, pointerId, x, y, width, height, pressure) {
   buffer.writeUInt16BE(width, 18)
   buffer.writeUInt16BE(height, 20)
   buffer.writeUInt16BE(Math.round(clamp(pressure, 0, 1) * U16_ONE), 22)
-  buffer.writeUInt32BE(0, 24) // actionButton
-  buffer.writeUInt32BE(0, 28) // buttons
+  buffer.writeUInt32BE(actionButton >>> 0, 24)
+  buffer.writeUInt32BE(buttons >>> 0, 28)
   return buffer
 }
 
@@ -131,6 +152,61 @@ export function encodeScroll(x, y, width, height, hScroll, vScroll) {
   buffer.writeInt16BE(Math.round(clamp(hScroll / 16, -1, 1) * I16_ONE), 13)
   buffer.writeInt16BE(Math.round(clamp(vScroll / 16, -1, 1) * I16_ONE), 15)
   buffer.writeUInt32BE(0, 17) // buttons
+  return buffer
+}
+
+/**
+ * Encode UHID_CREATE2 (the server parses id/vendor/product, then a 1-byte
+ * length-prefixed UTF-8 name and a 2-byte length-prefixed report descriptor).
+ * @param {number} id
+ * @param {string} name
+ * @param {Buffer|Uint8Array} reportDescriptor
+ * @param {{ vendorId?: number, productId?: number }} [options]
+ */
+export function encodeUhidCreate(id, name, reportDescriptor, options = {}) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xffff) throw new Error('UHID id must be a u16')
+  const nameBytes = Buffer.from(String(name ?? ''), 'utf8')
+  if (nameBytes.length > UHID_MAX_NAME_BYTES) throw new Error('UHID name is too long')
+  const descriptor = Buffer.from(reportDescriptor ?? [])
+  if (descriptor.length > UHID_MAX_REPORT_DESC_BYTES) throw new Error('UHID report descriptor is too long')
+  const vendorId = Math.max(0, Math.min(0xffff, Math.round(Number(options.vendorId) || 0)))
+  const productId = Math.max(0, Math.min(0xffff, Math.round(Number(options.productId) || 0)))
+  const buffer = Buffer.alloc(1 + 2 + 2 + 2 + 1 + nameBytes.length + 2 + descriptor.length)
+  let offset = 0
+  buffer.writeUInt8(TYPE_UHID_CREATE, offset); offset += 1
+  buffer.writeUInt16BE(id, offset); offset += 2
+  buffer.writeUInt16BE(vendorId, offset); offset += 2
+  buffer.writeUInt16BE(productId, offset); offset += 2
+  buffer.writeUInt8(nameBytes.length, offset); offset += 1
+  nameBytes.copy(buffer, offset); offset += nameBytes.length
+  buffer.writeUInt16BE(descriptor.length, offset); offset += 2
+  descriptor.copy(buffer, offset)
+  return buffer
+}
+
+/**
+ * Encode UHID_INPUT (type, id u16, length u16, HID report bytes).
+ * @param {number} id
+ * @param {Buffer|Uint8Array} data
+ */
+export function encodeUhidInput(id, data) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xffff) throw new Error('UHID id must be a u16')
+  const payload = Buffer.from(data ?? [])
+  if (payload.length > UHID_MAX_INPUT_SIZE) throw new Error('UHID input report is too large')
+  const buffer = Buffer.alloc(1 + 2 + 2 + payload.length)
+  buffer.writeUInt8(TYPE_UHID_INPUT, 0)
+  buffer.writeUInt16BE(id, 1)
+  buffer.writeUInt16BE(payload.length, 3)
+  payload.copy(buffer, 5)
+  return buffer
+}
+
+/** Encode UHID_DESTROY (type, id u16). @param {number} id */
+export function encodeUhidDestroy(id) {
+  if (!Number.isInteger(id) || id < 0 || id > 0xffff) throw new Error('UHID id must be a u16')
+  const buffer = Buffer.alloc(3)
+  buffer.writeUInt8(TYPE_UHID_DESTROY, 0)
+  buffer.writeUInt16BE(id, 1)
   return buffer
 }
 
@@ -245,6 +321,13 @@ export class ScrcpyControl {
      * @type {Map<bigint, { x: number, y: number }>}
      */
     this.pointers = new Map()
+    /**
+     * The synthetic mouse pointer (protocol id -1) is tracked separately
+     * because Android treats it as a different input source and scrcpy-server
+     * refuses to mix pointer sources in one gesture.
+     */
+    this.mouseButtons = 0
+    this.mousePoint = { x: 0, y: 0 }
     /** Clipboard reads are serialized because GET_CLIPBOARD has no request id. */
     this.clipboardReadChain = Promise.resolve()
     /** Clipboard writes are serialized; ACKs are matched by sequence. */
@@ -284,7 +367,7 @@ export class ScrcpyControl {
 
   /** Any injected pointer is still down. */
   get hasActivePointers() {
-    return this.pointers.size > 0
+    return this.pointers.size > 0 || this.mouseButtons !== 0
   }
 
   detach() {
@@ -518,10 +601,29 @@ export class ScrcpyControl {
         // The socket is going away anyway.
       }
     }
+    const mouseButtons = this.mouseButtons
+    this.mouseButtons = 0
+    if (mouseButtons !== 0) {
+      const point = this.mousePoint
+      let remaining = mouseButtons
+      for (const bit of [MOUSE_BUTTON_BITS.middle, MOUSE_BUTTON_BITS.right, MOUSE_BUTTON_BITS.left]) {
+        if ((remaining & bit) === 0) continue
+        remaining &= ~bit
+        try {
+          this.socket?.write(encodeTouch(
+            ACTION_UP, POINTER_MOUSE, point.x, point.y,
+            this.screen.width, this.screen.height, 0, bit, remaining,
+          ))
+        } catch {
+          // The socket is going away anyway.
+        }
+      }
+    }
   }
 
   /** @returns {Error} */
   #busyError() {
+    if (this.mouseButtons !== 0) return new Error('a mouse button is held')
     return new Error(this.holding ? 'a hold is active' : 'a touch gesture is active')
   }
 
@@ -537,6 +639,17 @@ export class ScrcpyControl {
       x: Math.round(clamp(x, 0, this.screen.width - 1)),
       y: Math.round(clamp(y, 0, this.screen.height - 1)),
     }
+  }
+
+  /**
+   * @param {unknown} button
+   * @returns {number}
+   */
+  #mouseButtonBits(button) {
+    if (button !== 'left' && button !== 'right' && button !== 'middle') {
+      throw new Error(`unknown mouse button "${String(button)}"`)
+    }
+    return MOUSE_BUTTON_BITS[button]
   }
 
   /**
@@ -556,9 +669,9 @@ export class ScrcpyControl {
    * @param {number} x @param {number} y
    */
   tap(x, y) {
-    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
+    if (this.hasActivePointers) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
-      if (this.pointers.size > 0) throw this.#busyError()
+      if (this.hasActivePointers) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
       await sleep(40)
@@ -573,9 +686,9 @@ export class ScrcpyControl {
    * @param {number} holdMs how long the finger stays down
    */
   longPress(x, y, holdMs = 650) {
-    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
+    if (this.hasActivePointers) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
-      if (this.pointers.size > 0) throw this.#busyError()
+      if (this.hasActivePointers) throw this.#busyError()
       const point = this.#point(x, y)
       const hold = clamp(Math.round(holdMs), 250, 5000)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
@@ -606,7 +719,7 @@ export class ScrcpyControl {
   hold(x, y) {
     return this.#enqueue(async () => {
       if (this.holding) return
-      if (this.pointers.size > 0) throw this.#busyError()
+      if (this.hasActivePointers) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeTouch(ACTION_DOWN, POINTER_VIRTUAL_FINGER, point.x, point.y, this.screen.width, this.screen.height, 1))
       this.pointers.set(POINTER_VIRTUAL_FINGER, point)
@@ -682,9 +795,9 @@ export class ScrcpyControl {
    * @param {number} durationMs
    */
   swipe(from, to, durationMs) {
-    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
+    if (this.hasActivePointers) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
-      if (this.pointers.size > 0) throw this.#busyError()
+      if (this.hasActivePointers) throw this.#busyError()
       const start = this.#point(from.x, from.y)
       const end = this.#point(to.x, to.y)
       const duration = clamp(Math.round(durationMs), 60, 2000)
@@ -716,6 +829,7 @@ export class ScrcpyControl {
       return Promise.reject(new Error('touch events must be a non-empty array'))
     }
     return this.#enqueue(async () => {
+      if (this.mouseButtons !== 0) throw this.#busyError()
       const simulated = new Map(this.pointers)
       const plan = []
       for (const event of events) {
@@ -803,9 +917,9 @@ export class ScrcpyControl {
    * @param {number} [horizontal]
    */
   scroll(x, y, vertical, horizontal = 0) {
-    if (this.pointers.size > 0) return Promise.reject(this.#busyError())
+    if (this.hasActivePointers) return Promise.reject(this.#busyError())
     return this.#enqueue(async () => {
-      if (this.pointers.size > 0) throw this.#busyError()
+      if (this.hasActivePointers) throw this.#busyError()
       const point = this.#point(x, y)
       this.#send(encodeScroll(point.x, point.y, this.screen.width, this.screen.height, horizontal, vertical))
     })
@@ -824,6 +938,148 @@ export class ScrcpyControl {
       vertical,
       horizontal,
     )
+  }
+
+  /**
+   * Move the synthetic mouse pointer without pressing a button. The server
+   * injects ACTION_HOVER_MOVE with SOURCE_MOUSE for protocol pointer id -1,
+   * which is what lets apps receive hover (and positions the next click).
+   * @param {number} normalizedX @param {number} normalizedY
+   */
+  mouseHoverNormalized(normalizedX, normalizedY) {
+    return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw touchStateError('a touch gesture is active')
+      if (this.mouseButtons !== 0) throw touchStateError('a mouse button is held')
+      const point = this.#point(
+        clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+        clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+      )
+      this.#send(encodeTouch(ACTION_HOVER_MOVE, POINTER_MOUSE, point.x, point.y, this.screen.width, this.screen.height, 1))
+      this.mousePoint = point
+    })
+  }
+
+  /**
+   * Move the synthetic mouse pointer. With a button down this is ACTION_MOVE
+   * (dragging); without one it behaves like {@link mouseHoverNormalized}.
+   * @param {number} normalizedX @param {number} normalizedY
+   */
+  mouseMoveNormalized(normalizedX, normalizedY) {
+    return this.#enqueue(async () => {
+      if (this.pointers.size > 0) throw touchStateError('a touch gesture is active')
+      const point = this.#point(
+        clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+        clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+      )
+      const action = this.mouseButtons === 0 ? ACTION_HOVER_MOVE : ACTION_MOVE
+      this.#send(encodeTouch(
+        action, POINTER_MOUSE, point.x, point.y,
+        this.screen.width, this.screen.height, 1, 0, this.mouseButtons,
+      ))
+      this.mousePoint = point
+    })
+  }
+
+  /**
+   * Press one mouse button at a point. The server maps left clicks to a
+   * touchscreen primary press (same as scrcpy's SDK mouse mode), while right
+   * and middle buttons stay SOURCE_MOUSE.
+   * @param {number} normalizedX @param {number} normalizedY
+   * @param {'left'|'right'|'middle'} [button]
+   */
+  mouseDownNormalized(normalizedX, normalizedY, button = 'left') {
+    return this.#enqueue(async () => {
+      const bit = this.#mouseButtonBits(button)
+      if (this.pointers.size > 0) throw touchStateError('a touch gesture is active')
+      if ((this.mouseButtons & bit) !== 0) throw touchStateError('mouse button is already down')
+      const point = this.#point(
+        clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+        clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+      )
+      const buttons = this.mouseButtons | bit
+      this.#send(encodeTouch(
+        ACTION_DOWN, POINTER_MOUSE, point.x, point.y,
+        this.screen.width, this.screen.height, 1, bit, buttons,
+      ))
+      this.mouseButtons = buttons
+      this.mousePoint = point
+      this.diag({ event: 'control-mouse-down', button, x: point.x, y: point.y })
+    })
+  }
+
+  /**
+   * Release one mouse button. Coordinates are optional; without them the last
+   * known position is used (which is what a plain click needs).
+   * @param {number} [normalizedX] @param {number} [normalizedY]
+   * @param {'left'|'right'|'middle'} [button]
+   */
+  mouseUpNormalized(normalizedX, normalizedY, button = 'left') {
+    const hasPoint = typeof normalizedX === 'number' && Number.isFinite(normalizedX)
+      && typeof normalizedY === 'number' && Number.isFinite(normalizedY)
+    return this.#enqueue(async () => {
+      const bit = this.#mouseButtonBits(button)
+      if (this.pointers.size > 0) throw touchStateError('a touch gesture is active')
+      if ((this.mouseButtons & bit) === 0) throw touchStateError('mouse button is not down')
+      const point = hasPoint
+        ? this.#point(
+            clamp(normalizedX, 0, 1) * (this.screen.width - 1),
+            clamp(normalizedY, 0, 1) * (this.screen.height - 1),
+          )
+        : this.mousePoint
+      const remaining = this.mouseButtons & ~bit
+      this.#send(encodeTouch(
+        ACTION_UP, POINTER_MOUSE, point.x, point.y,
+        this.screen.width, this.screen.height, 0, bit, remaining,
+      ))
+      this.mouseButtons = remaining
+      this.mousePoint = point
+      this.diag({ event: 'control-mouse-up', button, x: point.x, y: point.y })
+    })
+  }
+
+  /**
+   * Lift every held mouse button, normally after the panel socket closes.
+   */
+  releaseMouse() {
+    return this.#enqueue(async () => {
+      if (this.mouseButtons === 0) return
+      const point = this.mousePoint
+      for (const bit of [MOUSE_BUTTON_BITS.middle, MOUSE_BUTTON_BITS.right, MOUSE_BUTTON_BITS.left]) {
+        if ((this.mouseButtons & bit) === 0) continue
+        const remaining = this.mouseButtons & ~bit
+        this.#send(encodeTouch(
+          ACTION_UP, POINTER_MOUSE, point.x, point.y,
+          this.screen.width, this.screen.height, 0, bit, remaining,
+        ))
+        this.mouseButtons = remaining
+      }
+      this.diag({ event: 'control-mouse-release' })
+    })
+  }
+
+  /**
+   * Register a virtual HID device with scrcpy-server's UhidManager.
+   * @param {number} id
+   * @param {string} name
+   * @param {Buffer|Uint8Array} reportDescriptor
+   * @param {{ vendorId?: number, productId?: number }} [options]
+   */
+  uhidCreate(id, name, reportDescriptor, options = {}) {
+    this.#send(encodeUhidCreate(id, name, reportDescriptor, options))
+  }
+
+  /**
+   * Send one raw HID input report to a UHID device created on this channel.
+   * @param {number} id
+   * @param {Buffer|Uint8Array} data
+   */
+  uhidInput(id, data) {
+    this.#send(encodeUhidInput(id, data))
+  }
+
+  /** Remove a UHID device created on this channel. @param {number} id */
+  uhidDestroy(id) {
+    this.#send(encodeUhidDestroy(id))
   }
 
   /**

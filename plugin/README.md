@@ -59,6 +59,31 @@ coalesced per frame and every pointer lifts independently. It is injected only
 through the scrcpy control channel over the WebSocket `touch` operation (no
 HTTP route, no adb fallback); image mode, a closed WebSocket, or a desktop
 mouse/trackpad ignores extra pointers and keeps the single-finger path.
+The **回控** button has three input modes: **auto** (default), **touch**, and
+**mouse**. A short click toggles control; long-press (or right-click) opens a
+mode menu that also reports detected input capabilities and the most recent
+pointer type. Auto mode routes each pointer event by
+`PointerEvent.pointerType`, so a hybrid touchscreen + mouse device can use
+both without switching manually; only events without `pointerType` fall back
+to `maxTouchPoints` / `(any-pointer: fine|coarse)` / `(pointer: fine|coarse)`
+media queries. Mouse mode creates a UHID virtual HID mouse over the scrcpy
+control channel, so Android draws its **native mouse pointer** and receives
+real left/right/middle clicks and drags (right click opens Android's
+secondary-click menu while the host context menu is suppressed; wheel
+scrolling keeps using native scroll injection). It requires the video stream,
+the panel WebSocket, and shell access to `/dev/uhid`; image mode falls back to
+touch for the primary button and there is no adb fallback. When `/dev/uhid`
+is unavailable the Host automatically falls back to scrcpy SDK mouse injection
+(no system pointer; primary-only presses behave as touch), and tells the user
+in the status line. Because UHID reports relative motion and Android applies
+per-device pointer acceleration after 40 ms of continuous movement, the Host
+rotates six 16-bit relative-motion hover mice (about 50 Hz, each idle >100 ms)
+and sends buttons/drags through a seventh mouse limited to 50 ms intervals;
+screen rotation recalibrates by clamping to the top-left. Extreme link jitter
+can still compress two reports of one device below 40 ms and cause drift;
+re-enabling mouse mode recalibrates. Hover feedback still depends on the
+target app (Chrome for Android did not emit hover pointermove events in our
+tests, but native pointer display, clicks, right-click and drags worked).
 While **回控** is on, the mouse back/forward side buttons pressed over the
 mirror are sent as Android `KEYCODE_BACK`/`KEYCODE_FORWARD`, and the browser's
 own history navigation is suppressed. This relies on the browser delivering
