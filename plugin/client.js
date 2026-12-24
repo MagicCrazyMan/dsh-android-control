@@ -1179,16 +1179,18 @@ window.__ModuleLoader__.load({
 .dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
 .dsh-android-messages {
-  position: fixed;
-  top: 16px;
-  right: 16px;
+  position: absolute;
+  top: 8px;
+  right: 8px;
   z-index: 72;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 6px;
   box-sizing: border-box;
-  width: min(340px, calc(100vw - 32px));
+  max-width: calc(100% - 16px);
+  max-height: calc(100% - 16px);
+  overflow: hidden;
   pointer-events: none;
 }
 .dsh-android-message {
@@ -9031,7 +9033,6 @@ window.__ModuleLoader__.load({
         ? null
         : h('div', {
           className: 'dsh-android-ui dsh-android-messages',
-          style: { zIndex: Z_INDEX.hud, top: windowsCaptionInset() + 16 },
           role: 'region',
           'aria-label': '提示消息',
         }, notices.map(item => h('div', {
@@ -9054,9 +9055,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-android-island-time', 'aria-hidden': true },
             formatRecordingDuration(recordingElapsedMs)))
         : null
-      const hud = messageLayer === null && recordingIsland === null
-        ? null
-        : h(React.Fragment, null, messageLayer, recordingIsland)
+      const hud = recordingIsland
 
       if (!open) {
         return h(React.Fragment, null,
@@ -9405,6 +9404,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '受保护内容'),
               h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
             : null,
+          messageLayer,
         ),
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {
