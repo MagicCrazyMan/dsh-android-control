@@ -1163,11 +1163,50 @@ window.__ModuleLoader__.load({
 }
 .dsh-android-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 4px;
+  min-width: 0;
   margin-top: 8px;
+}
+.dsh-android-toolbar-left {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+.dsh-android-toolbar-right {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.dsh-android-toolbar-drawer {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  animation: dsh-android-drawer-in 0.12s var(--ac-ease);
+}
+.dsh-android-toolbar-drawer::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.dsh-android-toolbar-drawer-inner {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  width: max-content;
+}
+@keyframes dsh-android-drawer-in {
+  from { opacity: 0; transform: translateX(6px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 .dsh-android-btn {
   display: inline-flex;
@@ -1567,7 +1606,8 @@ window.__ModuleLoader__.load({
   }
   .dsh-android-fab:active { transform: none; }
   .dsh-android-spinner,
-  .dsh-android-progress.is-indeterminate > div { animation: none; }
+  .dsh-android-progress.is-indeterminate > div,
+  .dsh-android-toolbar-drawer { animation: none; }
 }
 `
 
@@ -1696,6 +1736,11 @@ window.__ModuleLoader__.load({
         ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
         ['path', { d: 'M9 12h6' }],
         ['path', { d: 'M9 16h6' }],
+      ],
+      more: [
+        ['circle', { cx: 5, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 12, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' }],
+        ['circle', { cx: 19, cy: 12, r: 1.5, fill: 'currentColor', stroke: 'none' }],
       ],
       file: [
         ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
@@ -4745,6 +4790,7 @@ window.__ModuleLoader__.load({
       const [inputError, setInputError] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
       const [keyboardOpen, setKeyboardOpen] = React.useState(false)
+      const [toolbarExpanded, setToolbarExpanded] = React.useState(false)
       const [devices, setDevices] = React.useState([])
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
       const [mode, setMode] = React.useState(MODE.loading)
@@ -4784,6 +4830,7 @@ window.__ModuleLoader__.load({
       const panelDragRef = React.useRef(null)
       const panelMovedRef = React.useRef(false)
       const inputModeWrapRef = React.useRef(null)
+      const toolbarDrawerRef = React.useRef(null)
       const inputModePressRef = React.useRef(null)
       const inputModeSuppressClickRef = React.useRef(false)
       const pointerKindRef = React.useRef(null)
@@ -5192,6 +5239,26 @@ window.__ModuleLoader__.load({
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => document.removeEventListener('pointerdown', onPointerDown, true)
       }, [open, inputModeMenuOpen])
+
+      // The overflow drawer opens toward the left: keep the tools nearest the
+      // toggle in view, let the rest scroll out to the left, and map the wheel
+      // to horizontal scrolling because the scrollbar is hidden.
+      React.useEffect(() => {
+        if (!open || mode !== MODE.ready || !toolbarExpanded) return undefined
+        const strip = toolbarDrawerRef.current
+        if (strip === null) return undefined
+        strip.scrollLeft = strip.scrollWidth
+        const onWheel = (event) => {
+          if (strip.scrollWidth <= strip.clientWidth) return
+          const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX
+          if (delta === 0) return
+          const before = strip.scrollLeft
+          strip.scrollLeft += delta
+          if (strip.scrollLeft !== before) event.preventDefault()
+        }
+        strip.addEventListener('wheel', onWheel, { passive: false })
+        return () => strip.removeEventListener('wheel', onWheel)
+      }, [open, mode, toolbarExpanded])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -9098,180 +9165,208 @@ window.__ModuleLoader__.load({
         mode !== MODE.ready
           ? null
           : h('div', { className: 'dsh-android-toolbar' },
-          h('div', {
-            ref: inputModeWrapRef,
-            className: 'dsh-android-inputmode-wrap',
-          },
-            h(IconButton, {
-              name: 'pointer',
-              size: 14,
-              active: control,
-              title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
-              ariaLabel: '回控',
-              'aria-haspopup': 'menu',
-              'aria-expanded': inputModeMenuOpen,
-              onPointerDown: onInputModePointerDown,
-              onPointerMove: onInputModePointerMove,
-              onPointerUp: onInputModePointerEnd,
-              onPointerCancel: onInputModePointerEnd,
-              onPointerLeave: onInputModePointerEnd,
-              onContextMenu: onInputModeContextMenu,
-              onClick: onInputModeClick,
-            }),
-            inputModeMenuOpen
-              ? h('div', {
-                role: 'menu',
-                'aria-label': '回控输入模式',
-                className: 'dsh-android-popup is-inputmode',
-                style: inputModeMenuBox === null
-                  ? undefined
-                  : {
-                      left: inputModeMenuBox.left,
-                      width: inputModeMenuBox.width,
-                      maxHeight: inputModeMenuBox.maxHeight,
-                      ...(inputModeMenuBox.bottom !== undefined
-                        ? { bottom: inputModeMenuBox.bottom }
-                        : { top: inputModeMenuBox.top }),
-                    },
+            h('div', { className: 'dsh-android-toolbar-left' },
+              h('div', {
+                ref: inputModeWrapRef,
+                className: 'dsh-android-inputmode-wrap',
               },
-                h('div', { className: 'dsh-android-caption' },
-                  `设备输入：${inputCapabilitySummary(inputCapabilities)}`),
-                lastPointerKind === null
-                  ? null
-                  : h('div', { className: 'dsh-android-caption' },
-                    `最近指针：${lastPointerKind === 'mouse' ? '鼠标' : '触摸'}`),
-                INPUT_MODE_ORDER.map(mode => h('button', {
-                  key: mode,
-                  type: 'button',
-                  role: 'menuitemradio',
-                  'aria-checked': inputMode === mode,
-                  className: `dsh-android-mode-item${inputMode === mode ? ' is-active' : ''}`,
-                  onClick: () => chooseInputMode(mode),
+                h(IconButton, {
+                  name: 'pointer',
+                  size: 14,
+                  active: control,
+                  title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
+                  ariaLabel: '回控',
+                  'aria-haspopup': 'menu',
+                  'aria-expanded': inputModeMenuOpen,
+                  onPointerDown: onInputModePointerDown,
+                  onPointerMove: onInputModePointerMove,
+                  onPointerUp: onInputModePointerEnd,
+                  onPointerCancel: onInputModePointerEnd,
+                  onPointerLeave: onInputModePointerEnd,
+                  onContextMenu: onInputModeContextMenu,
+                  onClick: onInputModeClick,
+                }),
+                inputModeMenuOpen
+                  ? h('div', {
+                    role: 'menu',
+                    'aria-label': '回控输入模式',
+                    className: 'dsh-android-popup is-inputmode',
+                    style: inputModeMenuBox === null
+                      ? undefined
+                      : {
+                          left: inputModeMenuBox.left,
+                          width: inputModeMenuBox.width,
+                          maxHeight: inputModeMenuBox.maxHeight,
+                          ...(inputModeMenuBox.bottom !== undefined
+                            ? { bottom: inputModeMenuBox.bottom }
+                            : { top: inputModeMenuBox.top }),
+                        },
+                  },
+                    h('div', { className: 'dsh-android-caption' },
+                      `设备输入：${inputCapabilitySummary(inputCapabilities)}`),
+                    lastPointerKind === null
+                      ? null
+                      : h('div', { className: 'dsh-android-caption' },
+                        `最近指针：${lastPointerKind === 'mouse' ? '鼠标' : '触摸'}`),
+                    INPUT_MODE_ORDER.map(mode => h('button', {
+                      key: mode,
+                      type: 'button',
+                      role: 'menuitemradio',
+                      'aria-checked': inputMode === mode,
+                      className: `dsh-android-mode-item${inputMode === mode ? ' is-active' : ''}`,
+                      onClick: () => chooseInputMode(mode),
+                    },
+                      h('span', { className: 'dsh-android-mode-name' },
+                        `${inputMode === mode ? '✓ ' : ''}${INPUT_MODE_LABEL[mode]}`),
+                      h('span', { className: 'dsh-android-mode-desc' }, INPUT_MODE_DESC[mode]),
+                    )),
+                  )
+                  : null,
+              ),
+              h(IconButton, {
+                name: 'sun',
+                size: 14,
+                title: '唤醒屏幕（息屏后重新点亮）',
+                ariaLabel: '唤醒屏幕',
+                onClick: sendWake,
+              }),
+              h(IconButton, {
+                name: 'keyboard',
+                size: 14,
+                active: keyboardOpen,
+                title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
+                ariaLabel: '虚拟键盘',
+                onClick: () => {
+                  if (keyboardOpen) closeKeyboardWindow()
+                  else openKeyboardWindow()
                 },
-                  h('span', { className: 'dsh-android-mode-name' },
-                    `${inputMode === mode ? '✓ ' : ''}${INPUT_MODE_LABEL[mode]}`),
-                  h('span', { className: 'dsh-android-mode-desc' }, INPUT_MODE_DESC[mode]),
-                )),
-              )
-              : null,
+              }),
+            ),
+            h('div', { className: 'dsh-android-toolbar-right' },
+              toolbarExpanded
+                ? h('div', {
+                  id: 'dsh-android-toolbar-drawer',
+                  ref: toolbarDrawerRef,
+                  className: 'dsh-android-toolbar-drawer',
+                  role: 'group',
+                  'aria-label': '更多工具',
+                },
+                  // Laid out right-to-left from the toggle: 输入框 → 切换画面 →
+                  // 声音 → 刷新 → 截图 → 录制 → 文件 → 剪贴板 → 详细信息.
+                  h('div', { className: 'dsh-android-toolbar-drawer-inner' },
+                    h(IconButton, {
+                      name: 'details',
+                      size: 14,
+                      active: detailsOpen,
+                      title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
+                      ariaLabel: '详细信息',
+                      onClick: toggleDetailsWindow,
+                    }),
+                    h(IconButton, {
+                      name: 'clipboard',
+                      size: 14,
+                      active: clipboardOpen || silentClipboardOn,
+                      title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
+                      ariaLabel: '剪贴板同步',
+                      onClick: toggleClipboardWindow,
+                    }),
+                    h(IconButton, {
+                      name: 'folder',
+                      size: 14,
+                      active: filesOpen,
+                      title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
+                      ariaLabel: '文件传输',
+                      onClick: toggleFilesWindow,
+                    }),
+                    h(IconButton, {
+                      name: isRecording ? 'stop' : 'record',
+                      size: 14,
+                      active: isRecording,
+                      className: isRecording ? 'is-recording' : undefined,
+                      title: recordTitle,
+                      ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
+                      disabled: recordingDisabled,
+                      onClick: isRecording ? () => stopRecording('manual') : startRecording,
+                    }),
+                    h(IconButton, {
+                      name: 'camera',
+                      size: 14,
+                      title: captureTitle,
+                      ariaLabel: '截取当前画面',
+                      disabled: captureDisabled,
+                      onClick: () => { void captureFrame() },
+                    }),
+                    h(IconButton, {
+                      name: 'refresh',
+                      size: 14,
+                      disabled: isRecording,
+                      title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
+                      ariaLabel: '刷新视频流',
+                      onClick: () => {
+                        setFrame(null)
+                        setFailed(false)
+                        setReload(value => value + 1)
+                      },
+                    }),
+                    h(IconButton, {
+                      name: soundOn && soundError === '' ? 'sound' : 'mute',
+                      size: 14,
+                      active: soundOn && soundError === '',
+                      disabled: soundDisabled || isRecording,
+                      title: isRecording
+                        ? '录制中，请先停止录制再切换声音'
+                        : soundOn
+                          ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
+                          : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
+                      ariaLabel: soundOn ? '关闭声音' : '开启声音',
+                      onClick: toggleSound,
+                    }),
+                    h(IconButton, {
+                      name: view === VIEW.video ? 'image' : 'video',
+                      size: 14,
+                      disabled: isRecording,
+                      title: isRecording
+                        ? '录制中，请先停止录制再切换画面模式'
+                        : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
+                      ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
+                      onClick: () => {
+                        setStatus('')
+                        setFailed(false)
+                        setMarker(null)
+                        setGesture(null)
+                        setView(view === VIEW.video ? VIEW.image : VIEW.video)
+                      },
+                    }),
+                    h(IconButton, {
+                      name: 'type',
+                      size: 14,
+                      active: inputOpen,
+                      title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
+                      ariaLabel: '输入框',
+                      onClick: () => {
+                        if (inputOpen) {
+                          closeInputBar()
+                          return
+                        }
+                        openInputBar(false)
+                        void refreshIme()
+                      },
+                    }),
+                  ),
+                )
+                : null,
+              h(IconButton, {
+                name: 'more',
+                size: 14,
+                active: toolbarExpanded,
+                title: toolbarExpanded ? '收起更多工具' : '展开更多工具',
+                ariaLabel: toolbarExpanded ? '收起更多工具' : '展开更多工具',
+                'aria-expanded': toolbarExpanded,
+                'aria-controls': toolbarExpanded ? 'dsh-android-toolbar-drawer' : undefined,
+                onClick: () => setToolbarExpanded(expanded => !expanded),
+              }),
+            ),
           ),
-          h(IconButton, {
-            name: 'type',
-            size: 14,
-            active: inputOpen,
-            title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
-            ariaLabel: '输入框',
-            onClick: () => {
-              if (inputOpen) {
-                closeInputBar()
-                return
-              }
-              openInputBar(false)
-              void refreshIme()
-            },
-          }),
-          h(IconButton, {
-            name: 'keyboard',
-            size: 14,
-            active: keyboardOpen,
-            title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
-            ariaLabel: '虚拟键盘',
-            onClick: () => {
-              if (keyboardOpen) closeKeyboardWindow()
-              else openKeyboardWindow()
-            },
-          }),
-          h(IconButton, {
-            name: view === VIEW.video ? 'image' : 'video',
-            size: 14,
-            disabled: isRecording,
-            title: isRecording
-              ? '录制中，请先停止录制再切换画面模式'
-              : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
-            ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
-            onClick: () => {
-              setStatus('')
-              setFailed(false)
-              setMarker(null)
-              setGesture(null)
-              setView(view === VIEW.video ? VIEW.image : VIEW.video)
-            },
-          }),
-          h(IconButton, {
-            name: soundOn && soundError === '' ? 'sound' : 'mute',
-            size: 14,
-            active: soundOn && soundError === '',
-            disabled: soundDisabled || isRecording,
-            title: isRecording
-              ? '录制中，请先停止录制再切换声音'
-              : soundOn
-                ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
-                : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
-            ariaLabel: soundOn ? '关闭声音' : '开启声音',
-            onClick: toggleSound,
-          }),
-          h(IconButton, {
-            name: 'refresh',
-            size: 14,
-            disabled: isRecording,
-            title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
-            ariaLabel: '刷新视频流',
-            onClick: () => {
-              setFrame(null)
-              setFailed(false)
-              setReload(value => value + 1)
-            },
-          }),
-          h(IconButton, {
-            name: 'camera',
-            size: 14,
-            title: captureTitle,
-            ariaLabel: '截取当前画面',
-            disabled: captureDisabled,
-            onClick: () => { void captureFrame() },
-          }),
-          h(IconButton, {
-            name: isRecording ? 'stop' : 'record',
-            size: 14,
-            active: isRecording,
-            className: isRecording ? 'is-recording' : undefined,
-            title: recordTitle,
-            ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
-            disabled: recordingDisabled,
-            onClick: isRecording ? () => stopRecording('manual') : startRecording,
-          }),
-          h(IconButton, {
-            name: 'folder',
-            size: 14,
-            active: filesOpen,
-            title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
-            ariaLabel: '文件传输',
-            onClick: toggleFilesWindow,
-          }),
-          h(IconButton, {
-            name: 'clipboard',
-            size: 14,
-            active: clipboardOpen || silentClipboardOn,
-            title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
-            ariaLabel: '剪贴板同步',
-            onClick: toggleClipboardWindow,
-          }),
-          h(IconButton, {
-            name: 'details',
-            size: 14,
-            active: detailsOpen,
-            title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
-            ariaLabel: '详细信息',
-            onClick: toggleDetailsWindow,
-          }),
-          h(IconButton, {
-            name: 'sun',
-            size: 14,
-            title: '唤醒屏幕（息屏后重新点亮）',
-            ariaLabel: '唤醒屏幕',
-            onClick: sendWake,
-          }),
-        ),
       )
     }
 
