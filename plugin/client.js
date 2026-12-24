@@ -42,7 +42,7 @@ window.__ModuleLoader__.load({
      */
     const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69, clipboard: 70, hud: 72 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
-    const CLIENT_VERSION = '0.21.1'
+    const CLIENT_VERSION = '0.22.0'
     /** Legacy width multiplier, migrated once to a resolution-independent area. */
     const LEGACY_ZOOM_KEY = 'dsh-android-control-zoom'
     /** Last device picked in the panel (adb serial / Wi-Fi endpoint). */
