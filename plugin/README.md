@@ -59,14 +59,12 @@ coalesced per frame and every pointer lifts independently. It is injected only
 through the scrcpy control channel over the WebSocket `touch` operation (no
 HTTP route, no adb fallback); image mode, a closed WebSocket, or a desktop
 mouse/trackpad ignores extra pointers and keeps the single-finger path.
-The **回控** button has three input modes: **auto** (default), **touch**, and
-**mouse**. A short click toggles control; long-press (or right-click) opens a
-mode menu that also reports detected input capabilities and the most recent
-pointer type. Auto mode routes each pointer event by
-`PointerEvent.pointerType`, so a hybrid touchscreen + mouse device can use
-both without switching manually; only events without `pointerType` fall back
-to `maxTouchPoints` / `(any-pointer: fine|coarse)` / `(pointer: fine|coarse)`
-media queries. Mouse mode creates a UHID virtual HID mouse over the scrcpy
+The **回控** button has two input modes: **touch** (default) and **mouse**
+(experimental). A short click toggles control; long-press (or right-click)
+opens a mode menu that also reports detected input capabilities and the most
+recent pointer type. The former auto mode is hidden; pointer events no longer
+route by `PointerEvent.pointerType`, and a stored `auto` preference falls back
+to touch. Mouse mode creates a UHID virtual HID mouse over the scrcpy
 control channel, so Android draws its **native mouse pointer** and receives
 real left/right/middle clicks and drags (right click opens Android's
 secondary-click menu while the host context menu is suppressed; wheel

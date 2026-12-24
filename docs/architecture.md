@@ -663,12 +663,11 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   保留浏览器缩放；指针按住或长按拖动进行中丢弃滚轮，避免与触摸手势并发。发送复用
   `requestPanelOp('scroll')`，面板 WebSocket 不可用时仍走匹配的 HTTP 路由。
 - **输入模式与鼠标路由**：面板保存 `localStorage['dsh-android-control-input-mode']`，
-  取值 `auto`（默认，缺省/非法值都回到它）、`touch`、`mouse`。回控按钮短按仍切换回控
-  开关；长按 500 ms（或右键/键盘上下文菜单键）打开固定的模式弹窗，弹窗按当前
-  `matchMedia`/`navigator.maxTouchPoints` 显示设备输入能力，并显示最近一次
-  `PointerEvent.pointerType` 归类；点击弹窗外或 Esc 关闭。自动模式按每个
-  pointerdown/pointermove 的 `pointerType` 路由（`mouse`→鼠标，`touch`/`pen`→触摸），
-  没有 `pointerType` 时才用媒体查询回退；混合设备因此可逐事件区分。鼠标路径要求
+  取值 `touch`（默认，缺省/非法值以及旧版 `auto` 都回到它）与 `mouse`（标记实验性）。
+  自动识别模式已从菜单隐藏，不再按 `PointerEvent.pointerType` 逐事件路由。回控按钮短按
+  仍切换回控开关；长按 500 ms（或右键/键盘上下文菜单键）打开固定的模式弹窗，弹窗按
+  当前 `matchMedia`/`navigator.maxTouchPoints` 显示设备输入能力，并显示最近一次
+  `PointerEvent.pointerType` 归类；点击弹窗外或 Esc 关闭。鼠标路径要求
   `control` 开启、视频流、`frameReady` 且面板 WebSocket 打开，否则左键回退触摸路径、
   右键/中键提示不可用。客户端在首次进入鼠标路径（首次悬停或按下）前发送带 `id` 的
   `mouse enable`，Host 返回
@@ -678,10 +677,10 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   约 50 Hz 轮换到多只虚拟鼠标、拖动限制到约 20 Hz。`pointercancel`、失去捕获、切模式、
   关闭回控、切换画面/流、失焦/隐藏、收起面板、卸载或面板 WebSocket 断开时发送
   `release`/`disable` 并清理本地状态；切到触摸模式、关闭回控、切换画面/流、关闭面板、
-  卸载或 WebSocket 断开时同时发送 `mouse disable` 销毁 UHID 设备。自动模式下鼠标后端
-  一旦启用会保持到上述清理时机，避免触摸/鼠标混合使用时反复重建。自动/鼠标模式在视口
-  上拦截右键 `contextmenu` 与中键 `mousedown` 默认动作，触摸模式保留浏览器默认。输入
-  模式只影响面板指针事件，Agent 工具与侧键映射不变。
+  卸载或 WebSocket 断开时同时发送 `mouse disable` 销毁 UHID 设备。鼠标模式下鼠标后端
+  一旦启用会保持到上述清理时机。鼠标模式在视口上拦截右键 `contextmenu` 与中键
+  `mousedown` 默认动作，触摸模式保留浏览器默认。输入模式只影响面板指针事件，Agent
+  工具与侧键映射不变。
 - **其它面板操作**：`tap`/`swipe`/`scroll`/`key`/`text`/`input`/`wake`/`ime.get`/`ime.set`/
   `field.prepare`/`field.read`/`secure.get` 均经 `requestPanelOp()` 迁移；输入同步继续
   使用 revision + needResync 语义（`needResync` 通过 WS 错误帧的 `body` 传递）。

@@ -154,12 +154,14 @@ window.__ModuleLoader__.load({
     const VIEW = Object.freeze({ video: 'video', image: 'image' })
     const VIEW_LABEL = Object.freeze({ video: '视频流', image: '图片流' })
     /** Panel input modes; stored as the user's manual preference. */
-    const INPUT_MODE = Object.freeze({ auto: 'auto', touch: 'touch', mouse: 'mouse' })
+    const INPUT_MODE = Object.freeze({ touch: 'touch', mouse: 'mouse' })
     const INPUT_MODE_KEY = 'dsh-android-control-input-mode'
-    const INPUT_MODE_ORDER = Object.freeze([INPUT_MODE.auto, INPUT_MODE.touch, INPUT_MODE.mouse])
-    const INPUT_MODE_LABEL = Object.freeze({ auto: '自动识别', touch: '触摸', mouse: '鼠标' })
+    const INPUT_MODE_ORDER = Object.freeze([INPUT_MODE.touch, INPUT_MODE.mouse])
+    const INPUT_MODE_LABEL = Object.freeze({
+      touch: '触摸',
+      mouse: '鼠标（实验性）',
+    })
     const INPUT_MODE_DESC = Object.freeze({
-      auto: '按当前指针类型自动切换',
       touch: '触屏手势：点击、拖动、长按、多指',
       mouse: '系统光标、左右中键与滚轮（需要视频流）',
     })
@@ -174,9 +176,9 @@ window.__ModuleLoader__.load({
     function readStoredInputMode() {
       try {
         const value = window.localStorage.getItem(INPUT_MODE_KEY)
-        return value === 'touch' || value === 'mouse' ? value : INPUT_MODE.auto
+        return value === INPUT_MODE.mouse ? INPUT_MODE.mouse : INPUT_MODE.touch
       } catch {
-        return INPUT_MODE.auto
+        return INPUT_MODE.touch
       }
     }
 
@@ -193,9 +195,8 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * Hardware input capabilities for the mode-menu hint and the fallback for
-     * events without a pointerType. Hybrid devices report touch and mouse
-     * together; actual gestures are still routed by PointerEvent.pointerType.
+     * Hardware input capabilities for the mode-menu hint. Hybrid devices report
+     * touch and mouse together; pointer events follow the selected input mode.
      */
     function detectInputCapabilities() {
       const rawTouchPoints = typeof navigator === 'object' && navigator !== null ? Number(navigator.maxTouchPoints) : 0
@@ -7331,20 +7332,10 @@ window.__ModuleLoader__.load({
       }
 
       /**
-       * Resolve whether one pointer event should use the synthetic mouse path.
-       * Auto mode decides per event from PointerEvent.pointerType, which is
-       * the reliable way to tell mouse from touch on hybrid devices; the
-       * media-query fallback only covers browsers that omit pointerType.
+       * Whether pointer events use the synthetic mouse path. The default touch
+       * mode always uses touch gestures; mouse mode is an explicit opt-in.
        */
-      const usesMousePointer = (pointerType) => {
-        if (inputMode === INPUT_MODE.mouse) return true
-        if (inputMode === INPUT_MODE.touch) return false
-        const kind = pointerKindOf(pointerType)
-        if (kind === 'mouse') return true
-        if (kind === 'touch') return false
-        const caps = detectInputCapabilities()
-        return caps.mouse && !caps.touch
-      }
+      const usesMousePointer = () => inputMode === INPUT_MODE.mouse
 
       const cancelMouseHover = () => {
         const state = mouseHoverRef.current
@@ -7433,7 +7424,7 @@ window.__ModuleLoader__.load({
             backend.state = 'enabled'
             backend.mode = body?.mode === 'sdk' ? 'sdk' : 'uhid'
             if (backend.mode === 'sdk') {
-              setStatus('鼠标模式：当前设备不可用 UHID，已回退 SDK 鼠标注入')
+              setStatus('鼠标模式（实验性）：当前设备不可用 UHID，已回退 SDK 鼠标注入')
             }
           },
           (error) => {
@@ -7498,7 +7489,7 @@ window.__ModuleLoader__.load({
       }
 
       const chooseInputMode = (next) => {
-        if (next !== INPUT_MODE.auto && next !== INPUT_MODE.touch && next !== INPUT_MODE.mouse) return
+        if (next !== INPUT_MODE.touch && next !== INPUT_MODE.mouse) return
         cancelInputModePress()
         cancelMouseHover()
         releaseMouseInput()
@@ -7507,7 +7498,7 @@ window.__ModuleLoader__.load({
         storeInputMode(next)
         setInputModeMenuOpen(false)
         if (next === INPUT_MODE.mouse && view !== VIEW.video) {
-          setStatus('输入模式：鼠标（鼠标回控需要视频流，当前图片流下点击仍按触摸发送）')
+          setStatus('输入模式：鼠标（实验性）· 需要视频流，当前图片流下点击仍按触摸发送')
         } else {
           setStatus(`输入模式：${INPUT_MODE_LABEL[next]}`)
         }
@@ -8014,7 +8005,7 @@ window.__ModuleLoader__.load({
         const pointerKind = pointerKindOf(event.pointerType)
         notePointerKind(pointerKind)
         const buttonName = MOUSE_BUTTON_NAMES[event.button]
-        const wantsMouse = usesMousePointer(event.pointerType)
+        const wantsMouse = usesMousePointer()
         const mouseUsable = view === VIEW.video && frameReady && panelChannel.isOpen()
         if (wantsMouse) {
           if (buttonName !== undefined && mouseUsable) {
@@ -8233,7 +8224,7 @@ window.__ModuleLoader__.load({
           // Button-less hover updates the synthetic pointer. Only a real mouse
           // pointer hover is forwarded, and never while a touch gesture or
           // long-press drag owns the control channel.
-          if (control && event.pointerType === 'mouse' && usesMousePointer('mouse')
+          if (control && event.pointerType === 'mouse' && usesMousePointer()
             && view === VIEW.video && frameReady && panelChannel.isOpen()
             && liveDragRef.current === null) {
             const point = elementPoint(event, event.currentTarget)
@@ -8380,7 +8371,7 @@ window.__ModuleLoader__.load({
 
       const onSurfaceContextMenu = (event) => {
         if (!control || inputMode === INPUT_MODE.touch) return
-        // Auto/mouse modes turn the right click (or a long press) into a
+        // Mouse mode turns the right click (or a long press) into a
         // remote action; never open the host page menu over the mirror.
         event.preventDefault()
       }
