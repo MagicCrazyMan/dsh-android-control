@@ -19,6 +19,20 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_WIDTH = 288
+    /** Smallest usable panel footprint (including padding and border). */
+    const PANEL_MIN_WIDTH = 144
+    /**
+     * Horizontal card chrome (10px padding + 1px border on both sides). The
+     * mirror box is always this much narrower than the floating panel.
+     */
+    const PANEL_CHROME_WIDTH = 22
+    /** Rough permanent chrome height before the first layout measurement. */
+    const PANEL_CHROME_HEIGHT_FALLBACK = 98
+    const PANEL_SIZE_KEY = 'dsh-android-control-panel-size'
+    const PANEL_SIZE_VERSION = 1
+    const MAX_PANEL_AREA = 100_000_000
+    /** Typical portrait phone, only used before the first device info arrives. */
+    const DEFAULT_FRAME_ASPECT = 1080 / 2400
     /**
      * Stacking order of the plugin's own overlays. The host mounts
      * `shell.overlay` inside its own z-index 20 layer, so these values order
@@ -29,13 +43,12 @@ window.__ModuleLoader__.load({
     const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69, clipboard: 70, hud: 72 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
     const CLIENT_VERSION = '0.21.1'
-    /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
-    const ZOOM_KEY = 'dsh-android-control-zoom'
+    /** Legacy width multiplier, migrated once to a resolution-independent area. */
+    const LEGACY_ZOOM_KEY = 'dsh-android-control-zoom'
     /** Last device picked in the panel (adb serial / Wi-Fi endpoint). */
     const DEVICE_KEY = 'dsh-android-control-device'
-    const ZOOM_MIN = 0.5
-    const ZOOM_MAX = 2
-    const ZOOM_STEP = 0.1
+    const LEGACY_ZOOM_MIN = 0.5
+    const LEGACY_ZOOM_MAX = 2
     const CLIPBOARD_POS_KEY = 'dsh-android-control-clipboard-pos'
     const CLIPBOARD_SILENT_KEY = 'dsh-android-control-silent-clipboard'
     const CLIPBOARD_WIDTH = 312
@@ -46,19 +59,115 @@ window.__ModuleLoader__.load({
     /** Give a fresh copy priority over an already scheduled phone poll. */
     const CLIPBOARD_COPY_DEFER_MS = 100
 
-    /** Clamp and read the persisted zoom factor (default 100%). */
-    function readStoredZoom() {
+    function normalizeFrameAspect(aspect) {
+      return Number.isFinite(aspect) && aspect > 0 ? aspect : DEFAULT_FRAME_ASPECT
+    }
+
+    /**
+     * Read the user's visual size intent. The mirror area is measured in CSS
+     * pixels and deliberately does not include the device's pixel resolution,
+     * DPR or the panel's fixed chrome.
+     */
+    function readStoredPanelArea() {
       try {
-        const value = Number(window.localStorage.getItem(ZOOM_KEY))
-        if (!Number.isFinite(value) || value === 0) return 1
-        return Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, value)) * 10) / 10
+        const raw = window.localStorage.getItem(PANEL_SIZE_KEY)
+        if (raw === null || raw === '') return null
+        const data = JSON.parse(raw)
+        if (data === null || typeof data !== 'object' || data.version !== PANEL_SIZE_VERSION) return null
+        const area = Number(data.area)
+        if (!Number.isFinite(area) || area <= 0 || area > MAX_PANEL_AREA) return null
+        return area
       } catch {
-        return 1
+        return null
       }
     }
 
-    function storeZoom(value) {
-      try { window.localStorage.setItem(ZOOM_KEY, String(value)) } catch { /* private mode */ }
+    /** Persist the area; returns false when storage is unavailable. */
+    function storePanelArea(area) {
+      if (!Number.isFinite(area) || area <= 0) return false
+      try {
+        window.localStorage.setItem(PANEL_SIZE_KEY, JSON.stringify({
+          version: PANEL_SIZE_VERSION,
+          area: Math.min(MAX_PANEL_AREA, Math.max(1, Math.round(area))),
+        }))
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    /**
+     * Read the pre-area width zoom for a one-time migration. The size becomes
+     * an area at the first real frame aspect, after which this key is deleted.
+     */
+    function readLegacyZoom() {
+      try {
+        const raw = window.localStorage.getItem(LEGACY_ZOOM_KEY)
+        if (raw === null || raw === '') return null
+        const value = Number(raw)
+        if (!Number.isFinite(value) || value === 0) return null
+        const clamped = Math.min(LEGACY_ZOOM_MAX, Math.max(LEGACY_ZOOM_MIN, value))
+        return Math.round(clamped * 10) / 10
+      } catch {
+        return null
+      }
+    }
+
+    function clearLegacyZoom() {
+      try { window.localStorage.removeItem(LEGACY_ZOOM_KEY) } catch { /* private mode */ }
+    }
+
+    /** Mirror-box area for a requested CSS width. */
+    function mirrorAreaForWidth(width, aspect) {
+      const safeWidth = Number.isFinite(width) ? Math.max(0, width) : 0
+      return safeWidth * safeWidth / normalizeFrameAspect(aspect)
+    }
+
+    /**
+     * Derive the mirror box from a stored area. It is first fitted uniformly
+     * into the available box, then only raised to the minimum usable width if
+     * that still fits. The stored intent itself is never modified here.
+     */
+    function fitMirrorSize(area, aspect, maxWidth, maxHeight, minWidth = 0) {
+      const ratio = normalizeFrameAspect(aspect)
+      const safeArea = Number.isFinite(area) && area > 0 ? area : 1
+      const idealWidth = Math.sqrt(safeArea * ratio)
+      const widthLimit = Number.isFinite(maxWidth) ? Math.max(0, maxWidth) : 0
+      const heightLimit = Number.isFinite(maxHeight) ? Math.max(0, maxHeight) : 0
+      const limit = Math.min(widthLimit, heightLimit * ratio)
+      const minimum = Math.min(Math.max(0, Number.isFinite(minWidth) ? minWidth : 0), limit)
+      const width = Math.max(minimum, Math.min(idealWidth, limit))
+      return {
+        width,
+        height: width / ratio,
+        area: width * width / ratio,
+        limited: idealWidth > limit + 1e-9,
+        minApplied: idealWidth < minimum - 1e-9,
+      }
+    }
+
+    /** Clamp a requested mirror width to the space left at a fixed top-left. */
+    function clampMirrorWidth(width, aspect, maxWidth, maxHeight, minWidth = 0) {
+      const ratio = normalizeFrameAspect(aspect)
+      const widthLimit = Number.isFinite(maxWidth) ? Math.max(0, maxWidth) : 0
+      const heightLimit = Number.isFinite(maxHeight) ? Math.max(0, maxHeight) : 0
+      const limit = Math.min(widthLimit, heightLimit * ratio)
+      const minimum = Math.min(Math.max(0, Number.isFinite(minWidth) ? minWidth : 0), limit)
+      return Math.max(minimum, Math.min(Number.isFinite(width) ? width : 0, limit))
+    }
+
+    /**
+     * Project a free 2-D pointer delta onto the locked-aspect diagonal. This
+     * makes rightward and downward drags both grow the corner instead of
+     * silently ignoring movement on one axis.
+     */
+    function mirrorWidthFromDrag(startWidth, startHeight, dx, dy, aspect) {
+      const ratio = normalizeFrameAspect(aspect)
+      const safeWidth = Number.isFinite(startWidth) && startWidth > 0 ? startWidth : 1
+      const safeHeight = Number.isFinite(startHeight) && startHeight > 0 ? startHeight : safeWidth / ratio
+      const targetWidth = safeWidth + (Number.isFinite(dx) ? dx : 0)
+      const targetHeight = safeHeight + (Number.isFinite(dy) ? dy : 0)
+      return (ratio * ratio * targetWidth + ratio * targetHeight) / (ratio * ratio + 1)
     }
 
     function readStoredDevice() {
@@ -1439,6 +1548,37 @@ window.__ModuleLoader__.load({
   align-items: center;
   justify-content: center;
 }
+/* The toolbar is static on purpose: this absolutely positioned child anchors
+   to the fixed .dsh-android-card, so it sits on the corner without adding a
+   row or changing the toolbar height. */
+.dsh-android-resize-handle {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  box-sizing: border-box;
+  width: 22px;
+  height: 18px;
+  padding: 0 2px 1px 0;
+  border: 0;
+  border-radius: var(--ac-radius-xs);
+  background: transparent;
+  color: var(--ac-text-tertiary);
+  cursor: nwse-resize;
+  touch-action: none;
+  user-select: none;
+  transition: color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-resize-handle:hover { color: var(--ac-text); }
+.dsh-android-resize-handle.is-active {
+  color: var(--ac-accent);
+}
+.dsh-android-resize-handle:focus-visible {
+  outline: 2px solid var(--ac-focus);
+  outline-offset: -2px;
+}
 .dsh-android-tooltip,
 .dsh-android-popup {
   position: absolute;
@@ -2218,7 +2358,6 @@ window.__ModuleLoader__.load({
         fps: 0,
         bitrate: 0,
         codec: null,
-        zoom: 1,
         debugOn: false,
         stayAwakeBusy: false,
         hevcSupported: null,
@@ -3649,7 +3788,6 @@ window.__ModuleLoader__.load({
             : '—',
         ],
         ['编码', state.view === VIEW.video ? codecLabel : 'JPEG'],
-        ['画面缩放', `${Math.round(state.zoom * 100)}%`],
         ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
         ['调试日志', state.debugOn ? '开' : '关'],
         ['提示信息', state.notice !== '' ? state.notice : '—'],
@@ -3694,37 +3832,7 @@ window.__ModuleLoader__.load({
           className: 'dsh-android-detail-row',
         },
           h('span', { className: 'dsh-android-detail-label' }, label),
-          label === '画面缩放'
-            ? h('div', { style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: 4 } },
-              h(Button, {
-                variant: 'square',
-                icon: h(UiIcon, { name: 'minus', size: 11 }),
-                title: '缩小画面（最小 50%）',
-                'aria-label': '缩小画面',
-                onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(-ZOOM_STEP) },
-              }),
-              h(Button, {
-                variant: 'link',
-                className: 'is-accent',
-                label: `${Math.round(state.zoom * 100)}%`,
-                title: '点击恢复 100%',
-                onClick: () => { if (typeof actions.resetZoom === 'function') actions.resetZoom() },
-                style: {
-                  flex: 'none',
-                  minWidth: 42,
-                  height: 20,
-                  justifyContent: 'center',
-                  fontVariantNumeric: 'tabular-nums',
-                },
-              }),
-              h(Button, {
-                variant: 'square',
-                icon: h(UiIcon, { name: 'plus', size: 11 }),
-                title: '放大画面（最大 200%）',
-                'aria-label': '放大画面',
-                onClick: () => { if (typeof actions.zoomBy === 'function') actions.zoomBy(ZOOM_STEP) },
-              }))
-            : label === '调试日志'
+          label === '调试日志'
             ? h(Button, {
               variant: 'link',
               active: state.debugOn,
@@ -4998,7 +5106,20 @@ window.__ModuleLoader__.load({
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
       const [mode, setMode] = React.useState(MODE.loading)
       const [secureWindow, setSecureWindow] = React.useState(false)
-      const [zoom, setZoom] = React.useState(readStoredZoom)
+      const [panelArea, setPanelArea] = React.useState(readStoredPanelArea)
+      const initialZoomRef = React.useRef(null)
+      if (initialZoomRef.current === null) {
+        initialZoomRef.current = panelArea === null ? (readLegacyZoom() ?? 1) : 1
+      }
+      const [frameAspect, setFrameAspect] = React.useState(null)
+      const frameAspectRef = React.useRef(null)
+      const [viewport, setViewport] = React.useState(() => ({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        caption: windowsCaptionInset(),
+      }))
+      const [baseChromeHeight, setBaseChromeHeight] = React.useState(PANEL_CHROME_HEIGHT_FALLBACK)
+      const [resizePreview, setResizePreview] = React.useState(null)
       const [anchor, setAnchor] = React.useState(() => {
         const saved = readPosition(ANCHOR_POS_KEY) ?? {
           x: window.innerWidth - 52 - 20,
@@ -5015,12 +5136,6 @@ window.__ModuleLoader__.load({
       const [hostVersion, setHostVersion] = React.useState(null)
       const [hostVersionStatus, setHostVersionStatus] = React.useState('idle')
       const versionTooltipOpen = versionHover || versionFocus || versionPinned
-      const panelWidth = Math.min(Math.round(PANEL_WIDTH * zoom), Math.max(200, window.innerWidth - 16))
-      const applyZoom = React.useCallback((next) => {
-        const clamped = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next)) * 10) / 10
-        storeZoom(clamped)
-        setZoom(clamped)
-      }, [])
       const anchorRef = React.useRef(anchor)
       React.useEffect(() => { anchorRef.current = anchor }, [anchor])
       const buttonRef = React.useRef(null)
@@ -5031,7 +5146,8 @@ window.__ModuleLoader__.load({
       const devicePopupRef = React.useRef(null)
       const buttonDragRef = React.useRef(null)
       const panelDragRef = React.useRef(null)
-      const panelMovedRef = React.useRef(false)
+      const panelResizeRef = React.useRef(null)
+      const resizeRafRef = React.useRef(null)
       const inputModeWrapRef = React.useRef(null)
       const toolbarDrawerRef = React.useRef(null)
       const inputModePressRef = React.useRef(null)
@@ -5043,8 +5159,6 @@ window.__ModuleLoader__.load({
       const mouseHoverRef = React.useRef({ pending: null, timer: null, lastSentAt: 0 })
       /** Host-side mouse backend lifecycle: idle → pending → enabled. */
       const mouseBackendRef = React.useRef({ state: 'idle', mode: null, token: 0 })
-      // A fresh open always starts from the anchor (manual drags are per-session).
-      React.useEffect(() => { if (open) panelMovedRef.current = false }, [open])
       const [info, setInfo] = React.useState(null)
       const [debugOn, setDebugOn] = React.useState(false)
       const [stayAwakeBusy, setStayAwakeBusy] = React.useState(false)
@@ -5146,6 +5260,76 @@ window.__ModuleLoader__.load({
         ? '未连接'
         : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
       const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
+      const inputBarVisible = inputOpen && mode === MODE.ready && !keyboardOpen
+      const infoAspect = info !== null
+        && Number.isFinite(Number(info.deviceWidth))
+        && Number.isFinite(Number(info.deviceHeight))
+        && Number(info.deviceWidth) > 0
+        && Number(info.deviceHeight) > 0
+        ? Number(info.deviceWidth) / Number(info.deviceHeight)
+        : null
+      // The last decoded frame wins. Info is only a placeholder before the
+      // first frame and never an authoritative orientation source.
+      const layoutAspect = normalizeFrameAspect(frameAspect ?? infoAspect)
+      const pendingMirrorWidth = Math.max(
+        1,
+        PANEL_WIDTH * initialZoomRef.current - PANEL_CHROME_WIDTH,
+      )
+      const effectiveArea = panelArea ?? mirrorAreaForWidth(pendingMirrorWidth, layoutAspect)
+      const minMirrorWidth = Math.max(0, PANEL_MIN_WIDTH - PANEL_CHROME_WIDTH)
+      const mirrorMaxWidth = Math.max(0, viewport.width - 16 - PANEL_CHROME_WIDTH)
+      const mirrorMaxHeight = Math.max(
+        0,
+        viewport.height - viewport.caption - 16 - baseChromeHeight,
+      )
+      const fittedMirror = fitMirrorSize(
+        effectiveArea,
+        layoutAspect,
+        mirrorMaxWidth,
+        mirrorMaxHeight,
+        minMirrorWidth,
+      )
+      const frameWidth = resizePreview === null ? fittedMirror.width : resizePreview.width
+      const frameHeight = resizePreview === null ? fittedMirror.height : resizePreview.height
+      const displayAspect = resizePreview === null
+        ? layoutAspect
+        : normalizeFrameAspect(resizePreview.width / resizePreview.height)
+      const panelWidth = frameWidth + PANEL_CHROME_WIDTH
+      const panelHeight = frameHeight + baseChromeHeight
+      const panelClampHeight = mode === MODE.ready ? panelHeight : 240
+      const resizeHandleVisible = mode === MODE.ready && frameAspect !== null
+      const noteFrameSize = React.useCallback((width, height) => {
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+        const next = width / height
+        const previous = frameAspectRef.current
+        if (previous !== null && Math.abs(previous - next) < 1e-6) return
+        frameAspectRef.current = next
+        setFrameAspect(next)
+      }, [])
+
+      React.useLayoutEffect(() => {
+        if (!open || mode !== MODE.ready || inputBarVisible) return
+        const panel = panelRef.current
+        const mirror = viewportRef.current
+        if (panel === null || mirror === null) return
+        const measured = panel.getBoundingClientRect().height - mirror.getBoundingClientRect().height
+        if (!Number.isFinite(measured) || measured <= 0) return
+        setBaseChromeHeight(previous => (
+          Math.abs(previous - measured) > 0.5 ? measured : previous
+        ))
+      }, [open, mode, inputBarVisible, resizeHandleVisible, toolbarExpanded, viewport.width, viewport.height])
+
+      React.useEffect(() => {
+        if (panelArea !== null || frameAspect === null) return
+        const area = mirrorAreaForWidth(Math.max(1, pendingMirrorWidth), frameAspect)
+        setPanelArea(area)
+        if (storePanelArea(area)) clearLegacyZoom()
+      }, [panelArea, frameAspect, pendingMirrorWidth])
+
+      React.useEffect(() => {
+        if (panelArea !== null) clearLegacyZoom()
+      }, [])
+
       // A recording belongs to exactly one mirror session (view, device, codec,
       // reload, sound mode). Any change finalizes and exports the current file
       // instead of letting it span a stream restart.
@@ -5593,6 +5777,9 @@ window.__ModuleLoader__.load({
             fail(error?.message ?? '画面绘制失败')
             return
           }
+          // Only a decoded frame is authoritative for the panel aspect: meta
+          // can arrive before the first frame and device info can be stale.
+          noteFrameSize(width, height)
           if (mismatched && !sizeWarned) {
             sizeWarned = true
             setStatus('解码器输出尺寸与视频流不一致，建议改用 H.264', 'warning', { toast: '建议改用 H.264' })
@@ -6107,7 +6294,7 @@ window.__ModuleLoader__.load({
           if (decoder !== null && decoder.state !== 'closed') decoder.close()
           setFrameReadyKey(previous => (previous === frameKey ? null : previous))
         }
-      }, [open, mode, view, reload, effectiveCodec, soundOn])
+      }, [open, mode, view, reload, effectiveCodec, soundOn, noteFrameSize])
 
       React.useEffect(() => {
         if (!open || mode !== MODE.ready || view !== VIEW.image) return undefined
@@ -7165,20 +7352,17 @@ window.__ModuleLoader__.load({
           fps,
           bitrate,
           codec: effectiveCodec,
-          zoom,
           debugOn,
           stayAwakeBusy,
           hevcSupported: hybridHevcSupported,
           hevcReason: hevcUnsupportedReason,
           notice: noticeDetail,
         })
-      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, effectiveCodec, zoom, debugOn, stayAwakeBusy, hybridHevcSupported, hevcUnsupportedReason, noticeDetail])
+      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, effectiveCodec, debugOn, stayAwakeBusy, hybridHevcSupported, hevcUnsupportedReason, noticeDetail])
 
       React.useEffect(() => {
         detailsUi.actions = {
           closeDetailsWindow,
-          zoomBy: (delta) => applyZoom(zoom + delta),
-          resetZoom: () => applyZoom(1),
           selectCodec: (next) => {
             if (next !== 'h264' && next !== 'h265') return
             if (next === 'h265' && hybridHevcSupported !== true) return
@@ -7232,7 +7416,7 @@ window.__ModuleLoader__.load({
               .finally(() => setStayAwakeBusy(false))
           },
         }
-      }, [closeDetailsWindow, applyZoom, zoom, hybridHevcSupported, debugOn, stayAwakeOn, stayAwakeBusy])
+      }, [closeDetailsWindow, hybridHevcSupported, debugOn, stayAwakeOn, stayAwakeBusy])
 
       React.useEffect(() => {
         filesUi.setState({
@@ -8934,11 +9118,144 @@ window.__ModuleLoader__.load({
       }
       const onPanelPointerMove = (event) => {
         moveDrag(event, panelRef, panelDragRef, (next) => {
-          panelMovedRef.current = true
           setPanelPosition(next)
         })
       }
       const onPanelPointerUp = (event) => { endDrag(event, panelDragRef, null) }
+
+      const mirrorLimitsAt = (position, aspect) => ({
+        maxWidth: Math.max(0, window.innerWidth - 8 - position.x - PANEL_CHROME_WIDTH),
+        maxHeight: Math.max(0, window.innerHeight - 8 - position.y - baseChromeHeight),
+        minWidth: Math.max(0, PANEL_MIN_WIDTH - PANEL_CHROME_WIDTH),
+      })
+
+      const materializePanelPosition = () => {
+        const panel = panelRef.current
+        if (panel === null) return null
+        const rect = panel.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) return null
+        return clampPosition(rect.left, rect.top, rect.width, rect.height)
+      }
+
+      const beginPanelResize = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        if (panelResizeRef.current !== null || mode !== MODE.ready || frameAspect === null) return
+        const panel = panelRef.current
+        const mirror = viewportRef.current
+        if (panel === null || mirror === null) return
+        const rect = panel.getBoundingClientRect()
+        const frameRect = mirror.getBoundingClientRect()
+        if (frameRect.width <= 0 || frameRect.height <= 0) return
+        const topLeft = clampPosition(rect.left, rect.top, rect.width, rect.height)
+        const last = { width: frameRect.width, height: frameRect.height }
+        panelResizeRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          startWidth: last.width,
+          startHeight: last.height,
+          aspect: frameAspect,
+          topLeft,
+          last,
+          moved: false,
+        }
+        setPanelPosition(topLeft)
+        setResizePreview(last)
+        try { event.currentTarget.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+        event.stopPropagation()
+      }
+
+      const onResizePointerMove = (event) => {
+        const drag = panelResizeRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const rawWidth = mirrorWidthFromDrag(
+          drag.startWidth,
+          drag.startHeight,
+          event.clientX - drag.startX,
+          event.clientY - drag.startY,
+          drag.aspect,
+        )
+        const limits = mirrorLimitsAt(drag.topLeft, drag.aspect)
+        const width = clampMirrorWidth(
+          rawWidth,
+          drag.aspect,
+          limits.maxWidth,
+          limits.maxHeight,
+          limits.minWidth,
+        )
+        if (Math.abs(width - drag.startWidth) > 0.5) drag.moved = true
+        drag.last = { width, height: width / drag.aspect }
+        if (resizeRafRef.current === null) {
+          resizeRafRef.current = requestAnimationFrame(() => {
+            resizeRafRef.current = null
+            const active = panelResizeRef.current
+            if (active !== null) setResizePreview(active.last)
+          })
+        }
+        event.preventDefault()
+      }
+
+      const finishPanelResize = (event) => {
+        const drag = panelResizeRef.current
+        if (drag === null) return
+        if (event?.pointerId !== undefined && drag.pointerId !== event.pointerId) return
+        panelResizeRef.current = null
+        if (resizeRafRef.current !== null) {
+          cancelAnimationFrame(resizeRafRef.current)
+          resizeRafRef.current = null
+        }
+        setResizePreview(null)
+        if (drag.moved) {
+          const width = Math.max(1, drag.last.width)
+          const area = Math.max(1, width * (width / drag.aspect))
+          setPanelArea(area)
+          storePanelArea(area)
+        }
+        if (event?.type === 'pointerup' && event.pointerId !== undefined) {
+          try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
+        }
+      }
+
+      const commitPanelMirrorWidth = (width) => {
+        if (panelResizeRef.current !== null || frameAspect === null) return
+        const topLeft = materializePanelPosition()
+        if (topLeft === null) return
+        const limits = mirrorLimitsAt(topLeft, frameAspect)
+        const nextWidth = clampMirrorWidth(
+          width,
+          frameAspect,
+          limits.maxWidth,
+          limits.maxHeight,
+          limits.minWidth,
+        )
+        if (nextWidth <= 0) return
+        const area = Math.max(1, nextWidth * (nextWidth / frameAspect))
+        setPanelPosition(topLeft)
+        setResizePreview(null)
+        setPanelArea(area)
+        storePanelArea(area)
+      }
+
+      const RESIZE_KEYBOARD_STEP = 16
+      const onResizeKeyDown = (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return
+        let direction = 0
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') direction = 1
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') direction = -1
+        if (direction === 0) return
+        event.preventDefault()
+        commitPanelMirrorWidth(frameWidth + direction * RESIZE_KEYBOARD_STEP)
+      }
+
+      const resetPanelSize = (event) => {
+        event?.preventDefault()
+        if (panelResizeRef.current !== null || frameAspect === null) return
+        const area = mirrorAreaForWidth(PANEL_WIDTH - PANEL_CHROME_WIDTH, frameAspect)
+        setResizePreview(null)
+        setPanelArea(area)
+        storePanelArea(area)
+      }
+
       const closePanel = () => {
         stopRecording('panel-closed')
         cancelInputModePress()
@@ -8955,6 +9272,12 @@ window.__ModuleLoader__.load({
         if (keyboardOpen) closeKeyboardWindow()
         if (detailsOpen) closeDetailsWindow()
         if (filesOpen) closeFilesWindow()
+        panelResizeRef.current = null
+        if (resizeRafRef.current !== null) {
+          cancelAnimationFrame(resizeRafRef.current)
+          resizeRafRef.current = null
+        }
+        setResizePreview(null)
         setPanelPosition(null)
         setVersionHover(false)
         setVersionFocus(false)
@@ -8967,6 +9290,7 @@ window.__ModuleLoader__.load({
         const clearDrags = () => {
           buttonDragRef.current = null
           panelDragRef.current = null
+          finishPanelResize()
         }
         window.addEventListener('pointerup', clearDrags)
         window.addEventListener('pointercancel', clearDrags)
@@ -8975,6 +9299,10 @@ window.__ModuleLoader__.load({
           window.removeEventListener('pointerup', clearDrags)
           window.removeEventListener('pointercancel', clearDrags)
           window.removeEventListener('blur', clearDrags)
+          if (resizeRafRef.current !== null) {
+            cancelAnimationFrame(resizeRafRef.current)
+            resizeRafRef.current = null
+          }
         }
       }, [])
 
@@ -8983,12 +9311,23 @@ window.__ModuleLoader__.load({
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
-        const position = panelRectForAnchor(anchor, rect.width || panelWidth, rect.height || 240)
-        setPanelPosition({ x: position.left, y: position.top })
-      }, [open, anchor, panelWidth])
+        const position = panelRectForAnchor(anchorRef.current, rect.width || panelWidth, rect.height || panelClampHeight)
+        setPanelPosition(previous => (
+          previous === null ? { x: position.left, y: position.top } : previous
+        ))
+      }, [open])
 
-      // The panel's height changes when the first video canvas or image frame
-      // appears: re-place it so the larger panel is never clipped.
+      // Derived size/aspect changes preserve the top-left corner, moving it
+      // only as far as needed to keep the complete panel inside the viewport.
+      React.useLayoutEffect(() => {
+        if (!open || panelPosition === null || resizePreview !== null) return
+        const next = clampPosition(panelPosition.x, panelPosition.y, panelWidth, panelClampHeight)
+        if (next.x !== panelPosition.x || next.y !== panelPosition.y) setPanelPosition(next)
+      }, [open, panelPosition, panelWidth, panelClampHeight, resizePreview])
+
+      // Content outside the geometry model (an input bar, a loading state, a
+      // theme change) can still make the panel taller; never re-anchor it, only
+      // pull it back inside the viewport.
       React.useEffect(() => {
         if (!open) return undefined
         const panel = panelRef.current
@@ -8998,14 +9337,14 @@ window.__ModuleLoader__.load({
           if (frame !== 0) return
           frame = requestAnimationFrame(() => {
             frame = 0
+            if (panelResizeRef.current !== null) return
             const rect = panel.getBoundingClientRect()
             if (rect.width === 0 || rect.height === 0) return
-            if (panelMovedRef.current) {
-              setPanelPosition(prev => (prev === null ? prev : clampPosition(prev.x, prev.y, rect.width, rect.height)))
-              return
-            }
-            const position = panelRectForAnchor(anchorRef.current, rect.width, rect.height)
-            setPanelPosition({ x: position.left, y: position.top })
+            setPanelPosition(prev => {
+              if (prev === null) return prev
+              const next = clampPosition(prev.x, prev.y, rect.width, rect.height)
+              return next.x === prev.x && next.y === prev.y ? prev : next
+            })
           })
         })
         observer.observe(panel)
@@ -9019,12 +9358,11 @@ window.__ModuleLoader__.load({
         const onResize = () => {
           const nextAnchor = clampPosition(anchorRef.current.x, anchorRef.current.y, 52, 52)
           setAnchor(nextAnchor)
-          const panel = panelRef.current
-          if (panel !== null) {
-            const rect = panel.getBoundingClientRect()
-            const position = panelRectForAnchor(nextAnchor, rect.width, rect.height)
-            setPanelPosition({ x: position.left, y: position.top })
-          }
+          setViewport({
+            width: window.innerWidth,
+            height: window.innerHeight,
+            caption: windowsCaptionInset(),
+          })
         }
         window.addEventListener('resize', onResize)
         return () => window.removeEventListener('resize', onResize)
@@ -9177,7 +9515,7 @@ window.__ModuleLoader__.load({
 
       return h(Card, {
         ref: panelRef,
-        style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
+        style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, panelClampHeight) },
         onPointerDown: onPanelPointerDown,
         onPointerMove: onPanelPointerMove,
         onPointerUp: onPanelPointerUp,
@@ -9310,7 +9648,11 @@ window.__ModuleLoader__.load({
           : h('div', {
             className: 'dsh-android-viewport',
             ref: viewportRef,
-            style: { cursor: control ? 'crosshair' : 'default' },
+            style: {
+              cursor: control ? 'crosshair' : 'default',
+              aspectRatio: String(displayAspect),
+              minHeight: 0,
+            },
             onContextMenu: onSurfaceContextMenu,
             onMouseDown: onSurfaceMouseDown,
             onPointerLeave: onSurfacePointerLeave,
@@ -9336,6 +9678,10 @@ window.__ModuleLoader__.load({
               : h('img', {
                 src: frame,
                 alt: '手机实时画面',
+                onLoad: (event) => {
+                  const image = event.currentTarget
+                  noteFrameSize(image.naturalWidth, image.naturalHeight)
+                },
                 onError: () => setFailed(true),
                 onPointerDown: onPointerDown,
                 onPointerMove: onPointerMove,
@@ -9622,6 +9968,39 @@ window.__ModuleLoader__.load({
                 onClick: () => setToolbarExpanded(expanded => !expanded),
               }),
             ),
+            resizeHandleVisible ? h('button', {
+              type: 'button',
+              className: `dsh-android-resize-handle${resizePreview !== null ? ' is-active' : ''}`,
+              title: '拖动调整面板大小（方向键微调，双击恢复默认）',
+              'aria-label': '调整面板大小',
+              onPointerDown: beginPanelResize,
+              onPointerMove: onResizePointerMove,
+              onPointerUp: finishPanelResize,
+              onPointerCancel: finishPanelResize,
+              onLostPointerCapture: finishPanelResize,
+              onKeyDown: onResizeKeyDown,
+              onDoubleClick: resetPanelSize,
+            },
+              h('svg', {
+                width: 14,
+                height: 14,
+                viewBox: '0 0 24 24',
+                fill: 'none',
+                stroke: 'currentColor',
+                strokeWidth: 2,
+                strokeLinecap: 'round',
+                strokeLinejoin: 'round',
+                'aria-hidden': 'true',
+                focusable: 'false',
+              },
+                h('path', {
+                  d: 'M21 8 8 21',
+                }),
+                h('path', {
+                  d: 'm21 15-6 6',
+                }),
+              ),
+            ) : null,
           ),
       )
     }
