@@ -102,7 +102,7 @@ drawable（`bg_button_primary.xml` / `bg_button_secondary.xml`）只能引用 `@
 | `.dsh-android-spinner` | CSS keyframes 加载动画 |
 | `.dsh-android-caption` + `-warn/-danger/-success/-accent` | 正文/状态文字层级 |
 | `.dsh-android-messages` / `.dsh-android-message` + `.is-info/.is-warning/.is-error` | 镜像画面容器内右上角的绝对定位消息队列（3 秒自动消失、随画面裁剪）；按 Info/Warning/Error 着色 |
-| `.dsh-android-island` | 录制视频时的顶部居中灵动岛胶囊（录制图标 + 时长） |
+| `.dsh-android-island` | 录制视频时镜像画面容器内顶部居中的灵动岛胶囊（绝对定位、录制图标 + 时长） |
 
 状态要求：
 - 可交互控件必须有 `hover`、`active`、`focus-visible`（输入框用 `focus`）与 `disabled`

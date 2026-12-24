@@ -1231,8 +1231,8 @@ window.__ModuleLoader__.load({
   to { opacity: 1; transform: translateX(0); }
 }
 .dsh-android-island {
-  position: fixed;
-  top: 10px;
+  position: absolute;
+  top: 8px;
   left: 50%;
   z-index: 72;
   transform: translateX(-50%);
@@ -1240,6 +1240,7 @@ window.__ModuleLoader__.load({
   align-items: center;
   gap: 7px;
   box-sizing: border-box;
+  max-width: calc(100% - 16px);
   height: 30px;
   padding: 0 12px;
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -9046,7 +9047,6 @@ window.__ModuleLoader__.load({
       const recordingIsland = isRecording
         ? h('div', {
           className: 'dsh-android-ui dsh-android-island',
-          style: { zIndex: Z_INDEX.hud, top: windowsCaptionInset() + 10 },
           role: 'timer',
           'aria-label': '正在录制视频',
         },
@@ -9055,23 +9055,20 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsh-android-island-time', 'aria-hidden': true },
             formatRecordingDuration(recordingElapsedMs)))
         : null
-      const hud = recordingIsland
 
       if (!open) {
-        return h(React.Fragment, null,
-          hud,
-          h('button', {
-            type: 'button',
-            ref: buttonRef,
-            className: 'dsh-android-ui dsh-android-fab',
-            style: { zIndex: Z_INDEX.mirror, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
-            title: '查看手机画面（可拖动）',
-            'aria-label': '查看手机画面',
-            onPointerDown: onButtonPointerDown,
-            onPointerMove: onButtonPointerMove,
-            onPointerUp: onButtonPointerUp,
-            onPointerCancel: () => { buttonDragRef.current = null },
-          }, h(BrandIcon, { size: 52 })))
+        return h('button', {
+          type: 'button',
+          ref: buttonRef,
+          className: 'dsh-android-ui dsh-android-fab',
+          style: { zIndex: Z_INDEX.mirror, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
+          title: '查看手机画面（可拖动）',
+          'aria-label': '查看手机画面',
+          onPointerDown: onButtonPointerDown,
+          onPointerMove: onButtonPointerMove,
+          onPointerUp: onButtonPointerUp,
+          onPointerCancel: () => { buttonDragRef.current = null },
+        }, h(BrandIcon, { size: 52 }))
       }
 
       const renderDeviceOptions = (titleText) => h('div', {
@@ -9178,9 +9175,7 @@ window.__ModuleLoader__.load({
             ? `无法录制：${recordingBlockedReason}`
             : `开始录制视频（${recordingIdleFormat.format.container}，${recordingSoundHint}），结束后自动下载`
 
-      return h(React.Fragment, null,
-        hud,
-        h(Card, {
+      return h(Card, {
         ref: panelRef,
         style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
         onPointerDown: onPanelPointerDown,
@@ -9405,6 +9400,7 @@ window.__ModuleLoader__.load({
               h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
             : null,
           messageLayer,
+          recordingIsland,
         ),
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {
@@ -9627,7 +9623,6 @@ window.__ModuleLoader__.load({
               }),
             ),
           ),
-        ),
       )
     }
 
