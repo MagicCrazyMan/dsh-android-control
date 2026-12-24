@@ -22,11 +22,11 @@ window.__ModuleLoader__.load({
     /**
      * Stacking order of the plugin's own overlays. The host mounts
      * `shell.overlay` inside its own z-index 20 layer, so these values order
-     * the floating button, keyboard and details windows among themselves;
-     * 66-68 keeps them clear of the host chrome scale (60/65/70/71) if the
+     * the floating button, keyboard, details and HUD windows among themselves;
+     * 66-72 keeps them clear of the host chrome scale (60/65/70/71) if the
      * slot is ever portalled to the document body.
      */
-    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69, clipboard: 70 })
+    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69, clipboard: 70, hud: 72 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
     const CLIENT_VERSION = '0.21.1'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
@@ -172,6 +172,31 @@ window.__ModuleLoader__.load({
     const MOUSE_HOVER_INTERVAL_MS = 20
     /** MouseEvent.button → Android mouse button name. */
     const MOUSE_BUTTON_NAMES = Object.freeze({ 0: 'left', 1: 'middle', 2: 'right' })
+    const DISCONNECT_NOTICE = '画面断开，重连中…'
+    /** Default lifetime of a top-right message toast. */
+    const NOTICE_DURATION_MS = 3000
+    /** Drop identical Error/Warning toasts repeated by automatic retries. */
+    const NOTICE_REPEAT_WINDOW_MS = 5000
+    const MAX_ACTIVE_NOTICES = 5
+
+    /**
+     * Shorten a status message for a toast: the full text stays available in
+     * the details window. Timings, explanatory parentheticals and coordinate
+     * tails are dropped; failures keep only their short prefix.
+     */
+    function compactNotice(text) {
+      let value = String(text ?? '').trim()
+      if (value === '') return ''
+      value = value
+        .replace(/\s*·\s*注入\s*\d+(?:\.\d+)?\s*ms\b/g, '')
+        .replace(/\s*·\s*\d+(?:\.\d+)?\s*ms\b/g, '')
+        .replace(/（[^（）]*）/g, '')
+        .replace(/\([^()]*\)/g, '')
+      const colon = value.indexOf('：')
+      if (colon > 0) value = value.slice(0, colon)
+      value = value.replace(/^(已点击|已滑动|已拖放)\s+\S.*$/, '$1')
+      return value.replace(/\s+/g, ' ').replace(/[\s，,;；:：]+$/g, '').trim()
+    }
 
     function readStoredInputMode() {
       try {
@@ -1153,14 +1178,88 @@ window.__ModuleLoader__.load({
 }
 .dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
-.dsh-android-rec-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 5px;
-  border-radius: 50%;
-  background: var(--ac-danger);
-  vertical-align: 1px;
+.dsh-android-messages {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 72;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(340px, calc(100vw - 32px));
+  pointer-events: none;
+}
+.dsh-android-message {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-surface-raised);
+  color: var(--ac-text);
+  box-shadow: var(--ac-shadow-tooltip);
+  font-size: var(--ac-font-small);
+  line-height: 1.45;
+  pointer-events: none;
+  animation: dsh-android-message-in 0.18s ease-out;
+}
+.dsh-android-message.is-info {
+  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));
+  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));
+}
+.dsh-android-message.is-warning {
+  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));
+  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));
+}
+.dsh-android-message.is-error {
+  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));
+  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));
+}
+.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }
+.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }
+.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }
+.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }
+@keyframes dsh-android-message-in {
+  from { opacity: 0; transform: translateX(12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.dsh-android-island {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 72;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  background: rgba(16, 16, 18, 0.88);
+  color: #fff;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  animation: dsh-android-island-in 0.2s ease-out;
+}
+.dsh-android-island-icon { display: flex; color: #ff453a; }
+.dsh-android-island-icon svg { fill: currentColor; }
+.dsh-android-island-time { letter-spacing: 0.2px; }
+@keyframes dsh-android-island-in {
+  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 .dsh-android-toolbar {
   display: flex;
@@ -1608,6 +1707,8 @@ window.__ModuleLoader__.load({
   .dsh-android-fab:active { transform: none; }
   .dsh-android-spinner,
   .dsh-android-progress.is-indeterminate > div,
+  .dsh-android-message,
+  .dsh-android-island,
   .dsh-android-toolbar-drawer { animation: none; }
 }
 `
@@ -1680,6 +1781,16 @@ window.__ModuleLoader__.load({
         ['circle', { cx: 12, cy: 12, r: 10 }],
         ['path', { d: 'M12 16v-4' }],
         ['path', { d: 'M12 8h.01' }],
+      ],
+      warning: [
+        ['path', { d: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3' }],
+        ['path', { d: 'M12 9v4' }],
+        ['path', { d: 'M12 17h.01' }],
+      ],
+      error: [
+        ['circle', { cx: 12, cy: 12, r: 10 }],
+        ['path', { d: 'm15 9-6 6' }],
+        ['path', { d: 'm9 9 6 6' }],
       ],
       pointer: [
         ['path', { d: 'M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z' }],
@@ -2109,6 +2220,7 @@ window.__ModuleLoader__.load({
         stayAwakeBusy: false,
         hevcSupported: null,
         hevcReason: '',
+        notice: '',
         panelBounds: null,
       },
       actions: {},
@@ -3537,6 +3649,7 @@ window.__ModuleLoader__.load({
         ['画面缩放', `${Math.round(state.zoom * 100)}%`],
         ['充电不休眠', info && typeof info.stayAwake === 'boolean' ? (info.stayAwake ? '开' : '关') : '—'],
         ['调试日志', state.debugOn ? '开' : '关'],
+        ['提示信息', state.notice !== '' ? state.notice : '—'],
       ]
 
       return h(Card, {
@@ -4729,7 +4842,93 @@ window.__ModuleLoader__.load({
       const [frame, setFrame] = React.useState(null)
       const [frameReadyKey, setFrameReadyKey] = React.useState(null)
       const [capturing, setCapturing] = React.useState(false)
-      const [status, setStatus] = React.useState('')
+      const [status, setStatusText] = React.useState('')
+      const [notices, setNotices] = React.useState([])
+      const [noticeDetail, setNoticeDetail] = React.useState('')
+      const noticeSeqRef = React.useRef(0)
+      const noticeTimersRef = React.useRef(new Map())
+      const lastToneNoticeRef = React.useRef({ message: '', tone: '', at: 0 })
+      const statusRef = React.useRef({ detail: '', tone: 'info' })
+      const dismissNotice = React.useCallback((id) => {
+        const timer = noticeTimersRef.current.get(id)
+        if (timer !== undefined) {
+          clearTimeout(timer)
+          noticeTimersRef.current.delete(id)
+        }
+        setNotices(list => list.filter(item => item.id !== id))
+      }, [])
+      React.useEffect(() => () => {
+        for (const timer of noticeTimersRef.current.values()) clearTimeout(timer)
+        noticeTimersRef.current.clear()
+      }, [])
+      const pushNotice = React.useCallback((options = {}) => {
+        const message = typeof options.message === 'string' ? options.message.trim() : ''
+        if (message === '') return
+        const tone = options.tone === 'error'
+          ? 'error'
+          : options.tone === 'warning' || options.tone === 'warn' ? 'warning' : 'info'
+        const detail = typeof options.detail === 'string' && options.detail !== '' ? options.detail : message
+        setNoticeDetail(detail)
+        if (tone !== 'info') {
+          const now = Date.now()
+          const last = lastToneNoticeRef.current
+          if (last.message === message && last.tone === tone && now - last.at < NOTICE_REPEAT_WINDOW_MS) return
+          lastToneNoticeRef.current = { message, tone, at: now }
+        }
+        const duration = Number.isFinite(options.duration) && options.duration > 0
+          ? options.duration
+          : NOTICE_DURATION_MS
+        const id = (noticeSeqRef.current += 1)
+        setNotices(list => {
+          const next = [...list, { id, message, tone }]
+          return next.length > MAX_ACTIVE_NOTICES ? next.slice(next.length - MAX_ACTIVE_NOTICES) : next
+        })
+        const timer = setTimeout(() => dismissNotice(id), duration)
+        noticeTimersRef.current.set(id, timer)
+      }, [dismissNotice])
+      /**
+       * Update the current status and emit a short top-right message. `tone`
+       * is `error` (failed action), `warning` (recoverable fallback) or `info`.
+       * `options.toast` accepts an explicit short text or false to skip the
+       * toast. The full text always becomes the details-window description.
+       */
+      const setStatus = React.useCallback((detail, tone = 'info', options = {}) => {
+        const text = typeof detail === 'string' ? detail : ''
+        const normalizedTone = tone === 'error'
+          ? 'error'
+          : tone === 'warning' || tone === 'warn' ? 'warning' : 'info'
+        if (text === '') {
+          statusRef.current = { detail: '', tone: 'info' }
+          setStatusText('')
+          return
+        }
+        if (statusRef.current.detail === text && statusRef.current.tone === normalizedTone) return
+        statusRef.current = { detail: text, tone: normalizedTone }
+        setStatusText(text)
+        const optionsObject = options !== null && typeof options === 'object' ? options : {}
+        if (optionsObject.toast === false) {
+          setNoticeDetail(text)
+          return
+        }
+        let message = optionsObject.toast
+        if (typeof message !== 'string' || message.trim() === '') {
+          if (normalizedTone === 'info' && /…$/.test(text)) {
+            setNoticeDetail(text)
+            return
+          }
+          message = compactNotice(text)
+        }
+        if (message.trim() === '') {
+          setNoticeDetail(text)
+          return
+        }
+        pushNotice({
+          message,
+          tone: normalizedTone,
+          detail: text,
+          duration: optionsObject.duration,
+        })
+      }, [pushNotice])
       const [failed, setFailed] = React.useState(false)
       const [marker, setMarker] = React.useState(null)
       const [gesture, setGesture] = React.useState(null)
@@ -5073,7 +5272,7 @@ window.__ModuleLoader__.load({
           })
           const body = await response.json().catch(() => ({}))
           if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-          if (!silent) setStatus(`已切换到 ${serial}`)
+          if (!silent) setStatus(`已切换到 ${serial}`, 'info', { toast: '已切换设备' })
           storeDevice(serial)
           if (filesUi.state.filesOpen) {
             filesUi.setState({ filesOpen: false })
@@ -5094,7 +5293,7 @@ window.__ModuleLoader__.load({
           await refreshDevices()
           await refreshInfo()
         } catch (error) {
-          if (!silent) setStatus(`切换失败：${error.message}`)
+          if (!silent) setStatus(`切换失败：${error.message}`, 'error')
         }
       }, [refreshDevices, refreshInfo])
 
@@ -5341,7 +5540,7 @@ window.__ModuleLoader__.load({
           if (codec === 'h265') {
             if (h265RetriesRef.current < 1) {
               h265RetriesRef.current += 1
-              setStatus(`H.265 解码失败（${message}），正在重试…`)
+              setStatus(`H.265 解码失败（${message}），正在重试…`, 'warning', { toast: 'H.265 解码失败，正在重试' })
               setReload(value => value + 1)
               return
             }
@@ -5353,17 +5552,17 @@ window.__ModuleLoader__.load({
           if (avcCRefUsed.current) {
             avcCRefUsed.current = false
             avcNoDescriptionRef.current = true
-            setStatus(`AVC 解码失败（${message}），改用参数集内嵌模式…`)
+            setStatus(`AVC 解码失败（${message}），改用参数集内嵌模式…`, 'warning', { toast: 'AVC 解码失败' })
             setReload(value => value + 1)
             return
           }
           if (h264RetriesRef.current < 2) {
             h264RetriesRef.current += 1
-            setStatus(`画面未就绪（${message}），正在重试…`)
+            setStatus(`画面未就绪（${message}），正在重试…`, 'warning', { toast: '画面未就绪，正在重试' })
             setReload(value => value + 1)
             return
           }
-          setStatus(`视频流不可用（${message}），已切回图片流`)
+          setStatus(`视频流不可用（${message}），已切回图片流`, 'warning')
           setView(VIEW.image)
         }
 
@@ -5393,7 +5592,7 @@ window.__ModuleLoader__.load({
           }
           if (mismatched && !sizeWarned) {
             sizeWarned = true
-            setStatus('解码器输出尺寸与视频流不一致，建议改用 H.264')
+            setStatus('解码器输出尺寸与视频流不一致，建议改用 H.264', 'warning', { toast: '建议改用 H.264' })
           }
           if (streamSize !== null && (frame.displayWidth !== streamSize.width || frame.displayHeight !== streamSize.height)) {
             reportDiag({
@@ -5943,7 +6142,7 @@ window.__ModuleLoader__.load({
           if (cancelled) return
           clearCurrentFrame()
           setFailed(true)
-          setStatus('画面断开，重连中…')
+          setStatus(DISCONNECT_NOTICE, 'warning')
           if (retryRef.current !== null) clearTimeout(retryRef.current)
           retryRef.current = setTimeout(() => {
             retryRef.current = null
@@ -5963,7 +6162,7 @@ window.__ModuleLoader__.load({
               if (!cancelled) {
                 clearCurrentFrame()
                 setFailed(true)
-                setStatus(`HTTP ${response.status}`)
+                setStatus(`HTTP ${response.status}`, 'error')
               }
               return
             }
@@ -5988,7 +6187,7 @@ window.__ModuleLoader__.load({
             if (cancelled || error.name === 'AbortError') return
             clearCurrentFrame()
             setFailed(true)
-            setStatus(`连接失败：${error.message}`)
+            setStatus(`连接失败：${error.message}`, 'error', { toast: false })
             retryLater()
           }
         }
@@ -6270,6 +6469,59 @@ window.__ModuleLoader__.load({
       const isRecording = recordingPhase === 'recording'
       const isFinalizing = recordingPhase === 'finalizing'
       const recordingUnfinished = recordingPhase !== 'idle'
+      const sourceNoticeRef = React.useRef({ codecHint: '', codecFailure: '', sound: '', recording: '' })
+
+      React.useEffect(() => {
+        if (!open) return
+        const prev = sourceNoticeRef.current
+        if (hevcFallbackNotice === prev.codecHint) return
+        prev.codecHint = hevcFallbackNotice
+        if (hevcFallbackNotice !== '') {
+          pushNotice({ message: '已自动退回 H.264', tone: 'warning', detail: hevcFallbackNotice })
+        }
+      }, [open, hevcFallbackNotice, pushNotice])
+
+      React.useEffect(() => {
+        if (!open) return
+        const prev = sourceNoticeRef.current
+        if (hevcRuntimeFallback === prev.codecFailure) return
+        prev.codecFailure = hevcRuntimeFallback
+        if (hevcRuntimeFallback !== '') {
+          pushNotice({
+            message: 'H.265 解码失败，已退回 H.264',
+            tone: 'warning',
+            detail: hevcRuntimeFallback,
+          })
+        }
+      }, [open, hevcRuntimeFallback, pushNotice])
+
+      React.useEffect(() => {
+        if (!open) return
+        const prev = sourceNoticeRef.current
+        if (soundNotice === prev.sound) return
+        prev.sound = soundNotice
+        if (soundNotice === '' || (soundError === '' && /…$/.test(soundNotice))) return
+        pushNotice({
+          message: compactNotice(soundNotice),
+          tone: soundError !== '' ? 'error' : 'info',
+          detail: soundNotice,
+        })
+      }, [open, soundNotice, soundError, pushNotice])
+
+      React.useEffect(() => {
+        const prev = sourceNoticeRef.current
+        if (recordingNotice === prev.recording) return
+        prev.recording = recordingNotice
+        if (recordingNotice === '') return
+        const tone = recordingNoticeTone === 'danger'
+          ? 'error'
+          : recordingNoticeTone === 'warn' ? 'warning' : 'info'
+        pushNotice({
+          message: tone === 'error' ? compactNotice(recordingNotice) : '已导出录制视频',
+          tone,
+          detail: recordingNotice,
+        })
+      }, [recordingNotice, recordingNoticeTone, pushNotice])
 
       // A recording is tied to one source session: changing view, device,
       // codec, reload or sound mode finalizes and exports what was captured.
@@ -6349,7 +6601,7 @@ window.__ModuleLoader__.load({
         setInputLoading(false)
         setInputReady(true)
         setInputError(message)
-        setStatus(message)
+        setStatus(message, 'warning', { toast: '使用兼容输入' })
       }, [])
 
       const prepareInputSession = React.useCallback(async () => {
@@ -6393,8 +6645,8 @@ window.__ModuleLoader__.load({
             setInputLoading(false)
             loadingRef.current = false
             setInputError('')
-            if (text !== '') setStatus(`已载入输入框内容（${[...text].length} 字）`)
-            else setStatus('输入框已就绪')
+            if (text !== '') setStatus(`已载入输入框内容（${[...text].length} 字）`, 'info', { toast: false })
+            else setStatus('输入框已就绪', 'info', { toast: false })
           } else {
             const message = data.masked === true
               ? '密码输入框无法读取内容，使用兼容输入'
@@ -6455,7 +6707,7 @@ window.__ModuleLoader__.load({
             setInputError('')
             const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
             const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
-            setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`)
+            setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`, 'info', { toast: false })
             if (submit && desiredRevisionRef.current === revision) {
               fallbackTextRef.current = ''
               desiredTextRef.current = ''
@@ -6472,7 +6724,9 @@ window.__ModuleLoader__.load({
           setInputError('')
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
           const method = body.via === 'adb' ? '（ADBKeyboard）' : ''
-          if (body.stale !== true) setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`)
+          if (body.stale !== true) {
+            setStatus(`${submit ? '已提交输入' : '已同步输入'}${method}${timing}`, 'info', { toast: false })
+          }
           if (submit && body.resync === true) {
             // A submit may clear or change the app's field; read it again
             // before accepting another edit.
@@ -6498,7 +6752,7 @@ window.__ModuleLoader__.load({
           }
           if (submit) pendingSubmitRef.current = true
           setInputError(String(error.message ?? error))
-          setStatus(`输入失败：${error.message}`)
+          setStatus(`输入失败：${error.message}`, 'error')
           retryDelay = Math.min(3000, 300 * (2 ** retryAttemptRef.current))
           retryAttemptRef.current += 1
         } finally {
@@ -6586,7 +6840,7 @@ window.__ModuleLoader__.load({
         if (data.editable === true) {
           if (!inputOpenRef.current) {
             openInputBar(true)
-            setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
+            setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框', 'info', { toast: false })
             finishImeCheck()
             return
           }
@@ -6599,7 +6853,7 @@ window.__ModuleLoader__.load({
             loadingRef.current = true
             void prepareInputSession()
           }
-          setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框')
+          setStatus(data.confirmable ? '检测到输入框（可回车确认）' : '检测到输入框', 'info', { toast: false })
           finishImeCheck()
           return
         }
@@ -6679,9 +6933,9 @@ window.__ModuleLoader__.load({
         try {
           const body = await requestPanelOp('text', payload)
           const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-          setStatus(`已输入文本${timing}`)
+          setStatus(`已输入文本${timing}`, 'info', { toast: false })
         } catch (error) {
-          setStatus(`输入失败：${error.message}`)
+          setStatus(`输入失败：${error.message}`, 'error')
         }
       }, [])
 
@@ -6693,7 +6947,7 @@ window.__ModuleLoader__.load({
             const label = typeof options.statusLabel === 'string' && options.statusLabel !== ''
               ? options.statusLabel
               : '已发送按键'
-            setStatus(`${label}${timing}`)
+            setStatus(`${label}${timing}`, 'info', { toast: false })
           }
           if (body.invalidated === true && inputOpenRef.current) {
             setInputLoading(true)
@@ -6703,7 +6957,7 @@ window.__ModuleLoader__.load({
             void prepareInputSession()
           }
         } catch (error) {
-          setStatus(`按键失败：${error.message}`)
+          setStatus(`按键失败：${error.message}`, 'error')
         }
       }, [prepareInputSession])
 
@@ -6754,7 +7008,7 @@ window.__ModuleLoader__.load({
         requestPanelOp('ime.set', { action: use ? 'use-adb-keyboard' : 'restore-adb-keyboard' })
           .then((body) => {
             if (use && body.installed === false) {
-              setStatus('未安装 ADBKeyboard，中文/emoji 可能无法输入')
+              setStatus('未安装 ADBKeyboard，中文/emoji 可能无法输入', 'warning', { toast: '未安装 ADBKeyboard' })
             }
           })
           .catch(() => {
@@ -6913,8 +7167,9 @@ window.__ModuleLoader__.load({
           stayAwakeBusy,
           hevcSupported: hybridHevcSupported,
           hevcReason: hevcUnsupportedReason,
+          notice: noticeDetail,
         })
-      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, effectiveCodec, zoom, debugOn, stayAwakeBusy, hybridHevcSupported, hevcUnsupportedReason])
+      }, [detailsOpen, mode, deviceLabel, info, view, fps, bitrate, effectiveCodec, zoom, debugOn, stayAwakeBusy, hybridHevcSupported, hevcUnsupportedReason, noticeDetail])
 
       React.useEffect(() => {
         detailsUi.actions = {
@@ -6969,7 +7224,7 @@ window.__ModuleLoader__.load({
                 if (typeof error?.current === 'boolean') {
                   setInfo(prev => (prev === null ? prev : { ...prev, stayAwake: error.current }))
                 }
-                setStatus(`切换失败：${error.message}`)
+                setStatus(`切换失败：${error.message}`, 'error')
               })
               .finally(() => setStayAwakeBusy(false))
           },
@@ -7077,7 +7332,11 @@ window.__ModuleLoader__.load({
           .then((body) => {
             const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
             if (body.locked === true) {
-              setStatus(`设备已唤醒，但仍停留在安全锁屏（需要在手机上解锁）${timing}`)
+              setStatus(
+                `设备已唤醒，但仍停留在安全锁屏（需要在手机上解锁）${timing}`,
+                'warning',
+                { toast: '设备仍在锁屏，请解锁' },
+              )
             } else {
               setStatus(`已唤醒屏幕，画面会自动恢复${timing}`)
             }
@@ -7086,7 +7345,7 @@ window.__ModuleLoader__.load({
             // Only restart when the stream had already given up.
             if (failed) setReload(value => value + 1)
           })
-          .catch((error) => setStatus(`唤醒失败：${error.message}`))
+          .catch((error) => setStatus(`唤醒失败：${error.message}`, 'error'))
       }, [failed])
 
       /**
@@ -7098,21 +7357,21 @@ window.__ModuleLoader__.load({
       const captureFrame = React.useCallback(async () => {
         if (captureBusyRef.current || capturing) return
         if (secureWindow) {
-          setStatus('当前画面受保护，无法截图')
+          setStatus('当前画面受保护，无法截图', 'error')
           return
         }
         if (!frameReady) {
-          setStatus('当前没有可截取的画面')
+          setStatus('当前没有可截取的画面', 'error')
           return
         }
         const videoCanvas = view === VIEW.video ? canvasRef.current : null
         const imageBlob = view === VIEW.image ? imageBlobRef.current : null
         if (view === VIEW.video && videoCanvas === null) {
-          setStatus('截图失败：画面尚未就绪')
+          setStatus('截图失败：画面尚未就绪', 'error')
           return
         }
         if (view === VIEW.image && imageBlob === null) {
-          setStatus('截图失败：画面尚未就绪')
+          setStatus('截图失败：画面尚未就绪', 'error')
           return
         }
         captureBusyRef.current = true
@@ -7127,7 +7386,7 @@ window.__ModuleLoader__.load({
           triggerBlobDownload(blob, screenshotFilename())
           setStatus(`已开始下载截图（${snapshot.width}×${snapshot.height}）`)
         } catch (error) {
-          setStatus(`截图失败：${error instanceof Error ? error.message : String(error)}`)
+          setStatus(`截图失败：${error instanceof Error ? error.message : String(error)}`, 'error')
         } finally {
           if (snapshot !== null) {
             snapshot.width = 0
@@ -7147,11 +7406,11 @@ window.__ModuleLoader__.load({
           .then((body) => {
             const where = body.x === undefined ? '' : ` ${body.x}, ${body.y}`
             const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-            setStatus(`已点击${where}${timing}`)
+            setStatus(`已点击${where}${timing}`, 'info', { toast: false })
             scheduleImeCheck()
           })
           .catch((error) => {
-            setStatus(`点击失败：${error.message}`)
+            setStatus(`点击失败：${error.message}`, 'error')
           })
       }, [scheduleImeCheck])
 
@@ -7164,7 +7423,7 @@ window.__ModuleLoader__.load({
         if (panelChannel.trySend('move', payload)) return
         state.chain = state.chain
           .then(() => requestPanelOp('move', payload))
-          .catch((error) => { setStatus(`拖动失败：${error.message}`) })
+          .catch((error) => { setStatus(`拖动失败：${error.message}`, 'error') })
       }
 
       const queueLiveMove = (state) => {
@@ -7198,9 +7457,9 @@ window.__ModuleLoader__.load({
           })
             .then((body) => {
               const timing = body.latencyMs === undefined ? '' : ` · ${body.latencyMs} ms`
-              setStatus(`已拖放${timing}`)
+              setStatus(`已拖放${timing}`, 'info', { toast: false })
             })
-            .catch((error) => setStatus(`拖放失败：${error.message}`))
+            .catch((error) => setStatus(`拖放失败：${error.message}`, 'error'))
           return
         }
         if (state.holdFailed) return
@@ -7214,8 +7473,8 @@ window.__ModuleLoader__.load({
         }
         state.chain = state.chain
           .then(() => requestPanelOp('release', { normalized: true, x, y }))
-          .then(() => setStatus(state.moved ? '已拖动' : '已长按'))
-          .catch((error) => setStatus(`释放失败：${error.message}`))
+          .then(() => setStatus(state.moved ? '已拖动' : '已长按', 'info', { toast: false }))
+          .catch((error) => setStatus(`释放失败：${error.message}`, 'error'))
       }
 
       const beginLiveDrag = React.useCallback((normalizedX, normalizedY, localX, localY) => {
@@ -7266,7 +7525,7 @@ window.__ModuleLoader__.load({
               state.fallback = true
             } else {
               state.holdFailed = true
-              setStatus(`长按失败：${error.message}`)
+              setStatus(`长按失败：${error.message}`, 'error')
             }
             notifyHoldWaiters(false)
             if (state.release !== null) completeLiveRelease(state)
@@ -7311,10 +7570,10 @@ window.__ModuleLoader__.load({
             const span = body.from === undefined ? '' : ` ${body.from.x},${body.from.y} → ${body.to.x},${body.to.y}`
             const duration = body.durationMs === undefined ? '' : ` · ${body.durationMs} ms`
             const timing = body.latencyMs === undefined ? '' : ` · 注入 ${body.latencyMs} ms`
-            setStatus(`已滑动${span}${duration}${timing}`)
+            setStatus(`已滑动${span}${duration}${timing}`, 'info', { toast: false })
           })
           .catch((error) => {
-            setStatus(`滑动失败：${error.message}`)
+            setStatus(`滑动失败：${error.message}`, 'error')
           })
       }, [])
 
@@ -7408,7 +7667,7 @@ window.__ModuleLoader__.load({
         const message = typeof error?.message === 'string' && error.message !== ''
           ? error.message
           : String(error)
-        setStatus(`鼠标回控失败：${message}`)
+        setStatus(`鼠标回控失败：${message}`, 'error')
       }
 
       /** Ask the Host for its mouse backend before the first mouse event of a
@@ -7424,7 +7683,7 @@ window.__ModuleLoader__.load({
             backend.state = 'enabled'
             backend.mode = body?.mode === 'sdk' ? 'sdk' : 'uhid'
             if (backend.mode === 'sdk') {
-              setStatus('鼠标模式（实验性）：当前设备不可用 UHID，已回退 SDK 鼠标注入')
+              setStatus('鼠标模式（实验性）：当前设备不可用 UHID，已回退 SDK 鼠标注入', 'warning', { toast: '已回退 SDK 鼠标' })
             }
           },
           (error) => {
@@ -7498,9 +7757,13 @@ window.__ModuleLoader__.load({
         storeInputMode(next)
         setInputModeMenuOpen(false)
         if (next === INPUT_MODE.mouse && view !== VIEW.video) {
-          setStatus('输入模式：鼠标（实验性）· 需要视频流，当前图片流下点击仍按触摸发送')
+          setStatus(
+            '输入模式：鼠标（实验性）· 需要视频流，当前图片流下点击仍按触摸发送',
+            'warning',
+            { toast: '鼠标模式需要视频流' },
+          )
         } else {
-          setStatus(`输入模式：${INPUT_MODE_LABEL[next]}`)
+          setStatus(`输入模式：${INPUT_MODE_LABEL[next]}`, 'info', { toast: `输入模式：${INPUT_MODE_LABEL[next]}` })
         }
       }
 
@@ -7645,6 +7908,8 @@ window.__ModuleLoader__.load({
         const {
           message = '',
           silent = false,
+          tone = 'info',
+          toast,
           releaseEntries = [],
           releaseVirtual = true,
         } = options
@@ -7681,7 +7946,9 @@ window.__ModuleLoader__.load({
             )
           }
         }
-        if (!silent && message !== '') setStatus(message)
+        if (!silent && message !== '') {
+          setStatus(message, tone, toast === undefined ? undefined : { toast })
+        }
       }
 
       /** Restore the first pointer's single-finger path after a definite
@@ -7700,7 +7967,7 @@ window.__ModuleLoader__.load({
         } else {
           gestureRef.current = null
         }
-        if (message !== '') setStatus(message)
+        if (message !== '') setStatus(message, 'warning', { toast: '多点触控不可用' })
       }
 
       const flushMultiMoves = (session) => {
@@ -7713,7 +7980,7 @@ window.__ModuleLoader__.load({
         }
         if (events.length === 0) return
         if (!panelChannel.trySend('touch', { events })) {
-          abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+          abortMultiSession(session, { message: '多点触控连接已断开，请重试', tone: 'error' })
         }
       }
 
@@ -7854,12 +8121,12 @@ window.__ModuleLoader__.load({
             if (ups.length > 0
               && panelChannel.isOpen()
               && !panelChannel.trySend('touch', { events: ups })) {
-              abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+              abortMultiSession(session, { message: '多点触控连接已断开，请重试', tone: 'error' })
               return
             }
             session.phase = 'active'
             if (!sendPendingDowns(session)) {
-              abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+              abortMultiSession(session, { message: '多点触控连接已断开，请重试', tone: 'error' })
               return
             }
             syncMultiMarkers(session)
@@ -7886,6 +8153,7 @@ window.__ModuleLoader__.load({
             } else {
               abortMultiSession(session, {
                 message: '多点触控失败，请重试',
+                tone: 'error',
                 releaseEntries: batch,
               })
             }
@@ -7900,13 +8168,13 @@ window.__ModuleLoader__.load({
         const y = Math.min(1, Math.max(0, point.y / point.height))
         const entry = newRawEntry(session, event.pointerId, x, y, point.localX, point.localY)
         if (entry === null) {
-          setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+          setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`, 'warning')
           return false
         }
         syncMultiMarkers(session)
         if (session.phase === 'active') {
           if (!sendPendingDowns(session)) {
-            abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+            abortMultiSession(session, { message: '多点触控连接已断开，请重试', tone: 'error' })
             return false
           }
           queueMultiFlush(session)
@@ -7983,7 +8251,7 @@ window.__ModuleLoader__.load({
           const up = { pointerId: entry.protocolId, action: 'up', x: entry.x, y: entry.y }
           if (!panelChannel.trySend('touch', { events: [up] })) {
             session.pointers.delete(entry.browserId)
-            abortMultiSession(session, { message: '多点触控连接已断开，请重试' })
+            abortMultiSession(session, { message: '多点触控连接已断开，请重试', tone: 'error' })
             return
           }
           session.pointers.delete(entry.browserId)
@@ -8061,7 +8329,11 @@ window.__ModuleLoader__.load({
             return
           }
           if (event.button !== 0) {
-            setStatus(mouseUsable ? '该鼠标按键未处理' : '鼠标回控需要视频流与可用的面板连接')
+            setStatus(
+              mouseUsable ? '该鼠标按键未处理' : '鼠标回控需要视频流与可用的面板连接',
+              mouseUsable ? 'info' : 'error',
+              mouseUsable ? undefined : { toast: '鼠标回控不可用' },
+            )
             event.preventDefault()
             return
           }
@@ -8095,16 +8367,16 @@ window.__ModuleLoader__.load({
           event.preventDefault()
           if (existing !== null && existing.pointerId === event.pointerId) return
           if (view !== VIEW.video || !panelChannel.isOpen()) {
-            setStatus('多点触控需要视频流和可用的面板 WebSocket')
+            setStatus('多点触控需要视频流和可用的面板 WebSocket', 'warning', { toast: '多点触控不可用' })
             return
           }
           if (existing === null) {
-            setStatus('多点触控暂不可用')
+            setStatus('多点触控暂不可用', 'warning', { toast: '多点触控不可用' })
             return
           }
           if (live !== null && live.active === true
             && (live.fallback || live.holdFailed || live.release !== null)) {
-            setStatus('多点触控需要视频控制通道')
+            setStatus('多点触控需要视频控制通道', 'warning', { toast: '多点触控不可用' })
             return
           }
           try { surface.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
@@ -8133,7 +8405,7 @@ window.__ModuleLoader__.load({
               lifted: false,
             })
             if (newRawEntry(session, event.pointerId, x, y, point.localX, point.localY) === null) {
-              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`, 'warning')
               return
             }
           } else {
@@ -8146,7 +8418,7 @@ window.__ModuleLoader__.load({
               existing.lastY ?? existing.startY,
             )
             if (newRawEntry(session, event.pointerId, x, y, point.localX, point.localY) === null) {
-              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`)
+              setStatus(`最多同时支持 ${MAX_TOUCH_POINTERS} 个触点`, 'warning')
               return
             }
           }
@@ -8280,10 +8552,10 @@ window.__ModuleLoader__.load({
           if (activeMouse.buttons.size === 0) {
             mouseRef.current = null
             try { event.currentTarget.releasePointerCapture?.(event.pointerId) } catch { /* ignore */ }
-            if (activeMouse.moved) setStatus('已拖动')
-            else if (buttonName === 'left') setStatus('已点击')
-            else if (buttonName === 'right') setStatus('已右键')
-            else setStatus('已中键')
+            if (activeMouse.moved) setStatus('已拖动', 'info', { toast: false })
+            else if (buttonName === 'left') setStatus('已点击', 'info', { toast: false })
+            else if (buttonName === 'right') setStatus('已右键', 'info', { toast: false })
+            else setStatus('已中键', 'info', { toast: false })
           }
           return
         }
@@ -8333,7 +8605,7 @@ window.__ModuleLoader__.load({
         }
         const session = multiRef.current
         if (session !== null) {
-          if (!session.closed) abortMultiSession(session, { message: '多点触控已取消' })
+          if (!session.closed) abortMultiSession(session, { message: '多点触控已取消', toast: false })
           event.preventDefault()
           return
         }
@@ -8356,7 +8628,7 @@ window.__ModuleLoader__.load({
         if (session !== null) {
           const entry = session.pointers.get(event.pointerId)
           if (!session.closed && entry !== undefined && entry.lifted !== true) {
-            abortMultiSession(session, { message: '多点触控已取消' })
+            abortMultiSession(session, { message: '多点触控已取消', toast: false })
           }
           return
         }
@@ -8409,7 +8681,11 @@ window.__ModuleLoader__.load({
         const release = () => {
           const session = multiRef.current
           if (session !== null) {
-            abortMultiSession(session, { message: '窗口失去焦点，多点触控已结束', releaseVirtual: true })
+            abortMultiSession(session, {
+              message: '窗口失去焦点，多点触控已结束',
+              toast: false,
+              releaseVirtual: true,
+            })
           }
           cancelMouseHover()
           releaseMouseInput()
@@ -8433,7 +8709,11 @@ window.__ModuleLoader__.load({
           if (panelChannel.isOpen()) return
           const session = multiRef.current
           if (session !== null) {
-            abortMultiSession(session, { message: '面板连接断开，多点触控已结束', releaseVirtual: true })
+            abortMultiSession(session, {
+              message: '面板连接断开，多点触控已结束',
+              tone: 'error',
+              releaseVirtual: true,
+            })
           }
           cancelMouseHover()
           releaseMouseInput()
@@ -8473,7 +8753,7 @@ window.__ModuleLoader__.load({
               // first request had already reached the phone.
               pending.horizontal = 0
               pending.vertical = 0
-              setStatus(`滚动失败：${error instanceof Error ? error.message : String(error)}`)
+              setStatus(`滚动失败：${error instanceof Error ? error.message : String(error)}`, 'error')
             })
             .finally(() => {
               inFlight = false
@@ -8747,19 +9027,52 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener('resize', onResize)
       }, [])
 
+      const messageLayer = notices.length === 0
+        ? null
+        : h('div', {
+          className: 'dsh-android-ui dsh-android-messages',
+          style: { zIndex: Z_INDEX.hud, top: windowsCaptionInset() + 16 },
+          role: 'region',
+          'aria-label': '提示消息',
+        }, notices.map(item => h('div', {
+          key: item.id,
+          className: `dsh-android-message is-${item.tone}`,
+          role: item.tone === 'error' ? 'alert' : 'status',
+        },
+          h('span', { className: 'dsh-android-message-icon', 'aria-hidden': true },
+            h(UiIcon, { name: item.tone === 'error' ? 'error' : item.tone === 'warning' ? 'warning' : 'info', size: 15 })),
+          h('span', { className: 'dsh-android-message-text' }, item.message))))
+      const recordingIsland = isRecording
+        ? h('div', {
+          className: 'dsh-android-ui dsh-android-island',
+          style: { zIndex: Z_INDEX.hud, top: windowsCaptionInset() + 10 },
+          role: 'timer',
+          'aria-label': '正在录制视频',
+        },
+          h('span', { className: 'dsh-android-island-icon', 'aria-hidden': true },
+            h(UiIcon, { name: 'record', size: 13 })),
+          h('span', { className: 'dsh-android-island-time', 'aria-hidden': true },
+            formatRecordingDuration(recordingElapsedMs)))
+        : null
+      const hud = messageLayer === null && recordingIsland === null
+        ? null
+        : h(React.Fragment, null, messageLayer, recordingIsland)
+
       if (!open) {
-        return h('button', {
-          type: 'button',
-          ref: buttonRef,
-          className: 'dsh-android-ui dsh-android-fab',
-          style: { zIndex: Z_INDEX.mirror, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
-          title: '查看手机画面（可拖动）',
-          'aria-label': '查看手机画面',
-          onPointerDown: onButtonPointerDown,
-          onPointerMove: onButtonPointerMove,
-          onPointerUp: onButtonPointerUp,
-          onPointerCancel: () => { buttonDragRef.current = null },
-        }, h(BrandIcon, { size: 52 }))
+        return h(React.Fragment, null,
+          hud,
+          h('button', {
+            type: 'button',
+            ref: buttonRef,
+            className: 'dsh-android-ui dsh-android-fab',
+            style: { zIndex: Z_INDEX.mirror, ...floatingPosition(anchor, 52, 52), touchAction: 'none' },
+            title: '查看手机画面（可拖动）',
+            'aria-label': '查看手机画面',
+            onPointerDown: onButtonPointerDown,
+            onPointerMove: onButtonPointerMove,
+            onPointerUp: onButtonPointerUp,
+            onPointerCancel: () => { buttonDragRef.current = null },
+          }, h(BrandIcon, { size: 52 })))
       }
 
       const renderDeviceOptions = (titleText) => h('div', {
@@ -8799,13 +9112,6 @@ window.__ModuleLoader__.load({
       const versionMismatch = hostVersionStatus === 'ready'
         && hostVersion !== null
         && hostVersion !== CLIENT_VERSION
-      const captionText = failed
-        ? '画面断开，重连中…'
-        : status !== ''
-          ? status
-          : view === VIEW.video && effectiveCodec === null
-            ? '正在检测 H.265 支持…'
-            : ''
       const soundBlockedReason = view !== VIEW.video
         ? '声音仅在视频流下可用'
         : !WEB_AUDIO || audioDecoderSupported === false
@@ -8847,10 +9153,6 @@ window.__ModuleLoader__.load({
         setSoundNotice('正在开启声音…')
         setSoundOn(true)
       }
-      const soundCaption = view === VIEW.video ? soundNotice : ''
-      const fallbackCaption = view === VIEW.video
-        ? [hevcFallbackNotice || hevcRuntimeFallback, soundCaption].filter(text => text !== '').join(' · ')
-        : ''
       const recordingIdleFormat = RECORDING_SUPPORTED ? pickRecordingFormat(false) : null
       const recordingBlockedReason = !RECORDING_SUPPORTED
         ? '当前浏览器不支持录制视频'
@@ -8876,17 +9178,10 @@ window.__ModuleLoader__.load({
           : recordingBlockedReason !== ''
             ? `无法录制：${recordingBlockedReason}`
             : `开始录制视频（${recordingIdleFormat.format.container}，${recordingSoundHint}），结束后自动下载`
-      const recordingNoticeClass = isRecording
-        ? 'dsh-android-danger'
-        : recordingNoticeTone === 'danger'
-          ? 'dsh-android-danger'
-          : recordingNoticeTone === 'warn'
-            ? 'dsh-android-warn'
-            : recordingNoticeTone === 'success'
-              ? 'dsh-android-success'
-              : ''
 
-      return h(Card, {
+      return h(React.Fragment, null,
+        hud,
+        h(Card, {
         ref: panelRef,
         style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, 220) },
         onPointerDown: onPanelPointerDown,
@@ -9111,32 +9406,6 @@ window.__ModuleLoader__.load({
               h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
             : null,
         ),
-        (captionText !== '' || fallbackCaption !== '') && mode === MODE.ready
-          ? h(React.Fragment, null,
-            captionText === ''
-              ? null
-              : h('div', { className: 'dsh-android-caption', style: { marginTop: 6, minHeight: 15 } }, captionText),
-            fallbackCaption === ''
-              ? null
-              : h('div', {
-                className: 'dsh-android-caption dsh-android-warn',
-                style: { marginTop: captionText === '' ? 6 : 2, minHeight: 15 },
-              }, fallbackCaption))
-          : null,
-        mode === MODE.ready && (isRecording || isFinalizing || recordingNotice !== '')
-          ? h('div', {
-            className: `dsh-android-caption${recordingNoticeClass !== '' ? ` ${recordingNoticeClass}` : ''}`,
-            style: { marginTop: captionText === '' && fallbackCaption === '' ? 6 : 4, minHeight: 15 },
-            'aria-live': isRecording ? undefined : 'polite',
-          },
-            isRecording
-              ? h(React.Fragment, null,
-                h('span', { className: 'dsh-android-rec-dot' }),
-                `录制中 ${formatRecordingDuration(recordingElapsedMs)} · ${recordingMeta?.container ?? '视频'}${recordingMeta?.hasAudio === true ? ' · 含声音' : ' · 无声'}`)
-              : isFinalizing
-                ? '正在导出录制视频…'
-                : recordingNotice)
-          : null,
         inputOpen && mode === MODE.ready && !keyboardOpen
           ? h(InputBarView, {
             value: inputValue,
@@ -9358,6 +9627,7 @@ window.__ModuleLoader__.load({
               }),
             ),
           ),
+        ),
       )
     }
 

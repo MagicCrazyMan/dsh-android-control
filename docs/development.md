@@ -43,6 +43,7 @@ export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 node tools/smoke.mjs        # status + 截图 + UI dump（dump 不可用时记录跳过，不算失败）
 node tools/validate.mjs     # 11 个工具的 schema/定义校验
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
+node tools/notice-test.mjs  # 消息文案精简与右上角消息/灵动岛接线离线测试
 node tools/channel-test.mjs # 面板 WebSocket 帧/lane/旧按键帧/断线/多指清理离线测试
 node tools/control-test.mjs # scrcpy SCROLL/多指批量编码、上限与清理离线测试
 node tools/ops-test.mjs     # 共享操作层（含 touch 校验/回退）mock 设备离线测试
@@ -93,7 +94,7 @@ cat ~/.dsh/android-control/state.json
 5. 多台手机都连过无线后 `adb kill-server`：30 s 内全部按 `state.json` 的 `endpoints` 自动恢复
 6. 面板：打开出画面、点击回控命中、收起后 Network 里请求 canceled
 6. 中文输入：聚焦输入框 → `android_text` → uiautomator 能看到文本
-7. 客户端录制：视频流下点录制 → 按钮变红/停止且 caption 显示计时 → 再点停止后自动下载
+7. 客户端录制：视频流下点录制 → 按钮变红/停止且顶部居中灵动岛显示录制图标与计时 → 再点停止后自动下载
    可播放文件；开启声音后录制应带音轨，未开启声音为无声视频；图片流/受保护窗口/不支持
    的浏览器下按钮禁用并提示原因。录制中切换视图、声音、刷新被禁用；收起面板、切换设备
    或编码、流断开、旋转/尺寸变化、页面隐藏时应自动导出已录部分；刷新页面弹出离开确认。

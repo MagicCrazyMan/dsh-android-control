@@ -243,9 +243,9 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   `hybridHevcSupported`：任一侧明确为 false 即 false，双方均 true 才为 true，
   其余为检测中。`localStorage['dsh-android-control-codec']` 保存用户选择（`h264` /
   `h265`，未选过为 null）：无保存选择时，混合支持则用 H.265，否则 H.264；有保存
-  选择时优先已保存值，但已保存 H.265 仍需通过混合判定，不支持时自动回退 H.264 并在
-  面板 caption 持续提示「不支持 H.265，已自动退回 H.264（原因）」，且不覆盖已保存
-  的 H.265 偏好。用户在详细信息下拉框选择后写入 localStorage；运行时 H.265 解码
+  选择时优先已保存值，但已保存 H.265 仍需通过混合判定，不支持时自动回退 H.264，弹出
+  Warning 消息「已自动退回 H.264」，完整原因写入详细信息浮窗「提示信息」行，且不覆盖
+  已保存的 H.265 偏好。用户在详细信息下拉框选择后写入 localStorage；运行时 H.265 解码
   重试一次仍失败时保存 H.264 并保留回退提示。
 
 ### 生命周期与关键帧
@@ -303,9 +303,10 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
   由 `requestAnimationFrame` 按同一 `syncClock` 计算 `baseTime + (videoPts - basePts)`
   到点绘制（待绘制队列最多保留 32 帧，足够覆盖 120 ms 目标延迟与抖动，超出才关闭丢弃最旧帧；
   若目标时间超过当前 0.5 s 则记录诊断并立即绘制作为
-  保护，避免画面冻结）。音频元数据/解码/排程失败只关闭声音、在 caption 显示原因并保留
-  当前视频连接，不触发视频失败计数或切图片流；音频状态变化重连视频时不会关闭已创建的
-  AudioContext，只有用户关闭声音或离开视频流/面板才释放解码器、音源节点与 AudioContext。
+  保护，避免画面冻结）。音频元数据/解码/排程失败只关闭声音、以 Error 消息提示并在
+  详细信息「提示信息」行显示原因，且保留当前视频连接，不触发视频失败计数或切图片流；
+  音频状态变化重连视频时不会关闭已创建的 AudioContext，只有用户关闭声音或离开视频流/
+  面板才释放解码器、音源节点与 AudioContext。
 
 ### 客户端截图
 
@@ -671,8 +672,9 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   `control` 开启、视频流、`frameReady` 且面板 WebSocket 打开，否则左键回退触摸路径、
   右键/中键提示不可用。客户端在首次进入鼠标路径（首次悬停或按下）前发送带 `id` 的
   `mouse enable`，Host 返回
-  `mode: 'uhid' | 'sdk'`；回退到 SDK 时状态栏提示一次。随后 `hover` 与拖动 `move` 以
-  不带 `id` 的 `mouse` 帧发送（分别约 20 ms / 16 ms 合并，只保留最新坐标），down/up 带
+  `mode: 'uhid' | 'sdk'`；回退到 SDK 时弹出 Warning 消息一次，详情写入详细信息
+  「提示信息」行。随后 `hover` 与拖动 `move` 以不带 `id` 的 `mouse` 帧发送（分别约 20 ms /
+  16 ms 合并，只保留最新坐标），down/up 带
   `id` 等待结果，按钮由客户端的 `Set` 追踪并可同时按下；Host 的 UHID 后端再把悬停以
   约 50 Hz 轮换到多只虚拟鼠标、拖动限制到约 20 Hz。`pointercancel`、失去捕获、切模式、
   关闭回控、切换画面/流、失焦/隐藏、收起面板、卸载或面板 WebSocket 断开时发送
