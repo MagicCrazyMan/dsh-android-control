@@ -391,6 +391,8 @@ adb 或手机，也不新增 WebSocket 字段：
   | SCROLL | 21 B | type, x, y, screenW/H, hscroll i16, vscroll i16, buttons u32 |
   | KEYCODE | 14 B | type, action, keycode u32, repeat u32, metaState u32 |
   | TEXT | 5+N B | type, length u32, UTF-8（单条 ≤ 300 B） |
+  | GET_CLIPBOARD | 2 B | type 8, copyKey u8（发送 0，不注入 COPY/CUT） |
+  | SET_CLIPBOARD | 14+N B | type 9, sequence i64, paste u8（发送 0）, length u32, UTF-8 |
 - **坐标**：`screenW/H` 传视频帧尺寸，服务端用 `PositionMapper` 映射到设备显示
   （含缩放/旋转），面板只需把归一化坐标乘以帧尺寸。
 - **手势**：点击 = DOWN → 40 ms → UP；拖拽 = DOWN 后每 ~16 ms 发一个 MOVE，最后
@@ -467,6 +469,35 @@ adb 或手机，也不新增 WebSocket 字段：
   DOM、不触发同步，`compositionend` 后以最终文本更新状态并提交，避免中文输入法在
   组合过程中被控制值覆盖而把拼音字母作为字面文本提交（如 `nihao你好`）；外部文本
   变更（读取手机字段/虚拟键盘）只在非组合期间同步到 DOM。
+
+### 剪贴板同步
+
+剪贴板浮窗复用现成的 scrcpy 控制通道，**不**扩展无障碍助手：Android 10+ 的后台剪贴板
+读取限制不豁免普通 `AccessibilityService`，而 `scrcpy-server` 以 shell 身份持有
+`READ_CLIPBOARD_IN_BACKGROUND`。服务端以 `clipboard_autosync=false` 启动（默认模式会
+忽略 `GET_CLIPBOARD` 并主动推送手机复制变化），Host 只在浏览器请求时读取。
+
+- **协议**：`ScrcpyControl.readClipboard()` 单飞发送 `GET_CLIPBOARD`，解析设备消息帧
+  `CLIPBOARD(0)`、`ACK_CLIPBOARD(1)` 并跳过 `UHID_OUTPUT(2)`；支持 TCP 拆包/粘包、
+  非法 UTF-8/未知类型/超大帧保护。`GET` 无响应时以超时解决为 `null`（空/非文本/锁屏），
+  随后短暂冷却；没有待处理请求时收到的剪贴板帧会让该会话的读取失效，需重连，避免迟到
+  响应错配。`SET_CLIPBOARD` 用递增序号等待同序号 ACK，`paste=false`。文本上限为
+  scrcpy 设备消息的 262139 个 UTF-8 字节；读到的长度达到上限时按截断拒绝。
+- **Host**：`ops.js` 提供 `clipboard.read` / `clipboard.write`（独立 `clipboard` 通道），
+  `index.js` 注册 `POST /android/clipboard/read`、`/android/clipboard/write` 并放大面板
+  WebSocket/HTTP 写入帧上限到 2 MiB。请求必须携带当前设备 `serial`，与控制会话或控制器
+  活动设备不符返回 409；空/非文本 422、超限 413、写入未确认 504。Host 不轮询、不保存
+  历史，也不把正文写进日志/诊断/状态文件。
+- **浏览器状态机**：`ClipboardSyncController` 只在开关打开、页面可见聚焦、镜像会话可用
+  且收到可信输入后建立“手势窗口”，由 `navigator.userActivation.isActive` 与 5 秒无手势
+  截止时间共同约束；程序化调用不能延长窗口。窗口因手势过期、失焦/隐藏、设备/会话变化、
+  开关关闭或剪贴板 API 拒绝而结束时，清空定时器并丢弃在途结果。新窗口第一次手机读取只
+  建基线不传输；之后每约 1 秒检测手机新文本并写浏览器。浏览器→手机只响应本页新的
+  `copy`/`cut`（默认动作完成后读取），不轮询系统剪贴板、不补同步暂停期间的变化。所有
+  操作串行、用内存摘要去重并暂停写入期间的轮询，避免回声与旧内容回刷。
+- **非文本**：协议只承载 UTF-8 字符串；Android 的图片剪贴板是 ContentProvider URI，
+  需要额外 URI 授权组件与二进制传输，浏览器通常还需转 PNG，不在本轮范围。接口载荷带
+  `format` 字段，仅接受 `text/plain`。
 
 ### 可选字段读取助手（AccessibilityService）
 
@@ -555,7 +586,8 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 
 - **共享操作层**：`plugin/lib/ops.js` 提供 `createOps()`，把 `key`、`tap`、`swipe`、
   `hold`、`move`、`release`、`drag`、`wake`、`text`、`input`、`field.prepare`、
-  `field.read`、`ime.get`、`ime.set`、`secure.get` 从 HTTP handler 中抽出；HTTP 路由
+  `field.read`、`ime.get`、`ime.set`、`secure.get`、`clipboard.read`、`clipboard.write`
+  从 HTTP handler 中抽出；HTTP 路由
   与 WebSocket 分发共用同一套校验、锁、scrcpy/adb 回退和响应形状。失败抛 `OpError`
   （`status` + 可选 `extra`，如 `/android/input` 的 `needResync`），HTTP 仍输出原
   `{ok:false,message}` JSON，WS 额外带 `status`。
@@ -567,14 +599,16 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   `{id, ok:false, status, ...extra, message}`。`id` 可省略（fire-and-forget，失败回
   `{error}`）。无 `op` 的旧按键帧 `{keycode, modifiers, repeat}` 仍按 `key` 处理，
   成功不回包，保持现有捕获模式客户端兼容。
-- **分发 lane**：`OP_LANES` 定义两条保序 FIFO 链：
+- **分发 lane**：`OP_LANES` 定义三条保序 FIFO 链：
   `input`（`key`/`tap`/`swipe`/`hold`/`move`/`release`/`drag`/`wake`）、
-  `text`（`text`/`input`）；`field.*`/`ime.*`/`secure.get` 等查询操作不进入链，
+  `text`（`text`/`input`）、`clipboard`（`clipboard.read`/`clipboard.write`）；
+  `field.*`/`ime.*`/`secure.get` 等查询操作不进入链，
   各自独立分发。同一 lane 内严格保序，不同 lane 与查询之间并发；慢的
   `field.prepare`/`ime.get` 不会阻塞回控和按键。设备级同步仍由
   `inputSessions.run()`、`controller.exclusive()`、`ScrcpyControl.#enqueue()` 负责。
 - **帧解码与心跳**：`plugin/lib/ws.js` 的 `ClientFrameDecoder` 支持分片/continuation、
-  ping/pong/close 控制帧和 256 KiB 消息上限（与 `/android/input` HTTP body 上限一致）；
+  ping/pong/close 控制帧；默认消息上限 256 KiB（与 `/android/input` HTTP body 上限一致），
+  面板通道为容纳剪贴板文本及 JSON 转义在 `index.js` 中设为 2 MiB；
   `channel.js` 每 30 s 发送 ping，收不到 pong 时销毁连接，并处理协议错误与 close。
 - **断线清理**：`channel.js` 记录本连接是否处于 `hold` 状态；socket 关闭/出错/对端
   半关闭（`end`，覆盖客户端异常断开未发 close 帧的情况）或 hold 在途期间断开时会调用

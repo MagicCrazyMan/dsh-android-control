@@ -105,6 +105,14 @@ const DEBUG_PATH = '/android/debug'
 const STAY_AWAKE_PATH = '/android/stay-awake'
 /** Wake the screen and dismiss a non-secure keyguard. */
 const WAKE_PATH = '/android/wake'
+/** Read the active phone's plain-text clipboard through the live mirror. */
+const CLIPBOARD_READ_PATH = '/android/clipboard/read'
+/** Replace the active phone's clipboard with browser text (no automatic paste). */
+const CLIPBOARD_WRITE_PATH = '/android/clipboard/write'
+/** Clipboard text can be up to ~256 KiB plus JSON framing. */
+const CLIPBOARD_BODY_LIMIT = 2 * 1024 * 1024
+/** Keep panel frames below the decoder limit for clipboard operations. */
+const PANEL_MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 /** Current text of the focused editable field (for panel sync). */
 const FIELD_PATH = '/android/field'
 /** Whether the focused window blocks screen capture (FLAG_SECURE). */
@@ -584,6 +592,57 @@ export function apply(ctx) {
 
     register({
       kind: 'exact',
+      path: CLIPBOARD_READ_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, 4 * 1024)
+        } catch (error) {
+          sendJson(res, 400, { ok: false, message: String(error?.message ?? error) })
+          return
+        }
+        try {
+          sendJson(res, 200, await ops['clipboard.read'](body))
+        } catch (error) {
+          sendOpError(res, error)
+        }
+      },
+    }, `android-control: POST ${CLIPBOARD_READ_PATH}`)
+
+    register({
+      kind: 'exact',
+      path: CLIPBOARD_WRITE_PATH,
+      handler: async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' }).end()
+          return
+        }
+        let body
+        try {
+          body = await readJsonBody(req, CLIPBOARD_BODY_LIMIT)
+        } catch (error) {
+          const tooLarge = /body too large/i.test(String(error?.message ?? ''))
+          sendJson(res, tooLarge ? 413 : 400, {
+            ok: false,
+            message: tooLarge ? '剪贴板文本请求过大' : 'invalid JSON body',
+            code: tooLarge ? 'clipboard_too_large' : 'invalid_request',
+          })
+          return
+        }
+        try {
+          sendJson(res, 200, await ops['clipboard.write'](body))
+        } catch (error) {
+          sendOpError(res, error)
+        }
+      },
+    }, `android-control: POST ${CLIPBOARD_WRITE_PATH}`)
+
+    register({
+      kind: 'exact',
       path: FIELD_PATH,
       handler: async (req, res) => {
         if (req.method === 'POST') {
@@ -845,6 +904,7 @@ export function apply(ctx) {
       ops,
       lanes: OP_LANES,
       logger: ctx.logger,
+      maxMessageBytes: PANEL_MAX_MESSAGE_BYTES,
     })
     registerUpgradeRoute({
       path: PANEL_WS_PATH,

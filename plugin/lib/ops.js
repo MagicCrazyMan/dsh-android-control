@@ -10,6 +10,7 @@
 
 import { ADB_KEYBOARD_IME, ADB_KEYBOARD_PACKAGE, KEY_CODES } from './device.js'
 import { computeTextDelta } from './input.js'
+import { CLIPBOARD_TEXT_MAX_BYTES } from './control.js'
 
 /** @param {number} ms */
 function delay(ms) {
@@ -127,6 +128,8 @@ export const OP_LANES = {
   wake: 'input',
   text: 'text',
   input: 'text',
+  'clipboard.read': 'clipboard',
+  'clipboard.write': 'clipboard',
 }
 
 /**
@@ -823,6 +826,94 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     return { ...secureCache.data, at: secureCache.at }
   }
 
+  /** @param {Record<string, unknown>} body */
+  const clipboardSerial = (body) => {
+    const serial = body?.serial
+    if (typeof serial !== 'string' || serial === '') {
+      throw new OpError(400, 'serial is required', { code: 'invalid_serial' })
+    }
+    return serial
+  }
+
+  /**
+   * Clipboard operations belong to the live mirror's current device. The
+   * browser sends the serial it believes it is targeting; never fall back to
+   * another device when that does not match.
+   * @param {string} serial
+   */
+  const clipboardControl = (serial) => {
+    const control = scrcpy.control
+    const session = scrcpy.session
+    if (control === null || control === undefined || control.ready !== true || session === null || session === undefined) {
+      throw new OpError(409, '镜像控制通道未连接，无法同步剪贴板', { code: 'no_session' })
+    }
+    const activeSerial = controller.state?.serial
+    if (session.serial !== serial || (typeof activeSerial === 'string' && activeSerial !== '' && activeSerial !== serial)) {
+      throw new OpError(409, '手机已切换，剪贴板同步已取消，请重试', { code: 'device_changed' })
+    }
+    return control
+  }
+
+  /** @param {unknown} error */
+  const clipboardControlError = (error) => {
+    const code = typeof error?.code === 'string' && error.code !== '' ? error.code : 'clipboard_unavailable'
+    if (code === 'clipboard_timeout') {
+      return new OpError(504, '手机未确认剪贴板写入', { code })
+    }
+    return new OpError(409, '镜像控制通道不可用，请重新打开镜像后重试', { code })
+  }
+
+  /**
+   * Read the phone's current plain-text clipboard through scrcpy-server.
+   * @param {Record<string, unknown>} [body]
+   */
+  const clipboardRead = async (body = {}) => {
+    const serial = clipboardSerial(body)
+    const control = clipboardControl(serial)
+    let text
+    try {
+      text = await control.readClipboard()
+    } catch (error) {
+      throw clipboardControlError(error)
+    }
+    if (text === null || text === undefined || text === '') {
+      throw new OpError(422, '手机剪贴板为空、不是纯文本或当前无法读取', { code: 'clipboard_empty' })
+    }
+    const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes >= CLIPBOARD_TEXT_MAX_BYTES) {
+      // scrcpy truncates replies at this size; never present a partial value
+      // as a complete clipboard.
+      throw new OpError(413, '手机剪贴板文本过大，无法完整同步', { code: 'clipboard_too_large', bytes })
+    }
+    return { ok: true, serial, format: 'text/plain', text, bytes }
+  }
+
+  /**
+   * Replace the phone's plain-text clipboard without injecting PASTE.
+   * @param {Record<string, unknown>} [body]
+   */
+  const clipboardWrite = async (body = {}) => {
+    const serial = clipboardSerial(body)
+    const text = body?.text
+    if (typeof text !== 'string') {
+      throw new OpError(400, 'text must be a string', { code: 'invalid_text' })
+    }
+    if (text === '') {
+      throw new OpError(422, '剪贴板为空，未发送', { code: 'clipboard_empty' })
+    }
+    const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes > CLIPBOARD_TEXT_MAX_BYTES) {
+      throw new OpError(413, '剪贴板文本超过 256 KB，无法同步', { code: 'clipboard_too_large', bytes })
+    }
+    const control = clipboardControl(serial)
+    try {
+      await control.setClipboard(text)
+    } catch (error) {
+      throw clipboardControlError(error)
+    }
+    return { ok: true, serial, format: 'text/plain', bytes }
+  }
+
   return {
     key,
     tap,
@@ -841,5 +932,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     'ime.get': imeGet,
     'ime.set': imeSet,
     'secure.get': secureGet,
+    'clipboard.read': clipboardRead,
+    'clipboard.write': clipboardWrite,
   }
 }

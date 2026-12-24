@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
      * 66-68 keeps them clear of the host chrome scale (60/65/70/71) if the
      * slot is ever portalled to the document body.
      */
-    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69 })
+    const Z_INDEX = Object.freeze({ mirror: 66, keyboard: 67, details: 68, files: 69, clipboard: 70 })
     /** Must stay equal to plugin/package.json's version (checked by tools/validate.mjs). */
     const CLIENT_VERSION = '0.21.1'
     /** Canvas zoom: the panel grows with it so the video keeps its ratio. */
@@ -36,6 +36,15 @@ window.__ModuleLoader__.load({
     const ZOOM_MIN = 0.5
     const ZOOM_MAX = 2
     const ZOOM_STEP = 0.1
+    const CLIPBOARD_POS_KEY = 'dsh-android-control-clipboard-pos'
+    const CLIPBOARD_SILENT_KEY = 'dsh-android-control-silent-clipboard'
+    const CLIPBOARD_WIDTH = 312
+    /** A gesture window is also bounded by our own idle timer, so a paused user always re-baselines. */
+    const GESTURE_WINDOW_MS = 5000
+    /** Only poll while a gesture window is alive. */
+    const CLIPBOARD_POLL_MS = 1000
+    /** Give a fresh copy priority over an already scheduled phone poll. */
+    const CLIPBOARD_COPY_DEFER_MS = 100
 
     /** Clamp and read the persisted zoom factor (default 100%). */
     function readStoredZoom() {
@@ -63,6 +72,18 @@ window.__ModuleLoader__.load({
 
     function storeDevice(serial) {
       try { window.localStorage.setItem(DEVICE_KEY, String(serial)) } catch { /* private mode */ }
+    }
+
+    function readStoredSilentClipboard() {
+      try {
+        return window.localStorage.getItem(CLIPBOARD_SILENT_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+
+    function storeSilentClipboard(on) {
+      try { window.localStorage.setItem(CLIPBOARD_SILENT_KEY, on ? '1' : '0') } catch { /* private mode */ }
     }
     const MIRROR_SRC = '/android/live.mjpg'
     const TAP_URL = '/android/tap'
@@ -202,6 +223,8 @@ window.__ModuleLoader__.load({
       'ime.get': { url: '/android/ime', method: 'GET' },
       'ime.set': { url: '/android/ime', method: 'POST' },
       'secure.get': { url: '/android/secure', method: 'GET' },
+      'clipboard.read': { url: '/android/clipboard/read', method: 'POST' },
+      'clipboard.write': { url: '/android/clipboard/write', method: 'POST' },
     }
 
     /**
@@ -1241,6 +1264,41 @@ window.__ModuleLoader__.load({
   line-height: 1.5;
 }
 .dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }
+.dsh-android-clipboard-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+}
+.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }
+.dsh-android-clipboard-status {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-sm);
+  background: var(--ac-hover);
+  color: var(--ac-text-secondary);
+  font-size: var(--ac-font-caption);
+  line-height: 1.45;
+}
+.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }
+.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }
+.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }
+.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }
+.dsh-android-clipboard-textarea {
+  flex: none;
+  display: block;
+  width: 100%;
+  min-height: 64px;
+  max-height: 140px;
+  margin-top: 6px;
+  resize: vertical;
+  box-sizing: border-box;
+  font-family: var(--ac-font);
+}
 .dsh-android-files-bar {
   display: flex;
   align-items: center;
@@ -1500,6 +1558,12 @@ window.__ModuleLoader__.load({
       ],
       folder: [
         ['path', { d: 'M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' }],
+      ],
+      clipboard: [
+        ['rect', { width: 8, height: 4, x: 8, y: 2, rx: 1 }],
+        ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }],
+        ['path', { d: 'M9 12h6' }],
+        ['path', { d: 'M9 16h6' }],
       ],
       file: [
         ['path', { d: 'M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z' }],
@@ -1935,6 +1999,49 @@ window.__ModuleLoader__.load({
       const [, forceRender] = React.useState(0)
       React.useEffect(() => filesUi.subscribe(() => forceRender(value => value + 1)), [])
       return filesUi
+    }
+
+    /** Cross-window state bridge for the clipboard window and its background controller. */
+    const clipboardUi = {
+      state: {
+        clipboardOpen: false,
+        mode: MODE.loading,
+        deviceLabel: '未连接',
+        serial: null,
+        panelBounds: null,
+        silentOn: false,
+        supported: false,
+        supportReason: '',
+        busy: false,
+        phase: 'off',
+        detail: '',
+        lastSyncAt: 0,
+        lastDirection: '',
+      },
+      actions: {},
+      listeners: new Set(),
+      setState(patch) {
+        let changed = false
+        for (const key of Object.keys(patch)) {
+          if (clipboardUi.state[key] !== patch[key]) {
+            clipboardUi.state[key] = patch[key]
+            changed = true
+          }
+        }
+        if (changed) {
+          for (const listener of clipboardUi.listeners) listener()
+        }
+      },
+      subscribe(listener) {
+        clipboardUi.listeners.add(listener)
+        return () => { clipboardUi.listeners.delete(listener) }
+      },
+    }
+
+    function useClipboardUi() {
+      const [, forceRender] = React.useState(0)
+      React.useEffect(() => clipboardUi.subscribe(() => forceRender(value => value + 1)), [])
+      return clipboardUi
     }
 
     function formatBytes(value) {
@@ -2678,6 +2785,499 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** Capability check for automatic clipboard access (manual actions still have textarea fallbacks). */
+    function clipboardAutoSupport() {
+      if (window.isSecureContext !== true) {
+        return { supported: false, reason: '自动同步需要 HTTPS 或 localhost 安全上下文' }
+      }
+      if (typeof navigator.clipboard?.readText !== 'function' || typeof navigator.clipboard?.writeText !== 'function') {
+        return { supported: false, reason: '当前浏览器未提供异步剪贴板 API' }
+      }
+      if (typeof globalThis.crypto?.subtle?.digest !== 'function') {
+        return { supported: false, reason: '当前页面无法安全摘要剪贴板内容' }
+      }
+      return { supported: true, reason: '' }
+    }
+
+    function clipboardApiUsable() {
+      return window.isSecureContext === true
+        && typeof navigator.clipboard?.readText === 'function'
+        && typeof navigator.clipboard?.writeText === 'function'
+    }
+
+    async function digestClipboardText(text) {
+      const bytes = new TextEncoder().encode(text)
+      const hash = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+      return Array.from(new Uint8Array(hash), value => value.toString(16).padStart(2, '0')).join('')
+    }
+
+    function clipboardErrorCode(error) {
+      if (typeof error?.body?.code === 'string') return error.body.code
+      if (typeof error?.code === 'string') return error.code
+      return ''
+    }
+
+    function clipboardErrorName(error) {
+      return typeof error?.name === 'string' ? error.name : ''
+    }
+
+    function clipboardActionError(error, fallback) {
+      const name = clipboardErrorName(error)
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        return '浏览器未允许访问剪贴板，请检查站点权限'
+      }
+      if (typeof error?.message === 'string' && error.message !== '') return error.message
+      return fallback
+    }
+
+    /**
+     * Explicitly invoked from the "enable silent sync" click. It may trigger a
+     * browser permission prompt once, and the read value is discarded: it is
+     * only a permission check and never a transfer.
+     */
+    async function prepareAutoClipboardAccess() {
+      const support = clipboardAutoSupport()
+      if (!support.supported) throw new Error(support.reason)
+      const permissionState = async (name) => {
+        try {
+          if (typeof navigator.permissions?.query !== 'function') return 'unknown'
+          return (await navigator.permissions.query({ name })).state
+        } catch {
+          return 'unknown'
+        }
+      }
+      const readState = await permissionState('clipboard-read')
+      if (readState === 'denied') throw new Error('浏览器已拒绝读取剪贴板，请检查站点权限')
+      const writeState = await permissionState('clipboard-write')
+      if (writeState === 'denied') throw new Error('浏览器已拒绝写入剪贴板，请检查站点权限')
+      if (readState !== 'granted') {
+        // Running inside the enabling click lets Chromium prompt once.
+        await navigator.clipboard.readText()
+      }
+    }
+
+    /**
+     * Browser-only synchronization state machine.
+     *
+     * Automatic access is limited to a "gesture window" (epoch): a new epoch
+     * is only started by a trusted page gesture while the switch is on. The
+     * phone is polled only inside that window. Ending an epoch clears the
+     * baseline; the first phone observation of the next epoch is never
+     * written to the browser, and only fresh copy events are sent to the
+     * phone, so content changed while paused is never drained on resume.
+     */
+    class ClipboardSyncController {
+      constructor(deps) {
+        this.deps = deps
+        this.enabled = false
+        this.available = false
+        this.serial = null
+        this.epoch = null
+        this.epochSeq = 0
+        this.pollTimer = null
+        this.expiryTimer = null
+        this.chain = Promise.resolve()
+        this.primed = false
+        this.phoneDigest = null
+        /** Fresh page copies waiting to be read; phone polls must not overwrite them meanwhile. */
+        this.copyPending = 0
+        this.lastGestureAt = Number.NEGATIVE_INFINITY
+        this.view = { phase: 'off', detail: '', lastSyncAt: 0, lastDirection: '' }
+      }
+
+      _now() {
+        return this.deps.now()
+      }
+
+      _emit(patch) {
+        this.view = { ...this.view, ...patch }
+        this.deps.onState({ ...this.view })
+      }
+
+      _phase(phase, detail = '') {
+        if (this.view.phase === phase && this.view.detail === detail) return
+        this._emit({ phase, detail })
+      }
+
+      _foreground() {
+        try { return this.deps.isForeground() === true } catch { return false }
+      }
+
+      _activation() {
+        try { return this.deps.isActivationActive() !== false } catch { return false }
+      }
+
+      _withinWindow() {
+        return this._now() - this.lastGestureAt < GESTURE_WINDOW_MS
+      }
+
+      _clearTimers() {
+        if (this.pollTimer !== null) {
+          this.deps.clearTimeout(this.pollTimer)
+          this.pollTimer = null
+        }
+        if (this.expiryTimer !== null) {
+          this.deps.clearTimeout(this.expiryTimer)
+          this.expiryTimer = null
+        }
+      }
+
+      _stopEpoch(phase, detail) {
+        this.epoch = null
+        this._clearTimers()
+        this.primed = false
+        this.phoneDigest = null
+        this.copyPending = 0
+        if (this.enabled) this._phase(phase, detail)
+      }
+
+      _inactiveDetail() {
+        if (!this._foreground()) return '页面不在前台，等待新的页面手势'
+        if (!this._withinWindow() || !this._activation()) return '手势已过期，等待新的页面手势'
+        if (!this.available || this.serial === null) return '镜像未连接'
+        return ''
+      }
+
+      _canAuto(epoch) {
+        return this.enabled && this.epoch === epoch && this.available && this.serial !== null
+          && this._foreground() && this._withinWindow() && this._activation()
+      }
+
+      _syncErrorDetail(error) {
+        const code = clipboardErrorCode(error)
+        if (code === 'no_session' || code === 'clipboard_unavailable') return '镜像控制通道不可用，等待新的页面手势'
+        if (code === 'device_changed') return '手机已切换，等待新的页面手势'
+        if (code === 'clipboard_timeout') return '手机未确认剪贴板写入，等待新的页面手势'
+        return '剪贴板同步失败，等待新的页面手势'
+      }
+
+      _recordSync(direction) {
+        this._emit({ phase: 'active', detail: '', lastSyncAt: this._now(), lastDirection: direction })
+      }
+
+      setEnabled(on) {
+        const next = on === true
+        if (this.enabled === next) return
+        this.enabled = next
+        if (!next) {
+          this.epoch = null
+          this._clearTimers()
+          this.primed = false
+          this.phoneDigest = null
+          this.copyPending = 0
+          this._phase('off', '')
+          return
+        }
+        this._phase('waiting', this.available ? '等待页面手势' : '镜像未连接')
+      }
+
+      setTarget({ serial, available }) {
+        const nextSerial = typeof serial === 'string' && serial !== '' ? serial : null
+        const nextAvailable = available === true && nextSerial !== null
+        const serialChanged = this.serial !== nextSerial
+        const changed = serialChanged || this.available !== nextAvailable
+        this.serial = nextSerial
+        this.available = nextAvailable
+        if (!changed) return
+        if (this.epoch !== null) {
+          this._stopEpoch('waiting', nextAvailable ? '等待新的页面手势' : '镜像未连接')
+        } else if (this.enabled) {
+          this._phase('waiting', nextAvailable ? '等待页面手势' : '镜像未连接')
+        }
+        if (serialChanged) this._emit({ lastSyncAt: 0, lastDirection: '' })
+      }
+
+      /**
+       * @param {boolean} [trusted] true only when called synchronously from a
+       * trusted browser input event. A programmatic call may start a window
+       * from an already-recorded gesture but must never extend its deadline.
+       */
+      noteGesture(trusted = false) {
+        const now = this._now()
+        if (trusted) {
+          if (!this.enabled) {
+            this.lastGestureAt = now
+            return
+          }
+          if (this.epoch !== null && now - this.lastGestureAt >= GESTURE_WINDOW_MS) {
+            this._stopEpoch('waiting', '等待新的页面手势')
+          }
+          this.lastGestureAt = now
+        } else if (!this.enabled) {
+          return
+        }
+        if (this.epoch === null) {
+          if (!this.available || this.serial === null || !this._foreground()
+            || !this._withinWindow() || !this._activation()) {
+            this._phase('waiting', !this.available || this.serial === null ? '镜像未连接' : '等待页面手势')
+            return
+          }
+          this._startEpoch()
+          return
+        }
+        if (trusted) this._armExpiry()
+      }
+
+      _startEpoch() {
+        const epoch = ++this.epochSeq
+        this.epoch = epoch
+        this.primed = false
+        this.phoneDigest = null
+        this.copyPending = 0
+        this._phase('active', '')
+        this._armExpiry()
+        this._schedulePoll(0, epoch)
+      }
+
+      _armExpiry() {
+        if (this.expiryTimer !== null) {
+          this.deps.clearTimeout(this.expiryTimer)
+          this.expiryTimer = null
+        }
+        if (this.epoch === null) return
+        const remaining = GESTURE_WINDOW_MS - (this._now() - this.lastGestureAt)
+        if (remaining <= 0) {
+          this._stopEpoch('waiting', '等待新的页面手势')
+          return
+        }
+        const epoch = this.epoch
+        this.expiryTimer = this.deps.setTimeout(() => {
+          this.expiryTimer = null
+          if (this.epoch === epoch) this._stopEpoch('waiting', '手势已过期，等待新的页面手势')
+        }, remaining)
+      }
+
+      handleEnvironmentChange() {
+        if (!this.enabled || this.epoch === null) return
+        if (!this._foreground() || !this._withinWindow() || !this._activation()) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+        }
+      }
+
+      _enqueue(task) {
+        const run = this.chain.then(task, task)
+        this.chain = run.then(() => undefined, () => undefined)
+        return run
+      }
+
+      _schedulePoll(delay, epoch) {
+        if (this.pollTimer !== null) {
+          this.deps.clearTimeout(this.pollTimer)
+          this.pollTimer = null
+        }
+        this.pollTimer = this.deps.setTimeout(() => {
+          this.pollTimer = null
+          if (this.epoch !== epoch) return
+          void this._enqueue(() => this._poll(epoch))
+        }, delay)
+      }
+
+      _scheduleNextPoll(epoch) {
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        this._schedulePoll(CLIPBOARD_POLL_MS, epoch)
+      }
+
+      _deferForCopy(epoch) {
+        if (this.copyPending <= 0) return false
+        this._schedulePoll(CLIPBOARD_COPY_DEFER_MS, epoch)
+        return true
+      }
+
+      async _poll(epoch) {
+        if (!this._canAuto(epoch)) {
+          if (this.epoch === epoch) this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        if (this._deferForCopy(epoch)) return
+        let result
+        try {
+          result = await this.deps.readPhone(this.serial)
+        } catch (error) {
+          if (this.epoch !== epoch) return
+          if (!this._canAuto(epoch)) {
+            this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+            return
+          }
+          const code = clipboardErrorCode(error)
+          if (code === 'clipboard_empty' || code === 'clipboard_too_large') {
+            this.primed = true
+            this.phoneDigest = null
+            this._phase('active', code === 'clipboard_too_large' ? '手机剪贴板内容过大或不是纯文本，已跳过' : '')
+            this._scheduleNextPoll(epoch)
+            return
+          }
+          this._stopEpoch('waiting', this._syncErrorDetail(error))
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        if (this._deferForCopy(epoch)) return
+        const text = typeof result?.text === 'string' ? result.text : ''
+        if (text === '') {
+          this.primed = true
+          this.phoneDigest = null
+          this._phase('active', '')
+          this._scheduleNextPoll(epoch)
+          return
+        }
+        let digest
+        try {
+          digest = await this.deps.digest(text)
+        } catch {
+          if (this.epoch === epoch) this._stopEpoch('waiting', '无法摘要手机剪贴板内容，等待新的页面手势')
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        if (this._deferForCopy(epoch)) return
+        if (!this.primed) {
+          this.primed = true
+          this.phoneDigest = digest
+          this._phase('active', '')
+          this._scheduleNextPoll(epoch)
+          return
+        }
+        if (digest === this.phoneDigest) {
+          this._phase('active', '')
+          this._scheduleNextPoll(epoch)
+          return
+        }
+        try {
+          await this.deps.writeBrowserText(text)
+        } catch (error) {
+          if (this.epoch !== epoch) return
+          const name = clipboardErrorName(error)
+          this._stopEpoch('waiting', name === 'NotAllowedError' || name === 'SecurityError'
+            ? '浏览器未允许写入剪贴板，等待新的页面手势'
+            : '写入浏览器剪贴板失败，等待新的页面手势')
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        this.phoneDigest = digest
+        this._recordSync('phone-to-browser')
+        this._scheduleNextPoll(epoch)
+      }
+
+      scheduleCopiedTextSync() {
+        if (!this.enabled || this.epoch === null) return
+        this.copyPending += 1
+        const epoch = this.epoch
+        this.deps.setTimeout(() => {
+          if (this.epoch !== epoch) return
+          void this._enqueue(async () => {
+            try {
+              await this._copyTask(epoch)
+            } finally {
+              if (this.epoch === epoch) {
+                this.copyPending = Math.max(0, this.copyPending - 1)
+                if (this.copyPending === 0 && this.pollTimer === null && this._canAuto(epoch)) {
+                  this._schedulePoll(CLIPBOARD_POLL_MS, epoch)
+                }
+              }
+            }
+          })
+        }, 0)
+      }
+
+      async _copyTask(epoch) {
+        if (!this._canAuto(epoch)) {
+          if (this.epoch === epoch) this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        let text
+        try {
+          text = await this.deps.readBrowserText()
+        } catch (error) {
+          if (this.epoch !== epoch) return
+          const name = clipboardErrorName(error)
+          this._stopEpoch('waiting', name === 'NotAllowedError' || name === 'SecurityError'
+            ? '浏览器未允许读取剪贴板，等待新的页面手势'
+            : '读取浏览器剪贴板失败，等待新的页面手势')
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        if (typeof text !== 'string' || text === '') return
+        let digest
+        try {
+          digest = await this.deps.digest(text)
+        } catch {
+          if (this.epoch === epoch) this._stopEpoch('waiting', '无法摘要浏览器剪贴板内容，等待新的页面手势')
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        if (digest === this.phoneDigest) return
+        try {
+          await this.deps.writePhone(this.serial, text)
+        } catch (error) {
+          if (this.epoch !== epoch) return
+          this._stopEpoch('waiting', this._syncErrorDetail(error))
+          return
+        }
+        if (this.epoch !== epoch) return
+        if (!this._canAuto(epoch)) {
+          this._stopEpoch('waiting', this._inactiveDetail() || '等待新的页面手势')
+          return
+        }
+        this.primed = true
+        this.phoneDigest = digest
+        this._recordSync('browser-to-phone')
+      }
+
+      async prepareEnable() {
+        await this.deps.prepareAccess()
+      }
+
+      manualReadPhone() {
+        return this._enqueue(async () => {
+          if (this.serial === null) throw new Error('镜像未连接')
+          const result = await this.deps.readPhone(this.serial)
+          const text = typeof result?.text === 'string' ? result.text : ''
+          if (text === '') throw new Error('手机剪贴板为空或不是纯文本')
+          try {
+            this.phoneDigest = await this.deps.digest(text)
+            this.primed = true
+          } catch {
+            // Manual sync must still work in insecure contexts without Web Crypto.
+          }
+          return text
+        })
+      }
+
+      manualWritePhone(text) {
+        return this._enqueue(async () => {
+          if (this.serial === null) throw new Error('镜像未连接')
+          await this.deps.writePhone(this.serial, text)
+          try {
+            this.phoneDigest = await this.deps.digest(text)
+            this.primed = true
+          } catch {
+            // The write already succeeded; the next automatic epoch re-baselines.
+          }
+        })
+      }
+    }
+
     function AndroidDetails() {
       const ui = useDetailsUi()
       const state = ui.state
@@ -2874,6 +3474,370 @@ window.__ModuleLoader__.load({
       )
     }
 
+
+    function AndroidClipboard() {
+      const ui = useClipboardUi()
+      const state = ui.state
+      const actions = ui.actions ?? {}
+      const [position, setPosition] = React.useState(() => readPosition(CLIPBOARD_POS_KEY))
+      const [, setViewportTick] = React.useState(0)
+      const windowRef = React.useRef(null)
+      const dragRef = React.useRef(null)
+      const seqRef = React.useRef(0)
+      const [manualBusy, setManualBusy] = React.useState(false)
+      const [notice, setNotice] = React.useState('')
+      const [pendingCopy, setPendingCopy] = React.useState(null)
+      const [manualCopyOpen, setManualCopyOpen] = React.useState(false)
+      const [pasteOpen, setPasteOpen] = React.useState(false)
+      const [pasteText, setPasteText] = React.useState('')
+
+      React.useEffect(() => {
+        const onResize = () => setViewportTick(value => value + 1)
+        window.addEventListener('resize', onResize)
+        return () => window.removeEventListener('resize', onResize)
+      }, [])
+
+      React.useEffect(() => {
+        if (state.clipboardOpen && state.mode === MODE.ready) return
+        // Sensitive fallback content must never survive closing or a device change.
+        seqRef.current += 1
+        setManualBusy(false)
+        setNotice('')
+        setPendingCopy(null)
+        setManualCopyOpen(false)
+        setPasteOpen(false)
+        setPasteText('')
+      }, [state.clipboardOpen, state.mode, state.serial])
+
+      if (!state.clipboardOpen || state.mode !== MODE.ready) return null
+
+      const width = Math.min(CLIPBOARD_WIDTH, Math.max(240, window.innerWidth - 16))
+      const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds)
+      const sessionReady = typeof state.serial === 'string' && state.serial !== ''
+      const apiUsable = clipboardApiUsable()
+
+      const onHeaderPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const target = event.target
+        if (target instanceof Element && target.closest('button') !== null) return
+        const rect = windowRef.current?.getBoundingClientRect()
+        if (!rect) return
+        dragRef.current = {
+          pointerId: event.pointerId,
+          offsetX: event.clientX - rect.left,
+          offsetY: event.clientY - rect.top,
+          moved: false,
+        }
+        try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        event.preventDefault()
+      }
+      const onHeaderPointerMove = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        const height = windowRef.current?.offsetHeight ?? 380
+        const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height)
+        drag.moved = true
+        setPosition(next)
+      }
+      const onHeaderPointerUp = (event) => {
+        const drag = dragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragRef.current = null
+        if (drag.moved) {
+          const height = windowRef.current?.offsetHeight ?? 380
+          const rect = windowRef.current?.getBoundingClientRect()
+          if (rect) storePosition(CLIPBOARD_POS_KEY, clampPosition(rect.left, rect.top, width, height))
+        }
+      }
+
+      const finishManual = (seq, busy, patch) => {
+        if (seq !== seqRef.current) return false
+        setManualBusy(busy)
+        setNotice(patch.notice ?? '')
+        if (patch.pendingCopy !== undefined) setPendingCopy(patch.pendingCopy)
+        if (patch.manualCopyOpen !== undefined) setManualCopyOpen(patch.manualCopyOpen)
+        if (patch.pasteOpen !== undefined) setPasteOpen(patch.pasteOpen)
+        if (patch.pasteText !== undefined) setPasteText(patch.pasteText)
+        return true
+      }
+
+      const toggleSilent = async () => {
+        if (state.busy || !state.supported) return
+        const next = !state.silentOn
+        setNotice('')
+        try {
+          if (typeof actions.setSilent === 'function') await actions.setSilent(next)
+        } catch (error) {
+          setNotice(clipboardActionError(error, next ? '无法启用静默同步' : '无法关闭静默同步'))
+        }
+      }
+
+      const pullFromPhone = async () => {
+        if (manualBusy || typeof actions.manualPull !== 'function') return
+        const seq = ++seqRef.current
+        setManualBusy(true)
+        setNotice('')
+        let text
+        try {
+          text = await actions.manualPull()
+        } catch (error) {
+          finishManual(seq, false, { notice: `读取失败：${clipboardActionError(error, '无法读取手机剪贴板')}` })
+          return
+        }
+        if (seq !== seqRef.current) return
+        if (typeof text !== 'string' || text === '') {
+          finishManual(seq, false, { notice: '手机剪贴板为空或不是纯文本' })
+          return
+        }
+        if (apiUsable) {
+          try {
+            await navigator.clipboard.writeText(text)
+            finishManual(seq, false, {
+              notice: '已同步：手机 → 浏览器',
+              pendingCopy: null,
+              manualCopyOpen: false,
+            })
+            return
+          } catch {
+            if (seq !== seqRef.current) return
+            finishManual(seq, false, {
+              notice: '已读取手机剪贴板，请点击“再次复制到浏览器”',
+              pendingCopy: text,
+              manualCopyOpen: false,
+            })
+            return
+          }
+        }
+        finishManual(seq, false, {
+          notice: '已读取手机剪贴板，请手动复制下方文本',
+          pendingCopy: text,
+          manualCopyOpen: true,
+        })
+      }
+
+      const retryBrowserCopy = async () => {
+        if (pendingCopy === null) return
+        if (!apiUsable) {
+          setManualCopyOpen(true)
+          return
+        }
+        const seq = seqRef.current
+        try {
+          await navigator.clipboard.writeText(pendingCopy)
+          if (seq !== seqRef.current) return
+          setPendingCopy(null)
+          setManualCopyOpen(false)
+          setNotice('已同步：手机 → 浏览器')
+        } catch {
+          if (seq !== seqRef.current) return
+          setManualCopyOpen(true)
+          setNotice('浏览器仍未允许写入，请手动复制下方文本')
+        }
+      }
+
+      const pushToPhone = async () => {
+        if (manualBusy || typeof actions.manualPush !== 'function') return
+        setNotice('')
+        if (!apiUsable) {
+          setPasteOpen(true)
+          setNotice('当前页面不能直接读取剪贴板，请在下方粘贴文本后发送')
+          return
+        }
+        const seq = ++seqRef.current
+        setManualBusy(true)
+        let text
+        try {
+          text = await navigator.clipboard.readText()
+        } catch {
+          finishManual(seq, false, {
+            notice: '浏览器未允许读取剪贴板，请在下方粘贴文本后发送',
+            pasteOpen: true,
+          })
+          return
+        }
+        if (seq !== seqRef.current) return
+        if (text === '') {
+          finishManual(seq, false, { notice: '浏览器剪贴板为空' })
+          return
+        }
+        try {
+          await actions.manualPush(text)
+        } catch (error) {
+          finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, '无法写入手机剪贴板')}` })
+          return
+        }
+        finishManual(seq, false, { notice: '已发送到手机剪贴板', pasteOpen: false, pasteText: '' })
+      }
+
+      const sendPastedText = async () => {
+        if (manualBusy || typeof actions.manualPush !== 'function') return
+        if (pasteText === '') {
+          setNotice('请先粘贴文本')
+          return
+        }
+        const seq = ++seqRef.current
+        setManualBusy(true)
+        setNotice('')
+        try {
+          await actions.manualPush(pasteText)
+        } catch (error) {
+          finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, '无法写入手机剪贴板')}` })
+          return
+        }
+        finishManual(seq, false, { notice: '已发送到手机剪贴板', pasteOpen: false, pasteText: '' })
+      }
+
+      const phaseTitle = state.phase === 'active'
+        ? '静默同步中'
+        : state.phase === 'waiting'
+          ? '等待手势'
+          : '自动同步已关闭'
+      const lastDirection = state.lastDirection === 'phone-to-browser'
+        ? '手机 → 浏览器'
+        : state.lastDirection === 'browser-to-phone'
+          ? '浏览器 → 手机'
+          : ''
+      let lastSync = ''
+      if (state.lastSyncAt > 0) {
+        try {
+          lastSync = new Date(state.lastSyncAt).toLocaleTimeString([], { hour12: false })
+        } catch {
+          lastSync = ''
+        }
+      }
+
+      return h(Card, {
+        ref: windowRef,
+        role: 'dialog',
+        'aria-label': '剪贴板同步',
+        style: {
+          zIndex: Z_INDEX.clipboard,
+          width,
+          ...floatingPosition(effectivePosition, width, 380),
+        },
+      },
+        h('div', {
+          style: {
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            marginBottom: 4,
+            cursor: 'move',
+            touchAction: 'none',
+            userSelect: 'none',
+          },
+          onPointerDown: onHeaderPointerDown,
+          onPointerMove: onHeaderPointerMove,
+          onPointerUp: onHeaderPointerUp,
+          onPointerCancel: () => { dragRef.current = null },
+          onLostPointerCapture: () => { dragRef.current = null },
+        },
+          h('span', { style: { fontWeight: 600, flex: 1 } }, '剪贴板同步'),
+          h(IconButton, {
+            name: 'x',
+            title: '关闭剪贴板同步浮窗',
+            ariaLabel: '关闭剪贴板同步浮窗',
+            onClick: () => { if (typeof actions.closeClipboardWindow === 'function') actions.closeClipboardWindow() },
+          }),
+        ),
+        h('div', { className: 'dsh-android-clipboard-row' },
+          h('span', null,
+            '静默同步（纯文本）',
+            state.supported ? null : h('span', {
+              className: 'dsh-android-clipboard-note',
+              style: { display: 'block' },
+            }, state.supportReason || '当前浏览器不支持自动同步'),
+          ),
+          h(Button, {
+            variant: 'link',
+            active: state.silentOn,
+            label: state.busy ? '…' : state.silentOn ? '开' : '关',
+            title: state.silentOn ? '关闭静默同步（不影响手动同步）' : '开启静默同步（只在页面处于前台且手势有效时运行）',
+            disabled: state.busy || !state.supported,
+            onClick: () => { void toggleSilent() },
+          }),
+        ),
+        h('div', { className: `dsh-android-clipboard-status${state.phase === 'active' ? ' is-active' : ''}` },
+          h('div', null, phaseTitle),
+          state.detail !== '' ? h('div', null, state.detail) : null,
+          lastSync !== '' ? h('div', null, `最近同步：${lastDirection}${lastSync === '' ? '' : ` · ${lastSync}`}`) : null,
+        ),
+        h('div', { className: 'dsh-android-clipboard-note' },
+          '仅在页面处于前台且手势有效时自动同步；手势失效立即暂停，暂停期间的变化不会补同步。开关打开本身不会传输已有内容。'),
+        h('div', { className: 'dsh-android-clipboard-note' },
+          '只支持纯文本；图片、HTML、文件等格式不会同步。内容不保存、不写入日志。'),
+        state.supported ? null : h('div', { className: 'dsh-android-clipboard-note dsh-android-warn' },
+          '仍可使用下方的手动复制、粘贴操作。'),
+        h('div', { className: 'dsh-android-clipboard-section' },
+          h('div', { className: 'dsh-android-clipboard-note', style: { marginTop: 0 } },
+            sessionReady ? `手动同步 · ${state.deviceLabel}` : '手动同步 · 镜像未连接'),
+          h('div', { className: 'dsh-android-clipboard-actions' },
+            h(Button, {
+              label: '手机 → 浏览器',
+              title: '读取手机剪贴板并写入浏览器剪贴板',
+              disabled: manualBusy || !sessionReady,
+              onClick: () => { void pullFromPhone() },
+            }),
+            h(Button, {
+              label: '浏览器 → 手机',
+              title: '读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）',
+              disabled: manualBusy || !sessionReady,
+              onClick: () => { void pushToPhone() },
+            }),
+          ),
+          pendingCopy !== null && !manualCopyOpen
+            ? h('div', { className: 'dsh-android-clipboard-actions' },
+              h(Button, {
+                label: '再次复制到浏览器',
+                className: 'is-accent',
+                disabled: manualBusy,
+                onClick: () => { void retryBrowserCopy() },
+              }),
+            )
+            : null,
+          pendingCopy !== null && manualCopyOpen
+            ? h('div', null,
+              h('textarea', {
+                className: 'dsh-android-input dsh-android-clipboard-textarea',
+                readOnly: true,
+                value: pendingCopy,
+                'aria-label': '待手动复制的剪贴板文本',
+                onFocus: event => event.currentTarget.select(),
+                onKeyDown: event => event.stopPropagation(),
+              }),
+              h('div', { className: 'dsh-android-clipboard-actions' },
+                h(Button, {
+                  label: '重试写入浏览器',
+                  disabled: manualBusy || !apiUsable,
+                  onClick: () => { void retryBrowserCopy() },
+                }),
+              ),
+            )
+            : null,
+          pasteOpen
+            ? h('div', null,
+              h('textarea', {
+                className: 'dsh-android-input dsh-android-clipboard-textarea',
+                value: pasteText,
+                placeholder: '按 Ctrl+V 粘贴文本，再点击发送',
+                'aria-label': '要发送到手机的剪贴板文本',
+                onChange: event => setPasteText(event.target.value),
+                onKeyDown: event => event.stopPropagation(),
+              }),
+              h('div', { className: 'dsh-android-clipboard-actions' },
+                h(Button, {
+                  label: manualBusy ? '发送中…' : '发送到手机',
+                  className: 'is-accent',
+                  disabled: manualBusy || pasteText === '',
+                  onClick: () => { void sendPastedText() },
+                }),
+              ),
+            )
+            : null,
+          notice !== '' ? h('div', { className: 'dsh-android-clipboard-note', role: 'status' }, notice) : null,
+        ),
+      )
+    }
 
     function AndroidFiles() {
       const ui = useFilesUi()
@@ -3602,6 +4566,41 @@ window.__ModuleLoader__.load({
       const recordingRef = React.useRef(null)
       const [detailsOpen, setDetailsOpen] = React.useState(false)
       const [filesOpen, setFilesOpen] = React.useState(false)
+      const [clipboardOpen, setClipboardOpen] = React.useState(false)
+      const [silentClipboardOn, setSilentClipboardOn] = React.useState(
+        () => readStoredSilentClipboard() && clipboardAutoSupport().supported,
+      )
+      const [clipboardBusy, setClipboardBusy] = React.useState(false)
+      const clipboardControllerRef = React.useRef(null)
+      if (clipboardControllerRef.current === null) {
+        clipboardControllerRef.current = new ClipboardSyncController({
+          now: () => Date.now(),
+          setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+          clearTimeout: handle => window.clearTimeout(handle),
+          isForeground: () => document.visibilityState === 'visible' && document.hasFocus(),
+          isActivationActive: () => {
+            const activation = navigator.userActivation
+            return activation !== null && activation !== undefined && typeof activation.isActive === 'boolean'
+              ? activation.isActive
+              : true
+          },
+          readPhone: serial => requestPanelOp('clipboard.read', { serial }),
+          writePhone: (serial, text) => requestPanelOp('clipboard.write', { serial, text }),
+          writeBrowserText: text => navigator.clipboard.writeText(text),
+          readBrowserText: () => navigator.clipboard.readText(),
+          digest: digestClipboardText,
+          prepareAccess: prepareAutoClipboardAccess,
+          onState: (view) => {
+            clipboardUi.setState({
+              phase: view.phase,
+              detail: view.detail,
+              lastSyncAt: view.lastSyncAt,
+              lastDirection: view.lastDirection,
+            })
+          },
+        })
+      }
+      const clipboardSupport = clipboardAutoSupport()
       const [inputOpen, setInputOpen] = React.useState(false)
       const [inputValue, setInputValue] = React.useState('')
       const [inputLoading, setInputLoading] = React.useState(false)
@@ -3884,6 +4883,10 @@ window.__ModuleLoader__.load({
           if (filesUi.state.filesOpen) {
             filesUi.setState({ filesOpen: false })
             setFilesOpen(false)
+          }
+          if (clipboardUi.state.clipboardOpen) {
+            clipboardUi.setState({ clipboardOpen: false })
+            setClipboardOpen(false)
           }
           setMode(MODE.ready)
           setDeviceSwitcherOpen(false)
@@ -5555,6 +6558,52 @@ window.__ModuleLoader__.load({
         else setFilesOpen(true)
       }, [filesOpen, closeFilesWindow])
 
+      const closeClipboardWindow = React.useCallback(() => {
+        clipboardUi.setState({ clipboardOpen: false })
+        setClipboardOpen(false)
+      }, [])
+
+      const toggleClipboardWindow = React.useCallback(() => {
+        if (clipboardOpen) closeClipboardWindow()
+        else setClipboardOpen(true)
+      }, [clipboardOpen, closeClipboardWindow])
+
+      const setSilentClipboard = React.useCallback(async (on) => {
+        const controller = clipboardControllerRef.current
+        if (on !== true) {
+          storeSilentClipboard(false)
+          setSilentClipboardOn(false)
+          controller.setEnabled(false)
+          return
+        }
+        // Record the enabling click without extending it across the async
+        // permission request; after enabling we only start if the browser
+        // still reports a valid transient activation.
+        controller.noteGesture(true)
+        const support = clipboardAutoSupport()
+        if (!support.supported) throw new Error(support.reason)
+        setClipboardBusy(true)
+        clipboardUi.setState({ busy: true })
+        try {
+          // Runs inside the enabling click so a permission prompt is allowed
+          // once; the read value is discarded and never transferred.
+          await controller.prepareEnable()
+          storeSilentClipboard(true)
+          setSilentClipboardOn(true)
+          controller.setEnabled(true)
+          controller.noteGesture()
+        } finally {
+          setClipboardBusy(false)
+          clipboardUi.setState({ busy: false })
+        }
+      }, [])
+
+      const manualClipboardPull = React.useCallback(() => clipboardControllerRef.current.manualReadPhone(), [])
+      const manualClipboardPush = React.useCallback(
+        text => clipboardControllerRef.current.manualWritePhone(text),
+        [],
+      )
+
       React.useEffect(() => {
         keyboardUi.setState({
           keyboardOpen,
@@ -5593,14 +6642,15 @@ window.__ModuleLoader__.load({
       // Capture the panel's current screen bounds so the details window can
       // open beside it on first use (before the user drags it anywhere).
       React.useEffect(() => {
-        if (!detailsOpen && !filesOpen) return
+        if (!detailsOpen && !filesOpen && !clipboardOpen) return
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
         const bounds = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
         if (detailsOpen) detailsUi.setState({ panelBounds: bounds })
         if (filesOpen) filesUi.setState({ panelBounds: bounds })
-      }, [detailsOpen, filesOpen])
+        if (clipboardOpen) clipboardUi.setState({ panelBounds: bounds })
+      }, [detailsOpen, filesOpen, clipboardOpen])
 
       React.useEffect(() => {
         detailsUi.setState({
@@ -5696,6 +6746,84 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!open && filesOpen) closeFilesWindow()
       }, [open, filesOpen, closeFilesWindow])
+
+      React.useEffect(() => {
+        clipboardUi.setState({
+          clipboardOpen,
+          mode,
+          deviceLabel,
+          serial: activeDevice?.serial ?? null,
+          silentOn: silentClipboardOn,
+          supported: clipboardSupport.supported,
+          supportReason: clipboardSupport.reason,
+          busy: clipboardBusy,
+        })
+      }, [
+        clipboardOpen, mode, deviceLabel, activeDevice?.serial, silentClipboardOn,
+        clipboardSupport.supported, clipboardSupport.reason, clipboardBusy,
+      ])
+
+      React.useEffect(() => {
+        clipboardUi.actions = {
+          closeClipboardWindow,
+          setSilent: setSilentClipboard,
+          manualPull: manualClipboardPull,
+          manualPush: manualClipboardPush,
+        }
+      }, [closeClipboardWindow, setSilentClipboard, manualClipboardPull, manualClipboardPush])
+
+      React.useEffect(() => {
+        if (!open && clipboardOpen) closeClipboardWindow()
+      }, [open, clipboardOpen, closeClipboardWindow])
+
+      React.useEffect(() => {
+        const available = open && mode === MODE.ready
+        clipboardControllerRef.current.setTarget({
+          serial: activeDevice?.serial ?? null,
+          available,
+        })
+        if (available) clipboardControllerRef.current.noteGesture()
+      }, [open, mode, activeDevice?.serial])
+
+      React.useEffect(() => {
+        clipboardControllerRef.current.setEnabled(silentClipboardOn)
+      }, [silentClipboardOn])
+
+      React.useEffect(() => {
+        if (!silentClipboardOn) return undefined
+        const controller = clipboardControllerRef.current
+        const onGesture = (event) => {
+          if (event.isTrusted === true) controller.noteGesture(true)
+        }
+        const onCopy = (event) => {
+          if (event.isTrusted !== true) return
+          controller.noteGesture(true)
+          controller.scheduleCopiedTextSync()
+        }
+        const onEnvironment = () => controller.handleEnvironmentChange()
+        document.addEventListener('pointerdown', onGesture, true)
+        document.addEventListener('keydown', onGesture, true)
+        document.addEventListener('touchstart', onGesture, true)
+        document.addEventListener('copy', onCopy, true)
+        document.addEventListener('cut', onCopy, true)
+        window.addEventListener('blur', onEnvironment)
+        window.addEventListener('focus', onEnvironment)
+        document.addEventListener('visibilitychange', onEnvironment)
+        return () => {
+          document.removeEventListener('pointerdown', onGesture, true)
+          document.removeEventListener('keydown', onGesture, true)
+          document.removeEventListener('touchstart', onGesture, true)
+          document.removeEventListener('copy', onCopy, true)
+          document.removeEventListener('cut', onCopy, true)
+          window.removeEventListener('blur', onEnvironment)
+          window.removeEventListener('focus', onEnvironment)
+          document.removeEventListener('visibilitychange', onEnvironment)
+        }
+      }, [silentClipboardOn])
+
+      React.useEffect(() => () => {
+        clipboardControllerRef.current.setEnabled(false)
+      }, [])
 
       const sendWake = React.useCallback(() => {
         setStatus('发送唤醒…')
@@ -7472,6 +8600,14 @@ window.__ModuleLoader__.load({
             onClick: toggleFilesWindow,
           }),
           h(IconButton, {
+            name: 'clipboard',
+            size: 14,
+            active: clipboardOpen || silentClipboardOn,
+            title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
+            ariaLabel: '剪贴板同步',
+            onClick: toggleClipboardWindow,
+          }),
+          h(IconButton, {
             name: 'details',
             size: 14,
             active: detailsOpen,
@@ -7514,6 +8650,11 @@ window.__ModuleLoader__.load({
           id: 'android-files',
           order: 93,
         }, AndroidFiles))
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'android-clipboard',
+          order: 94,
+        }, AndroidClipboard))
       },
     }
   },

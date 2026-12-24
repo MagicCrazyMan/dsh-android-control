@@ -802,6 +802,10 @@ export class ScrcpyStream {
         '-s', serial, 'shell',
         `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
         + `scid=${scid} log_level=info control=true audio=${session.audio ? 'true' : 'false'} `
+        // Clipboard text is fetched only by explicit requests. The server
+        // does not answer GET_CLIPBOARD while autosync is enabled, and we do
+        // not want unsolicited phone clipboard contents on this channel.
+        + `clipboard_autosync=false `
         + (session.audio ? 'audio_codec=opus audio_source=output audio_bit_rate=128000 ' : '')
         + `video_codec=${this.codec} `
         + `max_size=${this.maxSize} max_fps=${this.maxFps} video_bit_rate=${this.bitRate} `
