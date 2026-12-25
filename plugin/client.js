@@ -18,16 +18,50 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
+    /** Default mirror width in CSS pixels for a browser without a stored area. */
     const PANEL_WIDTH = 288
-    /** Smallest usable panel footprint (including padding and border). */
+    /** Smallest usable mirror width. */
     const PANEL_MIN_WIDTH = 144
     /**
-     * Horizontal card chrome (10px padding + 1px border on both sides). The
-     * mirror box is always this much narrower than the floating panel.
+     * Borderless right-edge rail: a circular button centered on the mirror's
+     * right edge is half hidden behind the viewport; hover/focus (or the
+     * expanded list) slides it fully out, leaving this much overhang. The
+     * mirror width and stored area never include the rail.
      */
-    const PANEL_CHROME_WIDTH = 22
-    /** Rough permanent chrome height before the first layout measurement. */
-    const PANEL_CHROME_HEIGHT_FALLBACK = 98
+    const SIDEBAR_BUTTON_SIZE = 32
+    // Collapsed buttons sit mostly outside the screen: only 40% of the circle
+    // is covered by the viewport (button base shifted right by 10% of its
+    // width). Hover/focus reveals it exactly at the screen edge; any point
+    // that hovered the visible part stays inside the revealed button.
+    const SIDEBAR_HIDDEN_RATIO = 0.4
+    const SIDEBAR_BASE_OFFSET = Number((SIDEBAR_BUTTON_SIZE * (0.5 - SIDEBAR_HIDDEN_RATIO)).toFixed(1))
+    const SIDEBAR_HOVER_SLIDE = SIDEBAR_BUTTON_SIZE / 2
+    // The expanded rail keeps a small padding between its buttons and the
+    // mirror, and the whole column is anchored toward the collapse button.
+    const SIDEBAR_PADDING = 6
+    const SIDEBAR_SLIDE = SIDEBAR_HOVER_SLIDE + SIDEBAR_PADDING
+    const SIDEBAR_REACH = SIDEBAR_BUTTON_SIZE + SIDEBAR_PADDING
+    const SIDEBAR_GAP = 6
+    const SIDEBAR_WIDTH = SIDEBAR_BUTTON_SIZE / 2 + SIDEBAR_REACH + 2
+    const SIDEBAR_BOTTOM_RESERVE = 28
+    const RAIL_POPOVER_GAP = 6
+    /** Expanded-sidebar actions, top to bottom (matches the design spec). */
+    const RAIL_ORDER = Object.freeze([
+      'about',
+      'device',
+      'details',
+      'refresh',
+      'view',
+      'sound',
+      'record',
+      'capture',
+      'files',
+      'input',
+      'clipboard',
+      'control',
+      'keyboard',
+      'wake',
+    ])
     const PANEL_SIZE_KEY = 'dsh-android-control-panel-size'
     const PANEL_SIZE_VERSION = 1
     const MAX_PANEL_AREA = 100_000_000
@@ -736,6 +770,45 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Keep the borderless mirror panel inside the usable viewport. The mirror
+     * root only covers the phone view, so its right-edge rail is reserved
+     * separately and can never slide off-screen when expanded or hovered.
+     */
+    function clampPanelPosition(x, y, width, height, reserveRight = 0) {
+      const margin = 8
+      const minTop = windowsCaptionInset() + margin
+      const reserve = Number.isFinite(reserveRight) && reserveRight > 0 ? reserveRight : 0
+      const maxX = Math.max(margin, window.innerWidth - width - reserve - margin)
+      const maxY = Math.max(minTop, window.innerHeight - height - margin)
+      return {
+        x: Math.min(Math.max(margin, x), maxX),
+        y: Math.min(Math.max(minTop, y), maxY),
+      }
+    }
+
+    /**
+     * Fixed placement for a pin popover anchored to a rail button: prefer the
+     * left of the button (over the mirror), flip right when cramped, and clamp
+     * both axes into the viewport below the Windows caption inset.
+     * @param {{ left: number, right: number, top: number }} buttonRect
+     * @returns {{ left: number, top: number }}
+     */
+    function railPopoverPosition(buttonRect, width, height) {
+      const margin = 8
+      const minTop = windowsCaptionInset() + margin
+      const safeWidth = Math.max(1, Number(width) || 0)
+      const safeHeight = Math.max(1, Number(height) || 0)
+      const leftCandidate = buttonRect.left - safeWidth - RAIL_POPOVER_GAP
+      const rawLeft = leftCandidate >= margin ? leftCandidate : buttonRect.right + RAIL_POPOVER_GAP
+      const maxLeft = Math.max(margin, window.innerWidth - safeWidth - margin)
+      const maxTop = Math.max(minTop, window.innerHeight - safeHeight - margin)
+      return {
+        left: Math.min(Math.max(margin, rawLeft), maxLeft),
+        top: Math.min(Math.max(minTop, buttonRect.top), maxTop),
+      }
+    }
+
+    /**
      * Place the panel next to the floating button: horizontal edge follows the
      * button's screen half, vertical side prefers the roomier side.
      * @returns {{ left: number, top: number }}
@@ -759,12 +832,14 @@ window.__ModuleLoader__.load({
     }
 
     /** Where the floating button lands when the panel collapses. */
-    function anchorFromPanel(rect, previousAnchor) {
+    function anchorFromPanel(rect, previousAnchor, reserveRight = 0) {
       const margin = 8
       const gap = 10
       const size = 52
-      const horizontal = rect.left + rect.width / 2 <= window.innerWidth / 2 ? 'left' : 'right'
-      const x = horizontal === 'left' ? rect.left : rect.right - size
+      const reserve = Number.isFinite(reserveRight) && reserveRight > 0 ? reserveRight : 0
+      const footprintWidth = rect.width + reserve
+      const horizontal = rect.left + footprintWidth / 2 <= window.innerWidth / 2 ? 'left' : 'right'
+      const x = horizontal === 'left' ? rect.left : rect.left + footprintWidth - size
       const above = rect.top + rect.height / 2 < previousAnchor.y + size / 2
       const y = above ? rect.bottom + gap : rect.top - gap - size
       return clampPosition(x, y, size, size)
@@ -1212,6 +1287,7 @@ window.__ModuleLoader__.load({
   --ac-font-body: 13px;
   --ac-font-key: 10px;
   --ac-duration: var(--ds-transition-duration-fast, 0.1s);
+  --ac-rail-duration: 0.16s;
   --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));
   color: var(--ac-text);
   font-family: var(--ac-font);
@@ -1287,6 +1363,184 @@ window.__ModuleLoader__.load({
 }
 .dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }
 .dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }
+/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.
+   The phone view fills the root and the control rail sits behind it, centered
+   on the right edge. The rail box spans 16px inside the screen (hidden behind
+   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /
+   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */
+.dsh-android-panel {
+  position: fixed;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  /* Transparent surface: only the theme-aware shadow shows, rounded to match
+     the viewport. The shadow paints below the rail buttons (children). */
+  border-radius: var(--ac-radius-lg);
+  background: transparent;
+  box-shadow: var(--ac-shadow);
+  color: var(--ac-text);
+  font-family: var(--ac-font);
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+  pointer-events: auto;
+  overflow: visible;
+}
+.dsh-android-panel .dsh-android-viewport {
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  margin-top: 0;
+  min-height: 0;
+  border-radius: var(--ac-radius-lg);
+}
+.dsh-android-panel-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -40px;
+  width: 56px;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+.dsh-android-rail-top,
+.dsh-android-rail-bottom,
+.dsh-android-rail-collapse {
+  position: absolute;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+.dsh-android-rail-top { top: 10px; }
+.dsh-android-rail-bottom { bottom: 28px; }
+.dsh-android-rail-collapse {
+  bottom: 28px;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);
+}
+.dsh-android-rail-list {
+  position: absolute;
+  top: 48px;
+  bottom: 66px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 56px;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);
+}
+.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.dsh-android-rail-bottom {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;
+}
+.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);
+}
+.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;
+}
+.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;
+}
+.dsh-android-panel-rail .dsh-android-railbtn {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 50%;
+  background: var(--ac-surface);
+  color: var(--ac-text-secondary);
+  box-shadow: var(--ac-shadow-tooltip);
+  pointer-events: auto;
+  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the
+     button left edge 12.8px inside the screen. Hover=16px and expanded=22px
+     keep the full-reveal and 6px-padding positions unchanged. */
+  transform: translateX(3.2px);
+  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-rail-list > .dsh-android-railbtn:first-child {
+  /* Auto margin absorbs free space above the first item, so the expanded
+     column hugs the collapse button when short; it becomes 0 and scrolls
+     normally from the top when the list overflows. */
+  margin-top: auto;
+}
+.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),
+.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {
+  transform: translateX(16px);
+}
+.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,
+.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),
+.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {
+  transform: translateX(22px);
+}
+.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {
+  outline-offset: -2px;
+}
+.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {
+  background: var(--ac-surface-raised);
+  color: var(--ac-text);
+}
+/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so
+   the video underneath never shows through; active+hover stays highlighted. */
+.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {
+  border-color: var(--ac-danger);
+  color: var(--ac-danger);
+}
+.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),
+.dsh-android-panel-rail .dsh-android-railbtn.is-active,
+.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),
+.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {
+  border-color: var(--ac-accent);
+  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));
+  color: var(--ac-accent);
+}
+.dsh-android-panel-rail .dsh-android-railbtn.is-recording,
+.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),
+.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));
+  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));
+  color: var(--ac-danger);
+}
+.dsh-android-panel-inputbar {
+  position: absolute;
+  left: 8px;
+  right: 28px;
+  bottom: 8px;
+  z-index: 4;
+  box-sizing: border-box;
+  padding: 6px;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: var(--ac-radius-sm);
+  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);
+  box-shadow: var(--ac-shadow-tooltip);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
 .dsh-android-messages {
   position: absolute;
   top: 8px;
@@ -1372,53 +1626,6 @@ window.__ModuleLoader__.load({
 @keyframes dsh-android-island-in {
   from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
-}
-.dsh-android-toolbar {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-  min-width: 0;
-  margin-top: 8px;
-}
-.dsh-android-toolbar-left {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-}
-.dsh-android-toolbar-right {
-  display: flex;
-  flex: 1 1 auto;
-  min-width: 0;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-}
-.dsh-android-toolbar-drawer {
-  display: flex;
-  flex: 0 1 auto;
-  min-width: 0;
-  align-items: center;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-  animation: dsh-android-drawer-in 0.12s var(--ac-ease);
-}
-.dsh-android-toolbar-drawer::-webkit-scrollbar { display: none; width: 0; height: 0; }
-.dsh-android-toolbar-drawer-inner {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 4px;
-  width: max-content;
-}
-@keyframes dsh-android-drawer-in {
-  from { opacity: 0; transform: translateX(6px); }
-  to { opacity: 1; transform: translateX(0); }
 }
 .dsh-android-btn {
   display: inline-flex;
@@ -1548,34 +1755,109 @@ window.__ModuleLoader__.load({
   align-items: center;
   justify-content: center;
 }
-/* The toolbar is static on purpose: this absolutely positioned child anchors
-   to the fixed .dsh-android-card, so it sits on the corner without adding a
-   row or changing the toolbar height. */
+/* The resize grip anchors to the borderless panel root and sits above the
+   viewport, flush with the bottom-right corner. The enlarged diagonal icon
+   stays fixed dark with no chip/background and no hover recolor. The button
+   itself is pointer-transparent: only its clipped lower-right half-triangle
+   receives pointer input, so the rest of the rounded corner still passes taps
+   to the phone. Keyboard focus keeps the normal focus-visible ring. */
 .dsh-android-resize-handle {
   position: absolute;
-  right: 2px;
-  bottom: 2px;
+  right: -2px;
+  bottom: -2px;
+  z-index: 3;
   display: inline-flex;
   align-items: flex-end;
   justify-content: flex-end;
   box-sizing: border-box;
-  width: 22px;
+  width: 18px;
   height: 18px;
-  padding: 0 2px 1px 0;
+  padding: 0 3px 3px 0;
   border: 0;
-  border-radius: var(--ac-radius-xs);
   background: transparent;
-  color: var(--ac-text-tertiary);
+  color: #3b3b3b80;
   cursor: nwse-resize;
   touch-action: none;
   user-select: none;
-  transition: color var(--ac-duration) var(--ac-ease);
+  pointer-events: none;
 }
-.dsh-android-resize-handle:hover { color: var(--ac-text); }
-.dsh-android-resize-handle.is-active {
-  color: var(--ac-accent);
+.dsh-android-resize-handle .dsh-android-resize-icon {
+  display: block;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+.dsh-android-resize-handle svg {
+  display: block;
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+}
+.dsh-android-resize-handle .dsh-android-resize-hit {
+  position: absolute;
+  inset: 0;
+  display: block;
+  clip-path: polygon(100% 0, 100% 100%, 0 100%);
+  cursor: nwse-resize;
+  touch-action: none;
+  pointer-events: auto;
 }
 .dsh-android-resize-handle:focus-visible {
+  outline: 2px solid var(--ac-focus);
+  outline-offset: -2px;
+}
+/* Top-center floating drag bar. The transparent 96x20 strip is the hover /
+   focus hit zone at the very top of the mirror (it intentionally intercepts
+   pointer input there); the long, slim translucent pill sits above the edge,
+   clipped by the strip, and slides down on hover, keyboard focus-visible, or
+   while dragging. */
+.dsh-android-panel-dragzone {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 4;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  width: 96px;
+  height: 20px;
+  padding-top: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+.dsh-android-panel-draghandle {
+  display: block;
+  flex: 0 0 auto;
+  width: 80px;
+  height: 8px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  background: rgba(18, 18, 20, 0.42);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  opacity: 0;
+  transform: translateY(-20px);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);
+}
+.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,
+.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,
+.dsh-android-panel-draghandle:focus-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {
+  cursor: grabbing;
+}
+.dsh-android-panel-draghandle:focus-visible {
   outline: 2px solid var(--ac-focus);
   outline-offset: -2px;
 }
@@ -1609,10 +1891,11 @@ window.__ModuleLoader__.load({
   pointer-events: auto;
   white-space: normal;
 }
-.dsh-android-inputmode-wrap {
-  position: relative;
-  display: inline-flex;
-  flex: 0 0 auto;
+.dsh-android-rail-popover {
+  position: fixed;
+  top: auto;
+  right: auto;
+  z-index: 8;
 }
 .dsh-android-popup.is-inputmode {
   position: fixed;
@@ -1844,15 +2127,20 @@ window.__ModuleLoader__.load({
   .dsh-android-btn,
   .dsh-android-iconbtn,
   .dsh-android-fab,
-  .dsh-android-key {
+  .dsh-android-key,
+  .dsh-android-panel-rail .dsh-android-railbtn,
+  .dsh-android-rail-list,
+  .dsh-android-rail-bottom,
+  .dsh-android-rail-collapse,
+  .dsh-android-rail-top,
+  .dsh-android-panel-draghandle {
     transition: none;
   }
   .dsh-android-fab:active { transform: none; }
   .dsh-android-spinner,
   .dsh-android-progress.is-indeterminate > div,
   .dsh-android-message,
-  .dsh-android-island,
-  .dsh-android-toolbar-drawer { animation: none; }
+  .dsh-android-island { animation: none; }
 }
 `
 
@@ -2020,6 +2308,12 @@ window.__ModuleLoader__.load({
         ['path', { d: 'M5 12h14' }],
         ['path', { d: 'M12 5v14' }],
       ],
+      'chevron-left': [
+        ['path', { d: 'm15 18-6-6 6-6' }],
+      ],
+      'chevron-right': [
+        ['path', { d: 'm9 18 6-6-6-6' }],
+      ],
     }
 
     function UiIcon(props) {
@@ -2068,9 +2362,10 @@ window.__ModuleLoader__.load({
 
     /** Title-bar icon button shared by the mirror, keyboard and details windows. */
     function IconButton(props) {
-      const { name, size = 13, active, title, ariaLabel, style, disabled = false, className, ...rest } = props
+      const { name, size = 13, active, title, ariaLabel, style, disabled = false, className, buttonRef, ...rest } = props
       return h('button', {
         type: 'button',
+        ref: buttonRef,
         title,
         'aria-label': ariaLabel ?? title,
         'aria-pressed': active === undefined ? undefined : active === true,
@@ -2518,7 +2813,7 @@ window.__ModuleLoader__.load({
         if (input === null || composingRef.current) return
         if (input.value !== props.value) input.value = props.value
       }, [props.value])
-      return h('div', { style: { display: 'flex', gap: 6, marginTop: 8, alignItems: 'center' } },
+      return h('div', { style: { display: 'flex', gap: 6, marginTop: props.overlay === true ? 0 : 8, alignItems: 'center' } },
         h('input', {
           type: 'text',
           ref: inputRef,
@@ -5101,9 +5396,13 @@ window.__ModuleLoader__.load({
       const [inputError, setInputError] = React.useState('')
       const [imeState, setImeState] = React.useState(null)
       const [keyboardOpen, setKeyboardOpen] = React.useState(false)
-      const [toolbarExpanded, setToolbarExpanded] = React.useState(false)
+      const [sidebarExpanded, setSidebarExpanded] = React.useState(false)
+      const [aboutOpen, setAboutOpen] = React.useState(false)
+      const [aboutBox, setAboutBox] = React.useState(null)
+      const [dragBarDragging, setDragBarDragging] = React.useState(false)
       const [devices, setDevices] = React.useState([])
       const [deviceSwitcherOpen, setDeviceSwitcherOpen] = React.useState(false)
+      const [deviceBox, setDeviceBox] = React.useState(null)
       const [mode, setMode] = React.useState(MODE.loading)
       const [secureWindow, setSecureWindow] = React.useState(false)
       const [panelArea, setPanelArea] = React.useState(readStoredPanelArea)
@@ -5118,7 +5417,6 @@ window.__ModuleLoader__.load({
         height: window.innerHeight,
         caption: windowsCaptionInset(),
       }))
-      const [baseChromeHeight, setBaseChromeHeight] = React.useState(PANEL_CHROME_HEIGHT_FALLBACK)
       const [resizePreview, setResizePreview] = React.useState(null)
       const [anchor, setAnchor] = React.useState(() => {
         const saved = readPosition(ANCHOR_POS_KEY) ?? {
@@ -5136,12 +5434,15 @@ window.__ModuleLoader__.load({
       const [hostVersion, setHostVersion] = React.useState(null)
       const [hostVersionStatus, setHostVersionStatus] = React.useState('idle')
       const versionTooltipOpen = versionHover || versionFocus || versionPinned
+      const versionOverlayOpen = versionTooltipOpen || aboutOpen
       const anchorRef = React.useRef(anchor)
       React.useEffect(() => { anchorRef.current = anchor }, [anchor])
       const buttonRef = React.useRef(null)
       const panelRef = React.useRef(null)
       const panelHeaderRef = React.useRef(null)
       const versionWrapRef = React.useRef(null)
+      const aboutButtonRef = React.useRef(null)
+      const aboutPopupRef = React.useRef(null)
       const deviceButtonRef = React.useRef(null)
       const devicePopupRef = React.useRef(null)
       const buttonDragRef = React.useRef(null)
@@ -5149,9 +5450,12 @@ window.__ModuleLoader__.load({
       const panelResizeRef = React.useRef(null)
       const resizeRafRef = React.useRef(null)
       const inputModeWrapRef = React.useRef(null)
-      const toolbarDrawerRef = React.useRef(null)
+      const railDragRef = React.useRef(null)
+      const railSuppressClickRef = React.useRef(false)
+      const dragBarDragRef = React.useRef(null)
       const inputModePressRef = React.useRef(null)
       const inputModeSuppressClickRef = React.useRef(false)
+      const inputModeMenuRef = React.useRef(null)
       const pointerKindRef = React.useRef(null)
       /** Active synthetic mouse press: { pointerId, buttons:Set, ... }. */
       const mouseRef = React.useRef(null)
@@ -5273,14 +5577,14 @@ window.__ModuleLoader__.load({
       const layoutAspect = normalizeFrameAspect(frameAspect ?? infoAspect)
       const pendingMirrorWidth = Math.max(
         1,
-        PANEL_WIDTH * initialZoomRef.current - PANEL_CHROME_WIDTH,
+        PANEL_WIDTH * initialZoomRef.current,
       )
       const effectiveArea = panelArea ?? mirrorAreaForWidth(pendingMirrorWidth, layoutAspect)
-      const minMirrorWidth = Math.max(0, PANEL_MIN_WIDTH - PANEL_CHROME_WIDTH)
-      const mirrorMaxWidth = Math.max(0, viewport.width - 16 - PANEL_CHROME_WIDTH)
+      const minMirrorWidth = Math.max(0, PANEL_MIN_WIDTH)
+      const mirrorMaxWidth = Math.max(0, viewport.width - 16 - SIDEBAR_REACH)
       const mirrorMaxHeight = Math.max(
         0,
-        viewport.height - viewport.caption - 16 - baseChromeHeight,
+        viewport.height - viewport.caption - 16,
       )
       const fittedMirror = fitMirrorSize(
         effectiveArea,
@@ -5294,9 +5598,11 @@ window.__ModuleLoader__.load({
       const displayAspect = resizePreview === null
         ? layoutAspect
         : normalizeFrameAspect(resizePreview.width / resizePreview.height)
-      const panelWidth = frameWidth + PANEL_CHROME_WIDTH
-      const panelHeight = frameHeight + baseChromeHeight
+      const panelWidth = frameWidth
+      const panelHeight = frameHeight
       const panelClampHeight = mode === MODE.ready ? panelHeight : 240
+      /** Right-edge rail overhang reserved whenever the ready panel is shown. */
+      const railReserve = mode === MODE.ready ? SIDEBAR_REACH : 0
       const resizeHandleVisible = mode === MODE.ready && frameAspect !== null
       const noteFrameSize = React.useCallback((width, height) => {
         if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
@@ -5306,18 +5612,6 @@ window.__ModuleLoader__.load({
         frameAspectRef.current = next
         setFrameAspect(next)
       }, [])
-
-      React.useLayoutEffect(() => {
-        if (!open || mode !== MODE.ready || inputBarVisible) return
-        const panel = panelRef.current
-        const mirror = viewportRef.current
-        if (panel === null || mirror === null) return
-        const measured = panel.getBoundingClientRect().height - mirror.getBoundingClientRect().height
-        if (!Number.isFinite(measured) || measured <= 0) return
-        setBaseChromeHeight(previous => (
-          Math.abs(previous - measured) > 0.5 ? measured : previous
-        ))
-      }, [open, mode, inputBarVisible, resizeHandleVisible, toolbarExpanded, viewport.width, viewport.height])
 
       React.useEffect(() => {
         if (panelArea !== null || frameAspect === null) return
@@ -5471,6 +5765,7 @@ window.__ModuleLoader__.load({
           }
           setMode(MODE.ready)
           setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
           setFrame(null)
           setFailed(false)
           setInfo(null)
@@ -5527,7 +5822,7 @@ window.__ModuleLoader__.load({
       // The Host reports its own package version; fetch on each tooltip open so a
       // reloaded Host is reflected without a page refresh.
       React.useEffect(() => {
-        if (!open || !versionTooltipOpen) return undefined
+        if (!open || !versionOverlayOpen) return undefined
         let cancelled = false
         setHostVersionStatus(previous => (previous === 'ready' ? previous : 'loading'))
         fetch('/android/version', { cache: 'no-store' })
@@ -5544,21 +5839,23 @@ window.__ModuleLoader__.load({
             setHostVersionStatus('error')
           })
         return () => { cancelled = true }
-      }, [open, versionTooltipOpen])
+      }, [open, versionOverlayOpen])
 
       React.useEffect(() => {
-        if (!open || !versionTooltipOpen) return undefined
+        if (!open || !versionOverlayOpen) return undefined
         const onKeyDown = (event) => {
           if (event.key !== 'Escape') return
           setVersionPinned(false)
           setVersionHover(false)
           setVersionFocus(false)
+          setAboutOpen(false)
+          setAboutBox(null)
           event.preventDefault()
           event.stopPropagation()
         }
         document.addEventListener('keydown', onKeyDown, true)
         return () => document.removeEventListener('keydown', onKeyDown, true)
-      }, [open, versionTooltipOpen])
+      }, [open, versionOverlayOpen])
 
       React.useEffect(() => {
         if (!open || !versionPinned) return undefined
@@ -5572,10 +5869,25 @@ window.__ModuleLoader__.load({
       }, [open, versionPinned])
 
       React.useEffect(() => {
+        if (!open || !aboutOpen) return undefined
+        const onPointerDown = (event) => {
+          const target = event.target
+          if (!(target instanceof Node)) return
+          if (aboutPopupRef.current?.contains(target)) return
+          if (aboutButtonRef.current?.contains(target)) return
+          setAboutOpen(false)
+          setAboutBox(null)
+        }
+        document.addEventListener('pointerdown', onPointerDown, true)
+        return () => document.removeEventListener('pointerdown', onPointerDown, true)
+      }, [open, aboutOpen])
+
+      React.useEffect(() => {
         if (!open || !deviceSwitcherOpen) return undefined
         const onKeyDown = (event) => {
           if (event.key !== 'Escape') return
           setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
           event.preventDefault()
           event.stopPropagation()
         }
@@ -5591,6 +5903,7 @@ window.__ModuleLoader__.load({
           if (devicePopupRef.current?.contains(target)) return
           if (deviceButtonRef.current?.contains(target)) return
           setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
         }
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => document.removeEventListener('pointerdown', onPointerDown, true)
@@ -5621,31 +5934,41 @@ window.__ModuleLoader__.load({
           const target = event.target
           if (!(target instanceof Node)) return
           if (inputModeWrapRef.current?.contains(target)) return
+          if (inputModeMenuRef.current?.contains(target)) return
           setInputModeMenuOpen(false)
         }
         document.addEventListener('pointerdown', onPointerDown, true)
         return () => document.removeEventListener('pointerdown', onPointerDown, true)
       }, [open, inputModeMenuOpen])
 
-      // The overflow drawer opens toward the left: keep the tools nearest the
-      // toggle in view, let the rest scroll out to the left, and map the wheel
-      // to horizontal scrolling because the scrollbar is hidden.
+      // Esc collapses the expanded rail only when no popover or menu consumed
+      // it first. Outside clicks intentionally leave the rail expanded.
       React.useEffect(() => {
-        if (!open || mode !== MODE.ready || !toolbarExpanded) return undefined
-        const strip = toolbarDrawerRef.current
-        if (strip === null) return undefined
-        strip.scrollLeft = strip.scrollWidth
-        const onWheel = (event) => {
-          if (strip.scrollWidth <= strip.clientWidth) return
-          const delta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX
-          if (delta === 0) return
-          const before = strip.scrollLeft
-          strip.scrollLeft += delta
-          if (strip.scrollLeft !== before) event.preventDefault()
+        if (!open || !sidebarExpanded || aboutOpen || deviceSwitcherOpen || inputModeMenuOpen) return undefined
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return
+          setSidebarExpanded(false)
+          event.preventDefault()
+          event.stopPropagation()
         }
-        strip.addEventListener('wheel', onWheel, { passive: false })
-        return () => strip.removeEventListener('wheel', onWheel)
-      }, [open, mode, toolbarExpanded])
+        document.addEventListener('keydown', onKeyDown, true)
+        return () => document.removeEventListener('keydown', onKeyDown, true)
+      }, [open, sidebarExpanded, aboutOpen, deviceSwitcherOpen, inputModeMenuOpen])
+
+      // The borderless rail only exists in the ready state; drop its transient
+      // state whenever the panel falls back to the loading/selection card.
+      React.useEffect(() => {
+        if (mode === MODE.ready) return
+        setSidebarExpanded(false)
+        setAboutOpen(false)
+        setAboutBox(null)
+        setDeviceSwitcherOpen(false)
+        setDeviceBox(null)
+        setInputModeMenuOpen(false)
+        railDragRef.current = null
+        dragBarDragRef.current = null
+        setDragBarDragging(false)
+      }, [mode])
 
       React.useEffect(() => {
         if (!open) return undefined
@@ -7336,11 +7659,13 @@ window.__ModuleLoader__.load({
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
-        const bounds = { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+        // Reserve the right-edge rail so child windows open beside the whole
+        // borderless footprint instead of overlapping the buttons.
+        const bounds = { left: rect.left, top: rect.top, right: rect.right + railReserve, bottom: rect.bottom }
         if (detailsOpen) detailsUi.setState({ panelBounds: bounds })
         if (filesOpen) filesUi.setState({ panelBounds: bounds })
         if (clipboardOpen) clipboardUi.setState({ panelBounds: bounds })
-      }, [detailsOpen, filesOpen, clipboardOpen])
+      }, [detailsOpen, filesOpen, clipboardOpen, railReserve])
 
       React.useEffect(() => {
         detailsUi.setState({
@@ -9123,10 +9448,166 @@ window.__ModuleLoader__.load({
       }
       const onPanelPointerUp = (event) => { endDrag(event, panelDragRef, null) }
 
+      // Rail buttons double as the panel drag handles: a press that moves at
+      // least 4px drags the panel (mouse/pen only, so touch can still scroll
+      // the expanded list), while a shorter press stays a normal click.
+      const RAIL_DRAG_THRESHOLD = 4
+      const railPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        if (event.pointerType === 'touch') return
+        if (event.currentTarget?.disabled === true) return
+        const panel = panelRef.current
+        if (panel === null) return
+        const rect = panel.getBoundingClientRect()
+        railDragRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          panelX: rect.left,
+          panelY: rect.top,
+          width: rect.width,
+          height: rect.height,
+          moved: false,
+        }
+        railSuppressClickRef.current = false
+        // Capture immediately (without preventDefault) so a drag that starts
+        // at the button's outer edge still receives pointermove after leaving
+        // the 32px circle; plain clicks and the control long-press are intact.
+        try { event.currentTarget?.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      }
+      const railPointerMove = (event) => {
+        const drag = railDragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        if (!drag.moved) {
+          if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < RAIL_DRAG_THRESHOLD) return
+          drag.moved = true
+          cancelInputModePress()
+          setInputModeMenuOpen(false)
+          setAboutOpen(false)
+          setAboutBox(null)
+          setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
+        }
+        const next = clampPanelPosition(
+          drag.panelX + event.clientX - drag.startX,
+          drag.panelY + event.clientY - drag.startY,
+          drag.width,
+          drag.height,
+          SIDEBAR_REACH,
+        )
+        setPanelPosition(next)
+      }
+      const railPointerUp = (event) => {
+        const drag = railDragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        railDragRef.current = null
+        if (!drag.moved) return
+        railSuppressClickRef.current = true
+        window.setTimeout(() => { railSuppressClickRef.current = false }, 0)
+      }
+      const railPointerCancel = (event) => {
+        const drag = railDragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        railDragRef.current = null
+      }
+      const railClick = (handler) => (event) => {
+        if (railSuppressClickRef.current) {
+          railSuppressClickRef.current = false
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        handler(event)
+      }
+
+      // Top-center floating drag bar: hidden above the top edge until its
+      // hover strip is hovered or the handle is keyboard-focused, then slides
+      // down. Pressing and dragging moves the panel; arrows nudge it.
+      const dragBarPointerDown = (event) => {
+        if (event.button !== undefined && event.button !== 0) return
+        const panel = panelRef.current
+        if (panel === null) return
+        const rect = panel.getBoundingClientRect()
+        dragBarDragRef.current = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          panelX: rect.left,
+          panelY: rect.top,
+          width: rect.width,
+          height: rect.height,
+          moved: false,
+        }
+        setDragBarDragging(true)
+        try { event.currentTarget?.setPointerCapture?.(event.pointerId) } catch { /* ignore */ }
+      }
+      const dragBarPointerMove = (event) => {
+        const drag = dragBarDragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        if (!drag.moved) {
+          if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < RAIL_DRAG_THRESHOLD) return
+          drag.moved = true
+          setInputModeMenuOpen(false)
+          setAboutOpen(false)
+          setAboutBox(null)
+          setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
+        }
+        const next = clampPanelPosition(
+          drag.panelX + event.clientX - drag.startX,
+          drag.panelY + event.clientY - drag.startY,
+          drag.width,
+          drag.height,
+          SIDEBAR_REACH,
+        )
+        setPanelPosition(next)
+      }
+      const dragBarPointerEnd = (event) => {
+        const drag = dragBarDragRef.current
+        if (drag === null || drag.pointerId !== event.pointerId) return
+        dragBarDragRef.current = null
+        setDragBarDragging(false)
+      }
+      const dragBarKeyDown = (event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return
+        const step = 16
+        let dx = 0
+        let dy = 0
+        if (event.key === 'ArrowLeft') dx = -step
+        else if (event.key === 'ArrowRight') dx = step
+        else if (event.key === 'ArrowUp') dy = -step
+        else if (event.key === 'ArrowDown') dy = step
+        if (dx === 0 && dy === 0) return
+        const panel = panelRef.current
+        if (panel === null) return
+        const rect = panel.getBoundingClientRect()
+        event.preventDefault()
+        setPanelPosition(clampPanelPosition(
+          rect.left + dx,
+          rect.top + dy,
+          rect.width,
+          rect.height,
+          railReserve,
+        ))
+      }
+
+      const railPopoverBoxFor = (button, width, height) => {
+        const element = button instanceof Element ? button : null
+        if (element === null) return null
+        const rect = element.getBoundingClientRect()
+        const boxWidth = Math.min(width, Math.max(80, window.innerWidth - 16))
+        const boxHeight = Math.min(height, Math.max(80, window.innerHeight - windowsCaptionInset() - 16))
+        return {
+          ...railPopoverPosition(rect, boxWidth, boxHeight),
+          width: boxWidth,
+          height: boxHeight,
+        }
+      }
+
       const mirrorLimitsAt = (position, aspect) => ({
-        maxWidth: Math.max(0, window.innerWidth - 8 - position.x - PANEL_CHROME_WIDTH),
-        maxHeight: Math.max(0, window.innerHeight - 8 - position.y - baseChromeHeight),
-        minWidth: Math.max(0, PANEL_MIN_WIDTH - PANEL_CHROME_WIDTH),
+        maxWidth: Math.max(0, window.innerWidth - 8 - position.x - SIDEBAR_REACH),
+        maxHeight: Math.max(0, window.innerHeight - 8 - position.y),
+        minWidth: Math.max(0, PANEL_MIN_WIDTH),
       })
 
       const materializePanelPosition = () => {
@@ -9134,7 +9615,7 @@ window.__ModuleLoader__.load({
         if (panel === null) return null
         const rect = panel.getBoundingClientRect()
         if (rect.width <= 0 || rect.height <= 0) return null
-        return clampPosition(rect.left, rect.top, rect.width, rect.height)
+        return clampPanelPosition(rect.left, rect.top, rect.width, rect.height, railReserve)
       }
 
       const beginPanelResize = (event) => {
@@ -9146,7 +9627,7 @@ window.__ModuleLoader__.load({
         const rect = panel.getBoundingClientRect()
         const frameRect = mirror.getBoundingClientRect()
         if (frameRect.width <= 0 || frameRect.height <= 0) return
-        const topLeft = clampPosition(rect.left, rect.top, rect.width, rect.height)
+        const topLeft = clampPanelPosition(rect.left, rect.top, rect.width, rect.height, railReserve)
         const last = { width: frameRect.width, height: frameRect.height }
         panelResizeRef.current = {
           pointerId: event.pointerId,
@@ -9250,7 +9731,7 @@ window.__ModuleLoader__.load({
       const resetPanelSize = (event) => {
         event?.preventDefault()
         if (panelResizeRef.current !== null || frameAspect === null) return
-        const area = mirrorAreaForWidth(PANEL_WIDTH - PANEL_CHROME_WIDTH, frameAspect)
+        const area = mirrorAreaForWidth(PANEL_WIDTH, frameAspect)
         setResizePreview(null)
         setPanelArea(area)
         storePanelArea(area)
@@ -9265,7 +9746,7 @@ window.__ModuleLoader__.load({
         disableMouseBackend()
         const panel = panelRef.current
         if (panel !== null) {
-          const next = anchorFromPanel(panel.getBoundingClientRect(), anchor)
+          const next = anchorFromPanel(panel.getBoundingClientRect(), anchor, railReserve)
           setAnchor(next)
           storePosition(ANCHOR_POS_KEY, next)
         }
@@ -9282,7 +9763,15 @@ window.__ModuleLoader__.load({
         setVersionHover(false)
         setVersionFocus(false)
         setVersionPinned(false)
+        setSidebarExpanded(false)
+        setAboutOpen(false)
+        setAboutBox(null)
+        setDeviceBox(null)
         setDeviceSwitcherOpen(false)
+        railDragRef.current = null
+        railSuppressClickRef.current = false
+        dragBarDragRef.current = null
+        setDragBarDragging(false)
         setOpen(false)
       }
 
@@ -9290,6 +9779,9 @@ window.__ModuleLoader__.load({
         const clearDrags = () => {
           buttonDragRef.current = null
           panelDragRef.current = null
+          railDragRef.current = null
+          dragBarDragRef.current = null
+          setDragBarDragging(false)
           finishPanelResize()
         }
         window.addEventListener('pointerup', clearDrags)
@@ -9311,23 +9803,27 @@ window.__ModuleLoader__.load({
         const panel = panelRef.current
         if (panel === null) return
         const rect = panel.getBoundingClientRect()
-        const position = panelRectForAnchor(anchorRef.current, rect.width || panelWidth, rect.height || panelClampHeight)
-        setPanelPosition(previous => (
-          previous === null ? { x: position.left, y: position.top } : previous
-        ))
+        const width = rect.width || panelWidth
+        const height = rect.height || panelClampHeight
+        const footprintWidth = width + railReserve
+        // Center the complete footprint (mirror + rail overhang) beside the
+        // floating button, then keep the overhang inside the viewport.
+        const position = panelRectForAnchor(anchorRef.current, footprintWidth, height)
+        const next = clampPanelPosition(position.left, position.top, width, height, railReserve)
+        setPanelPosition(previous => (previous === null ? next : previous))
       }, [open])
 
       // Derived size/aspect changes preserve the top-left corner, moving it
       // only as far as needed to keep the complete panel inside the viewport.
       React.useLayoutEffect(() => {
         if (!open || panelPosition === null || resizePreview !== null) return
-        const next = clampPosition(panelPosition.x, panelPosition.y, panelWidth, panelClampHeight)
+        const next = clampPanelPosition(panelPosition.x, panelPosition.y, panelWidth, panelClampHeight, railReserve)
         if (next.x !== panelPosition.x || next.y !== panelPosition.y) setPanelPosition(next)
-      }, [open, panelPosition, panelWidth, panelClampHeight, resizePreview])
+      }, [open, panelPosition, panelWidth, panelClampHeight, railReserve, resizePreview])
 
-      // Content outside the geometry model (an input bar, a loading state, a
-      // theme change) can still make the panel taller; never re-anchor it, only
-      // pull it back inside the viewport.
+      // Content outside the geometry model (a loading/selection card, a theme
+      // change) can still change the panel size; never re-anchor it, only pull
+      // it back inside the viewport while reserving the rail overhang.
       React.useEffect(() => {
         if (!open) return undefined
         const panel = panelRef.current
@@ -9342,7 +9838,7 @@ window.__ModuleLoader__.load({
             if (rect.width === 0 || rect.height === 0) return
             setPanelPosition(prev => {
               if (prev === null) return prev
-              const next = clampPosition(prev.x, prev.y, rect.width, rect.height)
+              const next = clampPanelPosition(prev.x, prev.y, rect.width, rect.height, railReserve)
               return next.x === prev.x && next.y === prev.y ? prev : next
             })
           })
@@ -9352,7 +9848,7 @@ window.__ModuleLoader__.load({
           observer.disconnect()
           if (frame !== 0) cancelAnimationFrame(frame)
         }
-      }, [open])
+      }, [open, railReserve])
 
       React.useEffect(() => {
         const onResize = () => {
@@ -9363,6 +9859,13 @@ window.__ModuleLoader__.load({
             height: window.innerHeight,
             caption: windowsCaptionInset(),
           })
+          // Fixed rail popovers are positioned from the old button rectangle;
+          // close them so the next open recomputes against the new viewport.
+          setAboutOpen(false)
+          setAboutBox(null)
+          setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
+          setInputModeMenuOpen(false)
         }
         window.addEventListener('resize', onResize)
         return () => window.removeEventListener('resize', onResize)
@@ -9513,150 +10016,402 @@ window.__ModuleLoader__.load({
             ? `无法录制：${recordingBlockedReason}`
             : `开始录制视频（${recordingIdleFormat.format.container}，${recordingSoundHint}），结束后自动下载`
 
-      return h(Card, {
-        ref: panelRef,
-        style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, panelClampHeight) },
-        onPointerDown: onPanelPointerDown,
-        onPointerMove: onPanelPointerMove,
-        onPointerUp: onPanelPointerUp,
-        onPointerCancel: () => { panelDragRef.current = null },
-        onLostPointerCapture: () => { panelDragRef.current = null },
-      },
-        h('div', { style: { position: 'relative' } },
-          h('div', {
-            ref: panelHeaderRef,
+      const versionContent = [
+        h('div', { key: 'host', style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+          h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Host 版本'),
+          h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
+        h('div', { key: 'client', style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
+          h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Client 版本'),
+          h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
+        versionMismatch
+          ? h('div', {
+            key: 'mismatch',
+            className: 'dsh-android-caption dsh-android-warn',
             style: {
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              cursor: 'move',
-              touchAction: 'none',
-              userSelect: 'none',
+              marginTop: 4,
+              paddingTop: 4,
+              borderTop: '1px solid var(--ac-border)',
+              whiteSpace: 'normal',
+              maxWidth: 180,
             },
+          }, '版本不一致，请强制刷新页面（Ctrl+F5）')
+          : null,
+      ]
+
+      const stopMirrorEvent = (event) => { event.stopPropagation() }
+      const resizeHandle = resizeHandleVisible ? h('button', {
+        type: 'button',
+        className: 'dsh-android-resize-handle',
+        title: '拖动调整面板大小（方向键微调，双击恢复默认）',
+        'aria-label': '调整面板大小',
+        onPointerDown: beginPanelResize,
+        onPointerMove: onResizePointerMove,
+        onPointerUp: finishPanelResize,
+        onPointerCancel: finishPanelResize,
+        onLostPointerCapture: finishPanelResize,
+        onKeyDown: onResizeKeyDown,
+        onDoubleClick: resetPanelSize,
+      },
+        h('span', {
+          className: 'dsh-android-resize-hit',
+          'aria-hidden': 'true',
+        }),
+        h('span', {
+          className: 'dsh-android-resize-icon',
+          'aria-hidden': 'true',
+        },
+          h('svg', {
+            width: 24,
+            height: 24,
+            viewBox: '0 0 24 24',
+            fill: 'none',
+            stroke: 'currentColor',
+            strokeWidth: 2,
+            strokeLinecap: 'round',
+            strokeLinejoin: 'round',
+            'aria-hidden': 'true',
+            focusable: 'false',
           },
-            h(BrandIcon, { size: 18 }),
-            h('div', { style: { flex: 1 } }),
-            h('div', { ref: deviceButtonRef, style: { display: 'inline-flex', flex: '0 0 auto' } },
-              h(IconButton, {
-                name: 'smartphone',
-                title: deviceSwitcherOpen ? '关闭设备列表' : '切换设备',
-                ariaLabel: '切换设备',
-                active: deviceSwitcherOpen,
-                'aria-expanded': deviceSwitcherOpen,
-                'aria-haspopup': 'dialog',
-                'aria-controls': deviceSwitcherOpen ? 'android-device-popup' : undefined,
-                onClick: () => {
-                  setDeviceSwitcherOpen(open => !open)
-                  void refreshDevices()
-                },
-              }),
-            ),
-            h('div', {
-              ref: versionWrapRef,
-              style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
-              onMouseEnter: () => setVersionHover(true),
-              onMouseLeave: () => setVersionHover(false),
-            },
-              h(IconButton, {
-                name: 'info',
-                title: '版本信息',
-                ariaLabel: '版本信息',
-                'aria-expanded': versionTooltipOpen,
-                'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
-                active: versionTooltipOpen,
-                style: { width: 20 },
-                onClick: () => {
-                  if (versionPinned) {
-                    setVersionPinned(false)
-                    setVersionFocus(false)
-                  } else {
-                    setVersionPinned(true)
-                  }
-                },
-                onFocus: (event) => {
-                  if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
-                },
-                onBlur: () => setVersionFocus(false),
-              }),
-              versionTooltipOpen
-                ? h('div', {
-                  id: 'android-version-tooltip',
-                  role: 'tooltip',
-                  className: 'dsh-android-tooltip',
-                },
-                  h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                    h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Host 版本'),
-                    h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hostVersionText)),
-                  h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12 } },
-                    h('span', { style: { color: 'var(--ac-text-tertiary)' } }, 'Client 版本'),
-                    h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, CLIENT_VERSION)),
-                  versionMismatch
-                    ? h('div', {
-                      className: 'dsh-android-caption dsh-android-warn',
-                      style: {
-                        marginTop: 4,
-                        paddingTop: 4,
-                        borderTop: '1px solid var(--ac-border)',
-                        whiteSpace: 'normal',
-                        maxWidth: 180,
-                      },
-                    }, '版本不一致，请强制刷新页面（Ctrl+F5）')
-                    : null,
-                )
-                : null,
-            ),
-            h(IconButton, {
-              name: 'x',
-              size: 14,
-              title: isRecording ? '收起（将自动结束录制并导出视频）' : '收起',
-              onClick: closePanel,
+            h('path', {
+              d: 'M21 8 8 21',
+            }),
+            h('path', {
+              d: 'm21 15-6 6',
             }),
           ),
-          deviceSwitcherOpen
-            ? h('div', {
-              id: 'android-device-popup',
-              ref: devicePopupRef,
-              role: 'dialog',
-              'aria-label': '切换设备',
-              className: 'dsh-android-popup',
-              style: { width: Math.min(220, Math.max(120, panelWidth - 24)) },
-            }, renderDeviceOptions('切换设备'))
-            : null,
         ),
-        mode === MODE.loading
-          ? h('div', { style: { marginTop: 8, minHeight: 120, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 } },
-            h('svg', { className: 'dsh-android-spinner', width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },
-              h('circle', {
-                cx: 12,
-                cy: 12,
-                r: 9,
-                fill: 'none',
-                strokeWidth: 3,
-                strokeLinecap: 'round',
-                strokeDasharray: '42 16',
-              })),
-            h('span', { className: 'dsh-android-caption' }, '正在获取设备…'))
-          : mode === MODE.select
-          ? h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 } },
-            renderDeviceOptions(devices.length === 0 ? '没有已连接的设备' : '选择要控制的设备'),
-            h(Button, {
-              label: '刷新设备列表',
-              style: { alignSelf: 'flex-start', marginTop: 2 },
-              onClick: () => { void resolveDeviceGate() },
-            }),
-          )
-          : h('div', {
-            className: 'dsh-android-viewport',
-            ref: viewportRef,
-            style: {
-              cursor: control ? 'crosshair' : 'default',
-              aspectRatio: String(displayAspect),
-              minHeight: 0,
+      ) : null
+
+      if (mode === MODE.ready) {
+        const railButton = (options) => h(IconButton, {
+          key: options.key,
+          name: options.name,
+          size: 15,
+          buttonRef: options.buttonRef,
+          className: `dsh-android-railbtn${typeof options.className === 'string' && options.className !== '' ? ` ${options.className}` : ''}`,
+          title: options.title,
+          ariaLabel: options.ariaLabel,
+          active: options.active,
+          disabled: options.disabled === true,
+          'aria-expanded': options.expanded,
+          'aria-controls': options.controls,
+          'aria-haspopup': options.haspopup,
+          onPointerDown: railPointerDown,
+          onPointerMove: railPointerMove,
+          onPointerUp: railPointerUp,
+          onPointerCancel: railPointerCancel,
+          ...(options.extra ?? {}),
+          onClick: railClick(options.onClick),
+        })
+
+        const toggleAbout = () => {
+          if (aboutOpen) {
+            setAboutOpen(false)
+            setAboutBox(null)
+            return
+          }
+          const box = railPopoverBoxFor(aboutButtonRef.current, 220, 150)
+          if (box === null) return
+          setDeviceSwitcherOpen(false)
+          setDeviceBox(null)
+          setAboutBox(box)
+          setAboutOpen(true)
+        }
+        const toggleDeviceMenu = () => {
+          if (deviceSwitcherOpen) {
+            setDeviceSwitcherOpen(false)
+            setDeviceBox(null)
+            return
+          }
+          const box = railPopoverBoxFor(deviceButtonRef.current, 220, 240)
+          if (box === null) return
+          setAboutOpen(false)
+          setAboutBox(null)
+          setDeviceBox(box)
+          setDeviceSwitcherOpen(true)
+          void refreshDevices()
+        }
+        const toggleInputBar = () => {
+          if (inputOpen) {
+            closeInputBar()
+            return
+          }
+          openInputBar(false)
+          void refreshIme()
+        }
+        const toggleKeyboardWindow = () => {
+          if (keyboardOpen) closeKeyboardWindow()
+          else openKeyboardWindow()
+        }
+        const refreshStream = () => {
+          setFrame(null)
+          setFailed(false)
+          setReload(value => value + 1)
+        }
+        const switchView = () => {
+          setStatus('')
+          setFailed(false)
+          setMarker(null)
+          setGesture(null)
+          setView(view === VIEW.video ? VIEW.image : VIEW.video)
+        }
+
+        const railItems = {
+          about: railButton({
+            key: 'about',
+            name: 'info',
+            buttonRef: aboutButtonRef,
+            title: aboutOpen ? '关闭关于' : '关于（版本信息）',
+            ariaLabel: '关于',
+            active: aboutOpen,
+            haspopup: 'dialog',
+            expanded: aboutOpen,
+            controls: aboutOpen ? 'android-about-popover' : undefined,
+            onClick: toggleAbout,
+          }),
+          device: railButton({
+            key: 'device',
+            name: 'smartphone',
+            buttonRef: deviceButtonRef,
+            title: deviceSwitcherOpen ? '关闭设备列表' : '切换设备',
+            ariaLabel: '切换设备',
+            active: deviceSwitcherOpen,
+            haspopup: 'dialog',
+            expanded: deviceSwitcherOpen,
+            controls: deviceSwitcherOpen ? 'android-device-popup' : undefined,
+            onClick: toggleDeviceMenu,
+          }),
+          details: railButton({
+            key: 'details',
+            name: 'details',
+            title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
+            ariaLabel: '详细信息',
+            active: detailsOpen,
+            onClick: toggleDetailsWindow,
+          }),
+          refresh: railButton({
+            key: 'refresh',
+            name: 'refresh',
+            disabled: isRecording,
+            title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
+            ariaLabel: '刷新视频流',
+            onClick: refreshStream,
+          }),
+          view: railButton({
+            key: 'view',
+            name: view === VIEW.video ? 'image' : 'video',
+            disabled: isRecording,
+            title: isRecording
+              ? '录制中，请先停止录制再切换画面模式'
+              : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
+            ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
+            onClick: switchView,
+          }),
+          sound: railButton({
+            key: 'sound',
+            name: soundOn && soundError === '' ? 'sound' : 'mute',
+            active: soundOn && soundError === '',
+            disabled: soundDisabled || isRecording,
+            title: isRecording
+              ? '录制中，请先停止录制再切换声音'
+              : soundOn
+                ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
+                : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
+            ariaLabel: soundOn ? '关闭声音' : '开启声音',
+            onClick: toggleSound,
+          }),
+          record: railButton({
+            key: 'record',
+            name: isRecording ? 'stop' : 'record',
+            active: isRecording,
+            className: isRecording ? 'is-recording' : undefined,
+            title: recordTitle,
+            ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
+            disabled: recordingDisabled,
+            onClick: isRecording ? () => stopRecording('manual') : startRecording,
+          }),
+          capture: railButton({
+            key: 'capture',
+            name: 'camera',
+            title: captureTitle,
+            ariaLabel: '截取当前画面',
+            disabled: captureDisabled,
+            onClick: () => { void captureFrame() },
+          }),
+          files: railButton({
+            key: 'files',
+            name: 'folder',
+            active: filesOpen,
+            title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
+            ariaLabel: '文件传输',
+            onClick: toggleFilesWindow,
+          }),
+          input: railButton({
+            key: 'input',
+            name: 'type',
+            active: inputOpen,
+            title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
+            ariaLabel: '输入框',
+            onClick: toggleInputBar,
+          }),
+          clipboard: railButton({
+            key: 'clipboard',
+            name: 'clipboard',
+            active: clipboardOpen || silentClipboardOn,
+            title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
+            ariaLabel: '粘贴板',
+            onClick: toggleClipboardWindow,
+          }),
+          control: railButton({
+            key: 'control',
+            name: 'pointer',
+            buttonRef: inputModeWrapRef,
+            title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
+            ariaLabel: '回控',
+            active: control,
+            haspopup: 'menu',
+            expanded: inputModeMenuOpen,
+            extra: {
+              onPointerDown: (event) => {
+                railPointerDown(event)
+                onInputModePointerDown(event)
+              },
+              onPointerMove: (event) => {
+                railPointerMove(event)
+                onInputModePointerMove(event)
+              },
+              onPointerUp: (event) => {
+                railPointerUp(event)
+                onInputModePointerEnd(event)
+              },
+              onPointerCancel: (event) => {
+                railPointerCancel(event)
+                onInputModePointerEnd(event)
+              },
+              onPointerLeave: onInputModePointerEnd,
+              onContextMenu: onInputModeContextMenu,
             },
-            onContextMenu: onSurfaceContextMenu,
-            onMouseDown: onSurfaceMouseDown,
-            onPointerLeave: onSurfacePointerLeave,
+            onClick: onInputModeClick,
+          }),
+          keyboard: railButton({
+            key: 'keyboard',
+            name: 'keyboard',
+            active: keyboardOpen,
+            title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
+            ariaLabel: '虚拟键盘',
+            onClick: toggleKeyboardWindow,
+          }),
+          wake: railButton({
+            key: 'wake',
+            name: 'sun',
+            title: '唤醒屏幕（息屏后重新点亮）',
+            ariaLabel: '唤醒屏幕',
+            onClick: sendWake,
+          }),
+        }
+        const railList = RAIL_ORDER.map(id => railItems[id])
+
+        const rail = h('aside', {
+          className: `dsh-android-panel-rail${sidebarExpanded ? ' is-expanded' : ''}`,
+          'aria-label': '面板工具栏',
+        },
+          h('div', { className: 'dsh-android-rail-top' },
+            railButton({
+              key: 'close',
+              name: 'x',
+              className: 'is-close',
+              title: isRecording ? '收起（将自动结束录制并导出视频）' : '收起',
+              ariaLabel: '收起',
+              onClick: closePanel,
+            })),
+          h('div', {
+            id: 'dsh-android-rail-list',
+            className: 'dsh-android-rail-list',
+            role: 'group',
+            'aria-label': '面板工具',
+            onScroll: () => {
+              // Fixed popovers are anchored to a button's viewport rectangle;
+              // scrolling the list moves that button, so close them first.
+              if (!aboutOpen && !deviceSwitcherOpen) return
+              setAboutOpen(false)
+              setAboutBox(null)
+              setDeviceSwitcherOpen(false)
+              setDeviceBox(null)
+            },
+          }, railList),
+          h('div', { className: 'dsh-android-rail-collapse' },
+            railButton({
+              key: 'collapse',
+              name: 'chevron-left',
+              title: '收起侧栏',
+              ariaLabel: '收起侧栏',
+              controls: 'dsh-android-rail-list',
+              onClick: () => {
+                setSidebarExpanded(false)
+                setInputModeMenuOpen(false)
+                setAboutOpen(false)
+                setAboutBox(null)
+                setDeviceSwitcherOpen(false)
+                setDeviceBox(null)
+              },
+            })),
+          h('div', { className: 'dsh-android-rail-bottom' },
+            railButton({
+              key: 'rail-keyboard',
+              name: 'keyboard',
+              active: keyboardOpen,
+              title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
+              ariaLabel: '虚拟键盘',
+              onClick: toggleKeyboardWindow,
+            }),
+            railButton({
+              key: 'rail-wake',
+              name: 'sun',
+              title: '唤醒屏幕（息屏后重新点亮）',
+              ariaLabel: '唤醒屏幕',
+              onClick: sendWake,
+            }),
+            railButton({
+              key: 'rail-expand',
+              name: 'chevron-right',
+              title: '展开侧栏工具',
+              ariaLabel: '展开侧栏',
+              expanded: sidebarExpanded,
+              controls: 'dsh-android-rail-list',
+              onClick: () => setSidebarExpanded(true),
+            })),
+        )
+
+        const dragHandle = h('div', {
+          className: `dsh-android-panel-dragzone${dragBarDragging ? ' is-dragging' : ''}`,
+        },
+          h('button', {
+            type: 'button',
+            className: 'dsh-android-panel-draghandle',
+            title: '按住拖动移动面板（方向键微调）',
+            'aria-label': '拖动移动面板',
+            onPointerDown: dragBarPointerDown,
+            onPointerMove: dragBarPointerMove,
+            onPointerUp: dragBarPointerEnd,
+            onPointerCancel: dragBarPointerEnd,
+            onLostPointerCapture: dragBarPointerEnd,
+            onKeyDown: dragBarKeyDown,
+            onContextMenu: (event) => event.preventDefault(),
+          }),
+        )
+
+        const viewport = h('div', {
+          className: 'dsh-android-viewport',
+          ref: viewportRef,
+          style: {
+            cursor: control ? 'crosshair' : 'default',
+            aspectRatio: String(displayAspect),
+            minHeight: 0,
           },
+          onContextMenu: onSurfaceContextMenu,
+          onMouseDown: onSurfaceMouseDown,
+          onPointerLeave: onSurfacePointerLeave,
+        },
           view === VIEW.video
             ? h('canvas', {
               ref: canvasRef,
@@ -9747,262 +10502,238 @@ window.__ModuleLoader__.load({
             : null,
           messageLayer,
           recordingIsland,
-        ),
-        inputOpen && mode === MODE.ready && !keyboardOpen
-          ? h(InputBarView, {
-            value: inputValue,
-            loading: inputLoading,
-            ready: inputReady,
-            error: inputError,
-            imeState,
-            onChange: setInputText,
-            onCompositionStart: compositionStart,
-            onCompositionEnd: compositionEnd,
-            onKeyDown: inputKeyDown,
-            onSubmit: submitInput,
-            onClose: closeInputBar,
-            autoFocus: true,
-          })
-          : null,
-        mode !== MODE.ready
-          ? null
-          : h('div', { className: 'dsh-android-toolbar' },
-            h('div', { className: 'dsh-android-toolbar-left' },
-              h('div', {
-                ref: inputModeWrapRef,
-                className: 'dsh-android-inputmode-wrap',
-              },
-                h(IconButton, {
-                  name: 'pointer',
-                  size: 14,
-                  active: control,
-                  title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
-                  ariaLabel: '回控',
-                  'aria-haspopup': 'menu',
-                  'aria-expanded': inputModeMenuOpen,
-                  onPointerDown: onInputModePointerDown,
-                  onPointerMove: onInputModePointerMove,
-                  onPointerUp: onInputModePointerEnd,
-                  onPointerCancel: onInputModePointerEnd,
-                  onPointerLeave: onInputModePointerEnd,
-                  onContextMenu: onInputModeContextMenu,
-                  onClick: onInputModeClick,
-                }),
-                inputModeMenuOpen
-                  ? h('div', {
-                    role: 'menu',
-                    'aria-label': '回控输入模式',
-                    className: 'dsh-android-popup is-inputmode',
-                    style: inputModeMenuBox === null
-                      ? undefined
-                      : {
-                          left: inputModeMenuBox.left,
-                          width: inputModeMenuBox.width,
-                          maxHeight: inputModeMenuBox.maxHeight,
-                          ...(inputModeMenuBox.bottom !== undefined
-                            ? { bottom: inputModeMenuBox.bottom }
-                            : { top: inputModeMenuBox.top }),
-                        },
-                  },
-                    h('div', { className: 'dsh-android-caption' },
-                      `设备输入：${inputCapabilitySummary(inputCapabilities)}`),
-                    lastPointerKind === null
-                      ? null
-                      : h('div', { className: 'dsh-android-caption' },
-                        `最近指针：${lastPointerKind === 'mouse' ? '鼠标' : '触摸'}`),
-                    INPUT_MODE_ORDER.map(mode => h('button', {
-                      key: mode,
-                      type: 'button',
-                      role: 'menuitemradio',
-                      'aria-checked': inputMode === mode,
-                      className: `dsh-android-mode-item${inputMode === mode ? ' is-active' : ''}`,
-                      onClick: () => chooseInputMode(mode),
-                    },
-                      h('span', { className: 'dsh-android-mode-name' },
-                        `${inputMode === mode ? '✓ ' : ''}${INPUT_MODE_LABEL[mode]}`),
-                      h('span', { className: 'dsh-android-mode-desc' }, INPUT_MODE_DESC[mode]),
-                    )),
-                  )
-                  : null,
-              ),
-              h(IconButton, {
-                name: 'sun',
-                size: 14,
-                title: '唤醒屏幕（息屏后重新点亮）',
-                ariaLabel: '唤醒屏幕',
-                onClick: sendWake,
-              }),
-              h(IconButton, {
-                name: 'keyboard',
-                size: 14,
-                active: keyboardOpen,
-                title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
-                ariaLabel: '虚拟键盘',
-                onClick: () => {
-                  if (keyboardOpen) closeKeyboardWindow()
-                  else openKeyboardWindow()
+          inputBarVisible
+            ? h('div', {
+              className: 'dsh-android-panel-inputbar',
+              onPointerDown: stopMirrorEvent,
+              onMouseDown: stopMirrorEvent,
+              onClick: stopMirrorEvent,
+              onDoubleClick: stopMirrorEvent,
+              onContextMenu: stopMirrorEvent,
+              onWheel: stopMirrorEvent,
+            }, h(InputBarView, {
+              value: inputValue,
+              loading: inputLoading,
+              ready: inputReady,
+              error: inputError,
+              imeState,
+              onChange: setInputText,
+              onCompositionStart: compositionStart,
+              onCompositionEnd: compositionEnd,
+              onKeyDown: inputKeyDown,
+              onSubmit: submitInput,
+              onClose: closeInputBar,
+              autoFocus: true,
+              overlay: true,
+            }))
+            : null,
+        )
+
+        const inputModeMenu = inputModeMenuOpen
+          ? h('div', {
+            ref: inputModeMenuRef,
+            role: 'menu',
+            'aria-label': '回控输入模式',
+            className: 'dsh-android-popup is-inputmode',
+            style: inputModeMenuBox === null
+              ? undefined
+              : {
+                  left: inputModeMenuBox.left,
+                  width: inputModeMenuBox.width,
+                  maxHeight: inputModeMenuBox.maxHeight,
+                  ...(inputModeMenuBox.bottom !== undefined
+                    ? { bottom: inputModeMenuBox.bottom }
+                    : { top: inputModeMenuBox.top }),
                 },
-              }),
-            ),
-            h('div', { className: 'dsh-android-toolbar-right' },
-              toolbarExpanded
-                ? h('div', {
-                  id: 'dsh-android-toolbar-drawer',
-                  ref: toolbarDrawerRef,
-                  className: 'dsh-android-toolbar-drawer',
-                  role: 'group',
-                  'aria-label': '更多工具',
-                },
-                  // Laid out right-to-left from the toggle: 输入框 → 切换画面 →
-                  // 声音 → 刷新 → 截图 → 录制 → 文件 → 剪贴板 → 详细信息.
-                  h('div', { className: 'dsh-android-toolbar-drawer-inner' },
-                    h(IconButton, {
-                      name: 'details',
-                      size: 14,
-                      active: detailsOpen,
-                      title: detailsOpen ? '关闭详细信息浮窗' : '打开详细信息浮窗',
-                      ariaLabel: '详细信息',
-                      onClick: toggleDetailsWindow,
-                    }),
-                    h(IconButton, {
-                      name: 'clipboard',
-                      size: 14,
-                      active: clipboardOpen || silentClipboardOn,
-                      title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
-                      ariaLabel: '剪贴板同步',
-                      onClick: toggleClipboardWindow,
-                    }),
-                    h(IconButton, {
-                      name: 'folder',
-                      size: 14,
-                      active: filesOpen,
-                      title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
-                      ariaLabel: '文件传输',
-                      onClick: toggleFilesWindow,
-                    }),
-                    h(IconButton, {
-                      name: isRecording ? 'stop' : 'record',
-                      size: 14,
-                      active: isRecording,
-                      className: isRecording ? 'is-recording' : undefined,
-                      title: recordTitle,
-                      ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
-                      disabled: recordingDisabled,
-                      onClick: isRecording ? () => stopRecording('manual') : startRecording,
-                    }),
-                    h(IconButton, {
-                      name: 'camera',
-                      size: 14,
-                      title: captureTitle,
-                      ariaLabel: '截取当前画面',
-                      disabled: captureDisabled,
-                      onClick: () => { void captureFrame() },
-                    }),
-                    h(IconButton, {
-                      name: 'refresh',
-                      size: 14,
-                      disabled: isRecording,
-                      title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
-                      ariaLabel: '刷新视频流',
-                      onClick: () => {
-                        setFrame(null)
-                        setFailed(false)
-                        setReload(value => value + 1)
-                      },
-                    }),
-                    h(IconButton, {
-                      name: soundOn && soundError === '' ? 'sound' : 'mute',
-                      size: 14,
-                      active: soundOn && soundError === '',
-                      disabled: soundDisabled || isRecording,
-                      title: isRecording
-                        ? '录制中，请先停止录制再切换声音'
-                        : soundOn
-                          ? (soundError !== '' ? `声音不可用：${soundError}（点击关闭）` : '关闭手机声音')
-                          : (soundBlockedReason === '' ? '开启手机声音（同步播放手机声音）' : `开启声音不可用：${soundBlockedReason}`),
-                      ariaLabel: soundOn ? '关闭声音' : '开启声音',
-                      onClick: toggleSound,
-                    }),
-                    h(IconButton, {
-                      name: view === VIEW.video ? 'image' : 'video',
-                      size: 14,
-                      disabled: isRecording,
-                      title: isRecording
-                        ? '录制中，请先停止录制再切换画面模式'
-                        : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
-                      ariaLabel: view === VIEW.video ? '切换图片流' : '切换视频流',
-                      onClick: () => {
-                        setStatus('')
-                        setFailed(false)
-                        setMarker(null)
-                        setGesture(null)
-                        setView(view === VIEW.video ? VIEW.image : VIEW.video)
-                      },
-                    }),
-                    h(IconButton, {
-                      name: 'type',
-                      size: 14,
-                      active: inputOpen,
-                      title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
-                      ariaLabel: '输入框',
-                      onClick: () => {
-                        if (inputOpen) {
-                          closeInputBar()
-                          return
-                        }
-                        openInputBar(false)
-                        void refreshIme()
-                      },
-                    }),
-                  ),
-                )
-                : null,
-              h(IconButton, {
-                name: 'more',
-                size: 14,
-                active: toolbarExpanded,
-                title: toolbarExpanded ? '收起更多工具' : '展开更多工具',
-                ariaLabel: toolbarExpanded ? '收起更多工具' : '展开更多工具',
-                'aria-expanded': toolbarExpanded,
-                'aria-controls': toolbarExpanded ? 'dsh-android-toolbar-drawer' : undefined,
-                onClick: () => setToolbarExpanded(expanded => !expanded),
-              }),
-            ),
-            resizeHandleVisible ? h('button', {
+          },
+            h('div', { className: 'dsh-android-caption' },
+              `设备输入：${inputCapabilitySummary(inputCapabilities)}`),
+            lastPointerKind === null
+              ? null
+              : h('div', { className: 'dsh-android-caption' },
+                `最近指针：${lastPointerKind === 'mouse' ? '鼠标' : '触摸'}`),
+            INPUT_MODE_ORDER.map(mode => h('button', {
+              key: mode,
               type: 'button',
-              className: `dsh-android-resize-handle${resizePreview !== null ? ' is-active' : ''}`,
-              title: '拖动调整面板大小（方向键微调，双击恢复默认）',
-              'aria-label': '调整面板大小',
-              onPointerDown: beginPanelResize,
-              onPointerMove: onResizePointerMove,
-              onPointerUp: finishPanelResize,
-              onPointerCancel: finishPanelResize,
-              onLostPointerCapture: finishPanelResize,
-              onKeyDown: onResizeKeyDown,
-              onDoubleClick: resetPanelSize,
+              role: 'menuitemradio',
+              'aria-checked': inputMode === mode,
+              className: `dsh-android-mode-item${inputMode === mode ? ' is-active' : ''}`,
+              onClick: () => chooseInputMode(mode),
             },
-              h('svg', {
-                width: 14,
-                height: 14,
-                viewBox: '0 0 24 24',
-                fill: 'none',
-                stroke: 'currentColor',
-                strokeWidth: 2,
-                strokeLinecap: 'round',
-                strokeLinejoin: 'round',
-                'aria-hidden': 'true',
-                focusable: 'false',
-              },
-                h('path', {
-                  d: 'M21 8 8 21',
-                }),
-                h('path', {
-                  d: 'm21 15-6 6',
-                }),
-              ),
-            ) : null,
+              h('span', { className: 'dsh-android-mode-name' },
+                `${inputMode === mode ? '✓ ' : ''}${INPUT_MODE_LABEL[mode]}`),
+              h('span', { className: 'dsh-android-mode-desc' }, INPUT_MODE_DESC[mode]),
+            )),
+          )
+          : null
+
+        const aboutPopover = aboutOpen && aboutBox !== null
+          ? h('div', {
+            id: 'android-about-popover',
+            ref: aboutPopupRef,
+            role: 'dialog',
+            'aria-label': '关于',
+            className: 'dsh-android-popup dsh-android-rail-popover',
+            style: {
+              left: aboutBox.left,
+              top: aboutBox.top,
+              width: aboutBox.width,
+              maxHeight: aboutBox.height,
+            },
+          }, versionContent)
+          : null
+        const devicePopover = deviceSwitcherOpen && deviceBox !== null
+          ? h('div', {
+            id: 'android-device-popup',
+            ref: devicePopupRef,
+            role: 'dialog',
+            'aria-label': '切换设备',
+            className: 'dsh-android-popup dsh-android-rail-popover',
+            style: {
+              left: deviceBox.left,
+              top: deviceBox.top,
+              width: deviceBox.width,
+              maxHeight: deviceBox.height,
+            },
+          }, renderDeviceOptions('切换设备'))
+          : null
+
+        const panelPositionStyle = panelPosition === null
+          ? {}
+          : (() => {
+              const next = clampPanelPosition(panelPosition.x, panelPosition.y, panelWidth, panelClampHeight, railReserve)
+              return { left: next.x, top: next.y, right: 'auto', bottom: 'auto' }
+            })()
+
+        return h('div', {
+          ref: panelRef,
+          className: 'dsh-android-ui dsh-android-panel',
+          style: {
+            zIndex: Z_INDEX.mirror,
+            width: panelWidth,
+            height: panelHeight,
+            ...panelPositionStyle,
+          },
+        }, rail, viewport, resizeHandle, dragHandle, inputModeMenu, aboutPopover, devicePopover)
+      }
+
+      return h(Card, {
+        ref: panelRef,
+        style: { zIndex: Z_INDEX.mirror, width: panelWidth, ...floatingPosition(panelPosition, panelWidth, panelClampHeight) },
+        onPointerDown: onPanelPointerDown,
+        onPointerMove: onPanelPointerMove,
+        onPointerUp: onPanelPointerUp,
+        onPointerCancel: () => { panelDragRef.current = null },
+        onLostPointerCapture: () => { panelDragRef.current = null },
+      },
+        h('div', { style: { position: 'relative' } },
+          h('div', {
+            ref: panelHeaderRef,
+            style: {
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              cursor: 'move',
+              touchAction: 'none',
+              userSelect: 'none',
+            },
+          },
+            h(BrandIcon, { size: 18 }),
+            h('div', { style: { flex: 1 } }),
+            h('div', { style: { display: 'inline-flex', flex: '0 0 auto' } },
+              h(IconButton, {
+                name: 'smartphone',
+                title: deviceSwitcherOpen ? '关闭设备列表' : '切换设备',
+                ariaLabel: '切换设备',
+                active: deviceSwitcherOpen,
+                'aria-expanded': deviceSwitcherOpen,
+                'aria-haspopup': 'dialog',
+                'aria-controls': deviceSwitcherOpen ? 'android-device-popup' : undefined,
+                buttonRef: deviceButtonRef,
+                onClick: () => {
+                  setDeviceSwitcherOpen(open => !open)
+                  void refreshDevices()
+                },
+              }),
+            ),
+            h('div', {
+              ref: versionWrapRef,
+              style: { position: 'relative', display: 'inline-flex', flex: '0 0 auto' },
+              onMouseEnter: () => setVersionHover(true),
+              onMouseLeave: () => setVersionHover(false),
+            },
+              h(IconButton, {
+                name: 'info',
+                title: '版本信息',
+                ariaLabel: '版本信息',
+                'aria-expanded': versionTooltipOpen,
+                'aria-describedby': versionTooltipOpen ? 'android-version-tooltip' : undefined,
+                active: versionTooltipOpen,
+                style: { width: 20 },
+                onClick: () => {
+                  if (versionPinned) {
+                    setVersionPinned(false)
+                    setVersionFocus(false)
+                  } else {
+                    setVersionPinned(true)
+                  }
+                },
+                onFocus: (event) => {
+                  if (event.currentTarget.matches?.(':focus-visible') === true) setVersionFocus(true)
+                },
+                onBlur: () => setVersionFocus(false),
+              }),
+              versionTooltipOpen
+                ? h('div', {
+                  id: 'android-version-tooltip',
+                  role: 'tooltip',
+                  className: 'dsh-android-tooltip',
+                }, versionContent)
+                : null,
+            ),
+            h(IconButton, {
+              name: 'x',
+              size: 14,
+              title: isRecording ? '收起（将自动结束录制并导出视频）' : '收起',
+              onClick: closePanel,
+            }),
           ),
+          deviceSwitcherOpen
+            ? h('div', {
+              id: 'android-device-popup',
+              ref: devicePopupRef,
+              role: 'dialog',
+              'aria-label': '切换设备',
+              className: 'dsh-android-popup',
+              style: { width: Math.min(220, Math.max(120, panelWidth - 24)) },
+            }, renderDeviceOptions('切换设备'))
+            : null,
+        ),
+        mode === MODE.loading
+          ? h('div', { style: { marginTop: 8, minHeight: 120, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 } },
+            h('svg', { className: 'dsh-android-spinner', width: 26, height: 26, viewBox: '0 0 24 24', role: 'img', 'aria-label': '加载中' },
+              h('circle', {
+                cx: 12,
+                cy: 12,
+                r: 9,
+                fill: 'none',
+                strokeWidth: 3,
+                strokeLinecap: 'round',
+                strokeDasharray: '42 16',
+              })),
+            h('span', { className: 'dsh-android-caption' }, '正在获取设备…'))
+          : mode === MODE.select
+            ? h('div', { style: { marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 } },
+              renderDeviceOptions(devices.length === 0 ? '没有已连接的设备' : '选择要控制的设备'),
+              h(Button, {
+                label: '刷新设备列表',
+                style: { alignSelf: 'flex-start', marginTop: 2 },
+                onClick: () => { void resolveDeviceGate() },
+              }),
+            )
+            : null,
       )
+
     }
 
     return {

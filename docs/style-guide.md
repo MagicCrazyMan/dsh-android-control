@@ -88,16 +88,23 @@ drawable（`bg_button_primary.xml` / `bg_button_secondary.xml`）只能引用 `@
 
 | 原语 / 类 | 用法 |
 |---|---|
-| `Card` | 所有浮窗外壳（镜像主面板、虚拟键盘、详细信息）：`dsh-android-ui dsh-android-card`，`padding: 10px`、`radius: lg`、`max-height: calc(100vh - 16px)`、可滚动 |
+| `Card` | 加载/选设备卡片与独立浮窗外壳（虚拟键盘、详细信息、文件传输、剪贴板同步）：`dsh-android-ui dsh-android-card`，`padding: 10px`、`radius: lg`、`max-height: calc(100vh - 16px)`、可滚动；就绪态镜像主面板不再使用 `Card` |
 | `Button` | `variant`: `default`（描边/填充）、`link`（详情内联开关/数字）、`row`（设备行）、`square`（20×20 图标按钮）；`active` 输出 `aria-pressed` + `.is-active`；`disabled` 用原生属性；可加 `className`: `is-accent`（强调链接） |
-| `IconButton` | 24×24 透明图标按钮（标题栏与底栏 `.dsh-android-toolbar`），`name` 取 `UI_ICON_SHAPES` 的键；`active` 切换高亮 |
+| `IconButton` | 24×24 透明图标按钮（卡片标题栏、浮窗与侧栏按钮基座），`name` 取 `UI_ICON_SHAPES` 的键；`active` 切换高亮；`buttonRef` 可直接取得真实 `<button>` 的矩形（用于 fixed 弹层与拖拽定位） |
 | `BrandIcon` | 内联 `ICON_DATA_URL` 品牌插画（悬浮按钮 52px、标题栏 18px） |
 | `UiIcon` | 线性图标渲染器（默认 14px） |
 | `.dsh-android-key` | 虚拟键帽（`is-fn` 功能键、`is-active` 按下/捕获高亮）；键盘专用，不包裹 `Button` |
 | `.dsh-android-input` | 输入条输入框 |
-| `.dsh-android-viewport` | 视频/图片画面容器（黑底、`radius: md`） |
-| `.dsh-android-tooltip` | 版本信息浮层 |
-| `.dsh-android-popup` | 可交互锚定浮层（设备列表；与 tooltip 同样式，支持滚动） |
+| `.dsh-android-viewport` | 视频/图片画面容器（黑底、`radius: md`）；在 `.dsh-android-panel` 内覆盖为填满面板、`radius: lg`、`z-index: 1` |
+| `.dsh-android-panel` / `.dsh-android-panel-rail` | 无边框就绪态面板根（fixed、无边框/内边距/背景，按 `--ac-radius-lg` 圆角投 `--ac-shadow` 浮窗阴影，透明底上仅阴影可见）与贴右边缘的侧栏容器（在画面下层居中于右边界，外伸 38px，不建立自己的 stacking context，便于 fixed 弹层盖在画面上）；几何常量 `SIDEBAR_*` 与 CSS 中的 38/16/22/40/56px 一一对应 |
+| `.dsh-android-railbtn` | 侧栏圆形按钮（覆盖 `IconButton` 尺寸/圆形/描边/背景/阴影）；默认仅左侧 40% 被画面遮盖（基准 `translateX(3.2px)`，常量 `SIDEBAR_HIDDEN_RATIO=0.4` / `SIDEBAR_BASE_OFFSET=3.2`），`:hover`/`:focus-visible` 时 `translateX(16px)` 完整滑出，`.is-expanded` 时 `translateX(22px)` 与画面留出 6px 间距（焦点环用负 offset 内描边，避免被画面层遮住）；激活高亮底色使用 `color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface))` 保持不透明，且 `.is-active:hover` 仍保留高亮，不退回 `--ac-accent-soft`；`.is-close:hover` 图标与边框使用 `--ac-danger` 红色；禁用、录制红色态沿用 token |
+| `.dsh-android-rail-list` / `.dsh-android-rail-top` / `.dsh-android-rail-bottom` / `.dsh-android-rail-collapse` | 展开态 14 项滚动列表（flex 列、`overflow-y: auto`、隐藏滚动条、`overscroll-behavior: contain`，`pointer-events: none` 仅按钮可点；首项 `margin-top: auto` 使内容不足时向下对齐「收起」按钮、溢出时正常从顶部滚动）、顶部关闭、默认底部常驻组与展开态收起按钮；隐藏组用 `opacity` + `visibility: hidden` 移出交互与 Tab 顺序 |
+| `.dsh-android-panel-inputbar` | 画面底部半透明输入浮层（`left: 8px; right: 28px; bottom: 8px`，避让缩放手柄，阻止指针/滚轮事件冒泡到回控层） |
+| `.dsh-android-resize-handle` / `.dsh-android-resize-hit` | 画面右下角缩放手柄：按钮 18×18 以 `right: -2px; bottom: -2px` 贴角、`pointer-events: none`，内部 24×24 深色图标（固定 `#3b3b3b80`、无背景、无 hover 变色/背景规则）；`.dsh-android-resize-hit` 为绝对铺满按钮的透明命中层（`pointer-events: auto; clip-path: polygon(100% 0, 100% 100%, 0 100%)`），仅右下半个三角形接收指针，其余圆角区域仍可点击/回控；键盘 `:focus-visible` 保留焦点环 |
+| `.dsh-android-rail-popover` | 锚定侧栏按钮的 fixed 弹层修饰类（关于/设备列表），与 `.dsh-android-popup` 组合使用，`z-index: 8` |
+| `.dsh-android-panel-dragzone` / `.dsh-android-panel-draghandle` | 主面板顶部中央悬浮拖动条：96×20 透明悬停/聚焦区（`top: 0; left: 50%; z-index: 4; overflow: hidden`），内部 80×8 加长收窄的半透明胶囊（`rgba(18,18,20,0.42)` + `backdrop-filter` + 1px 浅色描边，无内部握线）；默认 `opacity: 0; transform: translateY(-20px)`（被悬停区裁掉），`:hover` / `.is-dragging` / 按钮 `:focus-visible` 时 `translateY(0)` + `opacity: 1`（`--ac-rail-duration` 过渡）；按住拖动移动面板、方向键微调，焦点环用负 offset 内描边避免被裁切 |
+| `.dsh-android-tooltip` | 版本信息浮层（加载/选设备卡片标题栏的 ⓘ hover/focus/点击） |
+| `.dsh-android-popup` | 可交互锚定浮层（设备列表、关于、输入模式菜单；与 tooltip 同样式，支持滚动）；与 `.dsh-android-rail-popover` 组合时为 fixed 定位 |
 | `.dsh-android-secure` | FLAG_SECURE 蒙层 |
 | `.dsh-android-spinner` | CSS keyframes 加载动画 |
 | `.dsh-android-caption` + `-warn/-danger/-success/-accent` | 正文/状态文字层级 |
@@ -107,7 +114,11 @@ drawable（`bg_button_primary.xml` / `bg_button_secondary.xml`）只能引用 `@
 状态要求：
 - 可交互控件必须有 `hover`、`active`、`focus-visible`（输入框用 `focus`）与 `disabled`
   样式；禁用用原生 `disabled`。
-- 所有过渡/动画必须被 `@media (prefers-reduced-motion: reduce)` 关闭。
+- 所有过渡/动画必须被 `@media (prefers-reduced-motion: reduce)` 关闭（含侧栏按钮滑出、
+  列表/常驻组显隐、顶部拖动条滑出、输入模式菜单与消息动画）。新增动效时长统一取 `.dsh-android-ui` 的
+  `--ac-rail-duration`（0.16s）或宿主 `--ac-duration` / `--ds-transition-duration-*`。
+- 媒体覆盖层（无边框面板上固定深色的缩放手柄图标 `#3b3b3b80`、顶部半透明拖动条、画面黑底、受保护提示、录制灵动岛）允许
+  固定颜色以保证在任意视频画面上可读；普通控件仍只用 `--ac-*` / `--dsw-*` token。
 - 键盘键帽保持 `tabIndex=-1` 且 `onFocus` 即失，不显示焦点描边（避免打断按键输入）。
 - 不允许在内联 `style` 中写颜色、圆角、字号和字体；`style` 只放定位、尺寸、flex/grid、
   间距等布局值（键帽动态 `fontSize` 与动态宽度属例外）。
@@ -132,7 +143,7 @@ helper 控件：
      等）、引入图标字体。键帽上的 `⌫`、`↵`、方向箭头是键帽标签，可保留为文本。
 3. **避免重复语义**：输入文本用 `type`，虚拟键盘用 `keyboard`，最近任务用 `recents`，
    回控用 `pointer`，切换视图按目标模式用 `image` / `video`，详细信息用 `details`；
-   关闭统一用 `x`，不要新增第二套同义图标。
+   关闭统一用 `x`，侧栏展开/收起用 `chevron-right` / `chevron-left`，不要新增第二套同义图标。
 4. **helper**：只保留状态点 `bg_dot.xml`（运行时着色）；品牌图用 WebP 拷贝，不再维护
    独立的蓝色键盘矢量图标。
 

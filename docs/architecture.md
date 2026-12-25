@@ -147,13 +147,40 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
   面板底部被挤出可用区域。
 - 用 `fetch` + `AbortController` 读 MJPEG；按 `FFD8 … FFD9` 切帧，转 Blob URL 显示。
   收起面板时 abort，服务端收到 `close` 后订阅者清零，采集停止。
+- 就绪态主面板是无边框画面：`panelWidth`/`panelHeight` 就是画面宽高（不再有卡片
+  chrome；加载/选设备阶段仍渲染带标题栏的 `Card`）。右侧栏按钮居中于画面边缘偏外，
+  默认仅左侧 40% 被画面遮盖（基准 `translateX(3.2px)`，`SIDEBAR_HIDDEN_RATIO=0.4`），
+  外伸量 `SIDEBAR_REACH=38px` 不参与面积计算，但面板初始摆放、拖动、窗口 resize、
+  ResizeObserver 回拉与缩放下限都用 `clampPanelPosition(..., SIDEBAR_REACH)` 预留它，
+  `mirrorLimitsAt` 的最大宽度也扣除 `SIDEBAR_REACH`，保证滑出/展开后按钮不越出可用
+  视口（含 Windows 标题栏内缩）。`anchorFromPanel(rect, anchor, reserve)` 收起时按
+  画面 + 外伸的完整足迹选择左右与落点；子浮窗默认位置使用的 `panelBounds.right`
+  同样加上外伸量。面板根按 `--ac-radius-lg` 圆角使用 `--ac-shadow`（宿主
+  `elevation-prominent`）绘制阴影；阴影属于面板根的底层绘制，位于侧栏按钮与画面之下，
+  透明底上只显示阴影本身，不新增边框或底色。侧栏容器本身不建 stacking context：画面层 `z-index: 1` 盖住按钮
+  被遮住的内侧部分，按钮悬停/聚焦时 `translateX(16px)` 滑到画面外，展开态 `translateX(22px)`
+  与画面留出 6px 间距；「关闭」按钮（`.is-close`）hover 时图标与边框用 `--ac-danger` 红色；fixed 弹层（关于、
+  设备列表、输入模式菜单）位于面板根内并高于画面。
 - 面板缩放不读取设备像素数来决定 CSS 大小：保存的是与分辨率无关的镜像面积
   （`dsh-android-control-panel-size`，单位 CSS px²），当前宽高比取自最后一帧真实画面
   （视频画布或图片原始尺寸；`/android/info` 仅在尚无帧时占位）。设备切换时保持面积
-  只更新比例；视口或 144px 最小面板宽度不足时只临时适配、不回写面积。右下角手柄按
-  锁定比例的对角线投影拖拽，面板左上角在尺寸变化时保持不动，只有越界才被钳回视口。
-  手柄位于工具栏 DOM 内，但以 `.dsh-android-card` 为包含块绝对定位（距右下各 2px），
-  因此不占独立行、不改变工具栏高度，图标紧贴面板内边框。
+  只更新比例；视口或 144px 最小画面宽度不足时只临时适配、不回写面积。右下角手柄按
+  锁定比例的对角线投影拖拽，画面左上角在尺寸变化时保持不动，只有越界才被钳回视口。
+  手柄以无边框面板根为包含块贴角绝对定位（right -2px / bottom -2px，z 高于画面）：按钮
+  18×18，图标放大到 24px 并固定为深色 `#3b3b3b80`，不显示背景、hover 不变色也不切换背景
+  （原半透明底片已移除）；按钮本身 `pointer-events: none`，仅内部绝对铺满的透明命中层
+  `.dsh-android-resize-hit` 通过 `clip-path: polygon(100% 0, 100% 100%, 0 100%)` 让右下半个
+  三角形接收指针，避免整个包围盒挡住画面圆角处的回控；拖拽仍由按钮上的事件处理器 + pointer capture 完成，
+  键盘焦点环、方向键微调与双击复位保持。手柄不占独立行或改变画面高度。输入条改为叠在
+  画面底部的浮层，不再计入面板高度，因此移除了旧的 `baseChromeHeight` 测量。
+- 顶部悬浮拖动条（`.dsh-android-panel-dragzone`）位于面板根 `z-index: 4`：画面顶部中央
+  96×20 的透明悬停区（会拦截该小条带内的指针输入），其中 80×8 的无握线半透明胶囊默认
+  `opacity: 0; translateY(-20px)` 被 `overflow: hidden` 裁在顶边之外；`:hover`、
+  `.is-dragging` 或拖动条按钮 `:focus-visible` 时滑回 `translateY(0)`（
+  `--ac-rail-duration` 过渡，减少动态效果下关闭）。拖动条用 pointer capture 按住拖动
+  移动面板，位移完成后同样经 `clampPanelPosition(..., SIDEBAR_REACH)` 钳制并关闭已打开的
+  fixed 弹层/输入模式菜单；聚焦后方向键每次移动 16px；不参与面积/锚定计算。拖拽结束、
+  blur、收起或离开就绪态时复位 `dragBarDragging/dragBarDragRef`。
 - 图标以 data URL 内联，避免额外请求；插件清单图标用 `icon.webp`。
 - 样式集中在 `client.js` 的 `PANEL_CSS`（`dsh-android-*` 类），语义 token 优先取
   DSH 宿主 `--dsw-*` 变量（深色值兜底），因此面板跟随宿主日/夜主题与字体；
@@ -297,7 +324,7 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 - 把 config 包拼到下一个关键帧前面，作为 `type: 'key'` 的 `EncodedVideoChunk` 送入；
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
 - 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
-- **声音播放与同步**：底栏声音按钮默认关闭且不持久化；点击时在用户手势内创建/恢复
+- **声音播放与同步**：侧栏「切换手机声音」按钮默认关闭且不持久化；点击时在用户手势内创建/恢复
   `AudioContext`（浏览器自动播放策略要求），随后视频 WebSocket 以 `audio=opus` 重连。
   客户端探测 `AudioDecoder`/`AudioContext` 与 `/android/info` 的 `audioCaptureSupported`
   （SDK ≥ 30）决定按钮是否可用；图片流模式禁用。`audio-meta` 到达后用 WebCodecs
@@ -317,7 +344,7 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 
 ### 客户端截图
 
-面板底栏的相机按钮在**浏览器内**截取当前流帧并下载为 PNG，不调用 Host 路由、adb 或
+侧栏「截图」按钮在**浏览器内**截取当前流帧并下载为 PNG，不调用 Host 路由、adb 或
 手机，因此不需要新增鉴权面，也不依赖当前网络往返：
 
 - 视频流从正在显示的解码 canvas 复制位图（保持 canvas 的原始宽高，不是 CSS 缩放后的
@@ -338,7 +365,7 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 
 ### 客户端录制视频
 
-底栏的录制按钮在**浏览器内**把当前视频流录成视频文件并自动下载，不调用 Host 路由、
+侧栏「录制视频」按钮在**浏览器内**把当前视频流录成视频文件并自动下载，不调用 Host 路由、
 adb 或手机，也不新增 WebSocket 字段：
 
 - **采集**：只支持 WebCodecs 视频流模式。用镜像解码 `canvas.captureStream(30)` 取得
@@ -381,8 +408,10 @@ adb 或手机，也不新增 WebSocket 字段：
 面板的设备列表只渲染 `adb devices` 里已建立的传输；mDNS 发现但尚未连接的端点只出现在
 `android_connect action=list` 的 `discovered` 里，由后台自愈按身份匹配后连接，不会盲连。
 同一时刻只有一个“活动设备”，面板与 `android_*` 工具共用它。
-标题栏切换设备按钮的设备列表改为锚定在标题栏右下方的 popup 浮层（`.dsh-android-popup`，
-复用版本信息浮层样式，不参与面板排版）；点击弹窗外、按 Esc、选中设备或收起面板时关闭。
+就绪态下由侧栏「切换设备」按钮弹出 fixed 设备列表弹层（`railPopoverPosition`：优先
+按钮左侧 6px，空间不足则翻到右侧，并钳入视口与 Windows 标题栏下方；不参与面板排版）；
+点击弹窗外、按 Esc、选中设备、收起主面板、开始拖拽面板或窗口 resize 时关闭。加载/
+选设备卡片的标题栏仍保留卡片内 popup 版本。
 
 ## 控制通道（scrcpy control）
 
@@ -607,17 +636,24 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 
 - 客户端注册第三个 `shell.overlay` 条目 `android-details`（order 92，镜像面板 90、
   虚拟键盘 91）。AndroidMirror 仍持有详细信息数据和操作，通过模块级 `detailsUi` 桥
-  发布状态与动作；主面板只保留底部工具栏的「详细信息」图标按钮，不再在画面下方内嵌
-  详情区块。主面板底栏左侧固定 回控、唤醒、虚拟键盘 三个不压缩的 `IconButton`，右侧为
-  收纳按钮：点击后向左展开抽屉，从右向左依次为 输入框、切换视频流（或图片流）、声音、
-  刷新视频流、截取当前画面、录制视频、文件传输、剪贴板同步、详细信息，溢出部分横向
-  滚动且隐藏滚动条；标题栏只保留品牌图标、切换设备、版本信息与收起。文件传输浮窗
-  `android-files` 注册为 order 93（见下一节），
-  同样通过模块级 `filesUi` 桥同步开合、设备标签和面板位置。
+  发布状态与动作；不再在画面下方内嵌详情区块。就绪态主面板是无边框画面 + 贴右边缘的
+  圆形侧栏（`IconButton` 加 `.dsh-android-railbtn` 覆盖，`RailButton` 负责拖拽与点击
+  抑制）。默认半掩态顶部常驻「关闭」，底部常驻「虚拟键盘 / 唤醒 / 展开」与右下角
+  缩放手柄；点「展开」后由 `RAIL_ORDER` 固定顺序：关于、切换设备、详细信息、刷新、
+  切换视频流/图片流、切换手机声音、录制视频、截图、文件传输、输入框、粘贴板、回控、
+  虚拟键盘、唤醒，位于关闭与收起按钮之间，可纵向滚动且不显示滚动条；展开列表首项用
+  `margin-top: auto` 向下对齐「收起」按钮，内容不足时按钮列贴底、溢出时从顶部正常滚动。
+  点功能后保持展开，点收起、按 Esc（无弹层时）或收起主面板才恢复半掩；点击侧栏外部
+  不自动收起。激活/高亮按钮使用不透明的 accent/surface 混色底，悬停时也不会丢高亮。
+  标题栏移除后，面板移动由侧栏按钮拖拽与顶部中央悬浮拖动条共同承担（见上文）。
+  关于/切换设备弹层为锚定按钮的 fixed 弹层，输入模式菜单由回控按钮长按/右键打开；
+  详细信息的加载/选设备流程仍使用卡片标题栏的旧逻辑。文件传输浮窗 `android-files`
+  注册为 order 93（见下一节），同样通过模块级 `filesUi` 桥同步开合、设备标签和面板
+  位置。
 - 浮窗沿用面板样式，宽度最多 288px（窄视口自动收窄），标题栏可拖动；位置写入
   `dsh-android-control-details-pos`，首次打开默认贴在主面板左侧（空间不足则右侧，
   再退回视口居中），并限制在视口内。开合状态不持久化。
-- 浮窗保留编码、充电不休眠、调试日志等交互（面板缩放改由主面板右下角手柄直接调整）
+- 浮窗保留编码、充电不休眠、调试日志等交互（画面缩放改由主面板右下角手柄直接调整）
   并复用 AndroidMirror
   的状态与请求；标题栏 ✕ 只关闭浮窗，收起主面板（`closePanel`）会同步关闭浮窗；
   打开浮窗时重新从手机同步 `stayAwake` 等设备信息。浮窗不参与主面板布局，因此不会
@@ -711,7 +747,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
 
 ## 文件传输
 
-面板底栏文件夹按钮打开独立 `shell.overlay` 浮窗 `android-files`（order 93，
+侧栏「文件传输」按钮打开独立 `shell.overlay` 浮窗 `android-files`（order 93，
 z-index 69，可拖动并记忆位置 `dsh-android-control-files-pos`）。关闭主面板、关闭浮窗
 或成功切换活动设备都会关闭它；浮窗组件在 `filesOpen=false` 或主面板未就绪时中止所有
 面板发起的 XHR/fetch 传输并清空队列。
