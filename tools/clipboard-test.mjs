@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { ClipboardSyncController } from '../src/client/clipboard/ClipboardSyncController.js'
+import { CLIPBOARD_POLL_MS, GESTURE_WINDOW_MS } from '../src/client/constants.js'
 import {
   CLIPBOARD_TEXT_MAX_BYTES,
   ScrcpyControl,
@@ -239,36 +239,8 @@ function makeOps(scrcpy, serial = 's1') {
 }
 
 // ---------------------------------------------------------------------------
-// Browser gesture-window state machine (load the shipped client source in a VM)
-
-const source = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const marker = "    return {\n      inject: ['slots'],"
-assert.ok(source.includes(marker), 'factory return marker not found')
-const instrumented = source.replace(marker, [
-  '    globalThis.__dshAndroidClipboard = {',
-  '      ClipboardSyncController, GESTURE_WINDOW_MS, CLIPBOARD_POLL_MS,',
-  '    }',
-  marker.slice('    '.length),
-].join('\n'))
-const fakeWindow = {
-  __ModuleLoader__: { load(def) { fakeWindow.loaded = def } },
-}
-const sandbox = {
-  window: fakeWindow,
-  document: { documentElement: { style: { setProperty() {}, getPropertyValue() { return '' } } } },
-  navigator: {},
-  console,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-vm.runInContext(instrumented, sandbox, { filename: 'plugin/client.js' })
-assert.ok(fakeWindow.loaded, 'client must call the module loader')
-const fakeReact = new Proxy({ createElement: () => null }, { get: (target, key) => target[key] ?? (() => {}) })
-fakeWindow.loaded.factory((name) => {
-  assert.equal(name, 'react')
-  return fakeReact
-})
-const { ClipboardSyncController, GESTURE_WINDOW_MS, CLIPBOARD_POLL_MS } = sandbox.__dshAndroidClipboard
+// Browser gesture-window state machine (imported directly; it has no React
+// or DOM dependency at module scope).
 assert.equal(GESTURE_WINDOW_MS, 5000)
 assert.equal(CLIPBOARD_POLL_MS, 1000)
 

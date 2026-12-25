@@ -16,9 +16,10 @@ DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-
 
 ```
 package.json      仓库根 bundle 清单（npm 包与 GitHub 地址安装入口，导出并转发到 plugin/）
+src/client/        Web 客户端源码（入口、平台工具、样式、键盘、浮动窗口、mirror 控制器与视图）
 plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   index.js        工具/skill/路由注册、镜像与设备信息接口
-  client.js       Web 面板（shell.overlay 槽，图标内联）
+  client.js       由 src/client/ 生成的浏览器 bundle（勿直接修改）
   lib/device.js   连接管理 + 截图/输入/UI 等设备原语
   lib/files.js    文件传输引擎（根目录限制、队列、原子推拉）
   lib/file-routes.js 面板文件列表/上传/下载路由
@@ -34,8 +35,13 @@ tools/             开发冒烟脚本（不参与运行时）
 ## 常用命令
 
 ```bash
+npm install                                    # 安装 esbuild 等开发依赖
+npm run build:client                           # 从 src/client/ 生成 plugin/client.js
+npm run check:client                           # 确认生成产物与源码同步
 node tools/validate.mjs                        # 校验 14 个工具定义
 node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
+node tools/client-loader-test.mjs              # Client loader/React external/slot 契约
+node tools/client-modules-test.mjs             # 提取后的纯客户端模块测试
 node --check plugin/index.js                   # 语法检查（client/lib 同理）
 ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 node tools/smoke.mjs   # 冒烟（沙箱内需此 env）
 ```
@@ -47,7 +53,8 @@ plugin_manager set_plugin include:android-control enabled=false
 plugin_manager set_plugin include:android-control enabled=true
 ```
 
-**改了 `plugin/client.js` 需要浏览器强制刷新（Ctrl+F5）**；只改宿主端时重载插件即可。
+**改了 `src/client/` 后先运行 `npm run build:client`，再浏览器强制刷新（Ctrl+F5）**；
+不要直接编辑生成的 `plugin/client.js`。只改宿主端时重载插件即可。
 
 ## 运行时约束（踩过的坑，别重复）
 
@@ -82,8 +89,8 @@ plugin_manager set_plugin include:android-control enabled=true
   `[未发布]`，见下方「CHANGELOG 规范」；
 - 合并：`git switch main && git merge --squash <branch>` → 一条汇总 commit →
   （需要发布时）`chore(release): vX.Y.Z` 同时更新根 `package.json` 与
-  `plugin/package.json` 的版本号、`plugin/client.js` 的 `CLIENT_VERSION`、`README.md`
-  的当前版本 + `CHANGELOG`
+  `plugin/package.json` 的版本号、运行 `npm run build:client`（`CLIENT_VERSION` 与
+  内联图标由构建从清单/图标生成）、`README.md` 的当前版本 + `CHANGELOG`
   （发布 agent 负责把 `[未发布]` 改为 `[X.Y.Z] - YYYY-MM-DD`，并在顶部新建空的
   `## [未发布]`）→ `npm publish` 发布到 npm 并用 `npm view dsh-android-control version`
   验证（发布前先在仓库根跑 `npm publish --dry-run`；npm token 只放用户级 `~/.npmrc`

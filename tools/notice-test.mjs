@@ -1,36 +1,12 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import { MAX_ACTIVE_NOTICES, NOTICE_DURATION_MS, NOTICE_REPEAT_WINDOW_MS } from '../src/client/constants.js'
+import { compactNotice } from '../src/client/platform/format.js'
+import { readClientFile, readClientSource } from './client-source.mjs'
 
-// plugin/client.js is a browser single file that registers its factory through
-// the module loader, so load the real source in a VM and expose the pure toast
-// text shortener plus the notification constants.
-const source = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const marker = "    return {\n      inject: ['slots'],"
-assert.ok(source.includes(marker), 'factory return marker not found')
-const instrumented = source.replace(marker, [
-  '    globalThis.__dshAndroidNotices = { compactNotice, DISCONNECT_NOTICE, NOTICE_DURATION_MS, NOTICE_REPEAT_WINDOW_MS, MAX_ACTIVE_NOTICES }',
-  marker.slice('    '.length),
-].join('\n'))
-const fakeWindow = {
-  __ModuleLoader__: { load(def) { fakeWindow.loaded = def } },
-}
-const sandbox = {
-  window: fakeWindow,
-  document: { documentElement: { style: { setProperty() {}, getPropertyValue() { return '' } } } },
-  navigator: {},
-  console,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-vm.runInContext(instrumented, sandbox, { filename: 'plugin/client.js' })
-assert.ok(fakeWindow.loaded, 'client must call the module loader')
-const fakeReact = new Proxy({ createElement: () => null }, { get: (target, key) => target[key] ?? (() => {}) })
-fakeWindow.loaded.factory((name) => {
-  assert.equal(name, 'react')
-  return fakeReact
-})
-const { compactNotice, NOTICE_DURATION_MS, NOTICE_REPEAT_WINDOW_MS, MAX_ACTIVE_NOTICES } = sandbox.__dshAndroidNotices
+// Toast text and constants come from their real modules; the remaining checks
+// pin the rendered message/island wiring and stylesheet placement.
+const source = readClientSource()
+const mirrorView = readClientFile('mirror/MirrorView.js')
 
 assert.equal(NOTICE_DURATION_MS, 3000, 'toasts default to 3 seconds')
 assert.ok(NOTICE_REPEAT_WINDOW_MS > NOTICE_DURATION_MS, 'automatic retry warnings are deduplicated beyond one toast')
@@ -84,11 +60,11 @@ assert.match(source, /\.dsh-android-messages\s*\{[^}]*position:\s*absolute/s)
 assert.doesNotMatch(source, /\.dsh-android-messages\s*\{[^}]*position:\s*fixed/s)
 assert.match(source, /\.dsh-android-island\s*\{[^}]*position:\s*absolute/s)
 assert.doesNotMatch(source, /\.dsh-android-island\s*\{[^}]*position:\s*fixed/s)
-const viewportStart = source.indexOf("className: 'dsh-android-viewport'")
+const viewportStart = mirrorView.indexOf("className: 'dsh-android-viewport'")
 assert.ok(viewportStart > 0, 'viewport container exists')
-const viewportEnd = source.indexOf('const inputModeMenu = inputModeMenuOpen', viewportStart)
+const viewportEnd = mirrorView.indexOf('const inputModeMenu = inputModeMenuOpen', viewportStart)
 assert.ok(viewportEnd > viewportStart, 'viewport container block end exists')
-const viewportBlock = source.slice(viewportStart, viewportEnd)
+const viewportBlock = mirrorView.slice(viewportStart, viewportEnd)
 assert.ok(viewportBlock.includes('messageLayer,'), 'message stack is rendered inside the viewport container')
 assert.ok(viewportBlock.includes('recordingIsland,'), 'recording island is rendered inside the viewport container')
 assert.ok(viewportBlock.includes('dsh-android-panel-inputbar'), 'input bar overlays inside the viewport container')

@@ -3,6 +3,7 @@
 ## 环境
 
 - Node 22.19+ / 24（与 DSH 一致）
+- 首次开发先运行 `npm install`（只安装 esbuild 等开发依赖，不进入浏览器运行时）
 - `adb` 必须配置在**运行 Node/DSH 的进程**的环境变量中（`PATH` 中，不是只需交互终端可用；
   systemd、容器等按自身环境配置），或在启动前设置 `DSH_ANDROID_ADB` 指向绝对路径；
   `config.json` 里的 `adbPath` 目前不会替换主 adb 客户端；宿主用户能访问 USB 设备节点
@@ -14,7 +15,10 @@
 
 | 路径 | 说明 |
 |---|---|
+| `src/client/` | Web 客户端源码；按平台工具、UI/键盘/窗口、mirror 控制器与视图模块组织 |
 | `plugin/` | 运行时代码，改动会被下一次插件重载读取 |
+| `plugin/client.js` | 由 `npm run build:client` 生成的浏览器入口；不要手工编辑 |
+| `tools/build-client.mjs` | 用 esbuild 把 `src/client/` 打包并包进 DSH loader factory |
 | `tools/` | 开发冒烟脚本，不属于运行时，不会被安装 |
 | `docs/` | 设计文档 |
 
@@ -28,7 +32,9 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 ```
 
 重载会重新 import 模块；Host 路由、工具、skill 都会重新注册。
-**Client 侧（`client.js`）改动需要浏览器强制刷新**（`Ctrl+F5`）才会生效。
+**Client 侧改动流程**：编辑 `src/client/` → `npm run build:client` → 浏览器强制刷新
+（`Ctrl+F5`）。`npm run check:client` 会检查 `plugin/client.js` 是否与源码同步；
+`plugin/client.js` 是生成产物，不要直接修改。
 
 只有替换整个已安装包、或改动 profile 的 bundle 列表时才需要重启 dsh web。
 
@@ -41,7 +47,9 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 
 node tools/smoke.mjs        # status + 截图 + UI dump（dump 不可用时记录跳过，不算失败）
-node tools/validate.mjs     # 11 个工具的 schema/定义校验
+node tools/client-loader-test.mjs # Client loader factory/React external/slot/样式注入契约
+node tools/client-modules-test.mjs # 媒体、键盘布局、输入能力等纯客户端模块测试
+node tools/validate.mjs     # 14 个工具的 schema/定义校验
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
 node tools/notice-test.mjs  # 消息文案精简、镜像画面内消息与灵动岛接线离线测试
 node tools/panel-size-test.mjs # 面板面积尺寸、拖拽投影、持久化与旧缩放迁移离线测试
@@ -122,8 +130,8 @@ cat ~/.dsh/android-control/state.json
 2. `git switch main && git merge --squash feat/<topic>`；
 3. 用一条汇总提交把整个分支压成一个 commit（信息写清功能、影响面、验证方式）；
 4. 需要发布时，再加一个发布提交：同时更新根 `package.json` 和 `plugin/package.json`
-   的 `version`、同步 `plugin/client.js` 顶部的 `CLIENT_VERSION`
-   （`tools/validate.mjs` 会校验三者一致）、
+   的 `version`、运行 `npm run build:client`
+   （`CLIENT_VERSION` 和图标由构建注入，`tools/validate.mjs` 会校验生成产物与清单一致）、
    更新 `README.md` 的“当前版本”、
    由发布 agent 把 `CHANGELOG.md` 的 `## [未发布]` 改为 `## [X.Y.Z] - YYYY-MM-DD`
    （并在顶部新建 `## [未发布]`）；
@@ -142,7 +150,8 @@ git switch main
 git merge --squash feat/panel-drag
 git commit -m "feat(panel): draggable mirror panel"
 # 发布
-$EDITOR package.json plugin/package.json plugin/client.js README.md CHANGELOG.md
+$EDITOR package.json plugin/package.json README.md CHANGELOG.md
+npm run build:client
 node tools/validate.mjs
 npm publish --dry-run
 git commit -am "chore(release): v0.7.0"
@@ -158,7 +167,7 @@ git branch -d feat/panel-drag
 
 ### 校验与提交范围
 
-- 提交前跑：`node tools/validate.mjs`，以及至少一次 `node tools/smoke.mjs`
+- 提交前跑：`npm run check:client`、`node tools/validate.mjs`、相关离线测试，以及至少一次 `node tools/smoke.mjs`
 - 不提交：`node_modules/`、`shots/`、`state-*`、日志（见 `.gitignore`）
 
 ## 发布到 profile

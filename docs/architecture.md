@@ -10,8 +10,14 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 ├── lib/files.js         文件传输引擎：根目录校验、按设备队列、原子推拉
 ├── lib/file-routes.js   面板文件接口：列表 / 上传 / 下载（流式）
 ├── lib/live.js          MirrorHub：共享采集循环 + JPEG 编码 + 广播
-└── client.js            Web 面板（shell.overlay）
+└── client.js            Web 面板入口（由 src/client/ 构建，shell.overlay）
 ```
+
+Client 源码在 `src/client/`：`platform/` 放几何、存储、HTTP、媒体等纯工具；
+`mirror/` 放 AndroidMirror 的会话控制器、hooks 与渲染视图；`keyboard/`、`windows/`、
+`ui/` 放虚拟键盘、浮动窗口和共享 UI 原语；`styles/panel.css` 在构建时注入。
+`tools/build-client.mjs` 用 esbuild 打出单一 bundle，并包进 DSH loader 的懒加载
+factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行时被单独加载。
 
 ## 连接管理
 
@@ -111,8 +117,8 @@ plugin/index.js          apply()：注册工具、skill、提示词、镜像路�
 - `GET /android/version`：只读版本接口（`GET`/`HEAD`，其他方法 405），返回
   `{ name: 'dsh-android-control', version }`，`version` 来自当前 Host 加载的
   `plugin/package.json`；不调用 `controller.resolve()`、不依赖手机连接，供面板版本
-  tooltip 显示 Host 版本（Client 版本是 `client.js` 内嵌的 `CLIENT_VERSION`，由
-  `tools/validate.mjs` 校验与 `package.json` 一致）。
+  tooltip 显示 Host 版本（Client 版本由构建从 `plugin/package.json` 注入
+  `CLIENT_VERSION`，由 `tools/validate.mjs` 校验生成产物与清单一致）。
 - `GET/POST /android/stay-awake`：读取/切换开发者选项「充电时屏幕不休眠」
   （`Settings.Global.STAY_ON_WHILE_PLUGGED_IN`）；`GET /android/info` 也返回实时读取的
   `stayAwake`，供面板在连接、切换设备或展开详细信息时同步。写操作先 `settings put
@@ -182,7 +188,7 @@ Host 再乘 `deviceWidth-1` / `deviceHeight-1`。这样不依赖帧的编码尺�
   fixed 弹层/输入模式菜单；聚焦后方向键每次移动 16px；不参与面积/锚定计算。拖拽结束、
   blur、收起或离开就绪态时复位 `dragBarDragging/dragBarDragRef`。
 - 图标以 data URL 内联，避免额外请求；插件清单图标用 `icon.webp`。
-- 样式集中在 `client.js` 的 `PANEL_CSS`（`dsh-android-*` 类），语义 token 优先取
+- 样式集中在 `src/client/styles/panel.css`（`dsh-android-*` 类，构建时注入），语义 token 优先取
   DSH 宿主 `--dsw-*` 变量（深色值兜底），因此面板跟随宿主日/夜主题与字体；
   控件原语为 `Button` / `IconButton` / `Card` / `BrandIcon`，图标路径集中在
   `UI_ICON_SHAPES`（`UiIcon`）。`tools/validate.mjs` 会校验内联 `ICON_DATA_URL`
@@ -584,7 +590,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   order 90）。AndroidMirror 仍持有全部输入状态，通过模块级 `keyboardUi` 桥发布
   状态和动作；`InputBarView` 根据 `keyboardOpen` 在镜像面板与键盘窗口之间互斥渲染，
   同一份输入会话/草稿随之迁移。点击手机输入框仍只走 `openInputBar`，不会打开键盘窗口。
-- 布局数据在 `client.js`：104 键（含 17 键数字小键盘，共 104 键）与 84 键（75% 紧凑
+- 布局数据在 `src/client/keyboard/layouts.js`：104 键（含 17 键数字小键盘，共 104 键）与 84 键（75% 紧凑
   ANSI，共 84 键），默认 104；标题栏切换写入
   `dsh-android-control-keyboard-layout`，窗口位置写入
   `dsh-android-control-keyboard-pos`，开合状态不持久化。
@@ -603,7 +609,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   原 IME 并切换；`restore-adb-keyboard` 仅在当前仍为 ADBKeyboard 且有保存值时切回，
   如果用户手动改了输入法则不覆盖。备份保存在 Host 进程内（按 adb 序列号），
   插件在键盘窗口打开期间重载会丢失备份。
-- **捕获模式（P1）**：`client.js` 的 `CAPTURE_KEY_MAP` 将 `KeyboardEvent.code` 映射为
+- **捕获模式（P1）**：`src/client/keyboard/AndroidKeyboard.js` 的 `CAPTURE_KEY_MAP` 将 `KeyboardEvent.code` 映射为
   Android keycode（US ANSI 物理位置；小键盘按 NumLock 选择数字或导航键，NumpadAdd/Multiply
   强制带 shift）；捕获期间在 `window` 捕获阶段监听 `keydown`/`keyup`，`preventDefault` +
   `stopImmediatePropagation`，修饰键只更新状态并合成到非修饰键的 metaState（CapsLock 与
@@ -692,7 +698,7 @@ App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突�
   `ops.release()` 补发抬起事件，避免手机手指卡住。连接还记录本连接成功按下的鼠标按钮
   （down 结果不确定时也计入），关闭/出错时在 input lane 调用 `ops.mouse({ action: 'release' })`
   抬起全部鼠标按键；down 在途期间断开则在其返回到达后立即补发。
-- **客户端接入（P3）**：`client.js` 模块级 `panelChannel` 维护页面内唯一连接：
+- **客户端接入（P3）**：`src/client/platform/http.js` 的 `panelChannel` 维护页面内唯一连接：
   AndroidMirror 面板打开与虚拟键盘窗口打开各 retain 一次，全部关闭时 release 并断开；
   请求带递增 `id` 关联响应，60 s 超时；断开后 300 ms 起指数退避重连（上限 5 s）。
   `requestPanelOp()` 在通道打开时走 WebSocket，否则直接走对应的原 HTTP 路由；帧已发出

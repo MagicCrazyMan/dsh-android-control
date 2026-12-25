@@ -1,19 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import * as r from '../src/client/platform/geometry.js'
+import { readClientSource } from './client-source.mjs'
 
-// plugin/client.js is a browser single file. Load the real factory in a VM and
-// expose the pure rail geometry/order helpers for testing, without a browser.
-const source = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const marker = "    return {\n      inject: ['slots'],"
-assert.ok(source.includes(marker), 'factory return marker not found')
-const instrumented = source.replace(marker, [
-  '    globalThis.__dshAndroidRail = {',
-  '      RAIL_ORDER, SIDEBAR_REACH, SIDEBAR_SLIDE, SIDEBAR_HOVER_SLIDE, SIDEBAR_PADDING, SIDEBAR_BUTTON_SIZE, SIDEBAR_WIDTH, SIDEBAR_HIDDEN_RATIO, SIDEBAR_BASE_OFFSET,',
-  '      clampPanelPosition, railPopoverPosition, anchorFromPanel,',
-  '    }',
-  marker.slice('    '.length),
-].join('\n'))
+// Geometry helpers are imported directly; source checks cover the rendered
+// rail markup and the stylesheet contract.
+const source = readClientSource()
 
 const styleProps = new Map()
 const root = {
@@ -28,27 +19,9 @@ const root = {
 const fakeWindow = {
   innerWidth: 1280,
   innerHeight: 800,
-  __ModuleLoader__: { load(def) { fakeWindow.loaded = def } },
 }
-const sandbox = {
-  window: fakeWindow,
-  document: { documentElement: root },
-  navigator: {},
-  console,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-vm.runInContext(instrumented, sandbox, { filename: 'plugin/client.js' })
-assert.ok(fakeWindow.loaded, 'client must register with the module loader')
-const fakeReact = new Proxy(
-  { createElement: () => null },
-  { get: (target, key) => target[key] ?? (() => {}) },
-)
-fakeWindow.loaded.factory((name) => {
-  assert.equal(name, 'react')
-  return fakeReact
-})
-const r = sandbox.__dshAndroidRail
+globalThis.window = fakeWindow
+globalThis.document = { documentElement: root }
 const plain = value => JSON.parse(JSON.stringify(value))
 
 // The expanded rail keeps the design's exact top-to-bottom action order.

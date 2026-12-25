@@ -48,7 +48,7 @@ assert.equal(rootPackageJson.exports['./locale/*.json'], './plugin/locale/*.json
 assert.equal(rootPackageJson.exports['./icon'], './plugin/icon.webp')
 console.log('validated root package.json facade matches plugin/package.json')
 
-const clientVersion = clientSource.match(/const CLIENT_VERSION = '([^']+)'/)?.[1]
+const clientVersion = clientSource.match(/var CLIENT_VERSION = "([^"]+)"/)?.[1]
 assert.ok(clientVersion, 'plugin/client.js must declare CLIENT_VERSION')
 assert.equal(
   clientVersion,
@@ -59,7 +59,7 @@ console.log('validated client version:', clientVersion)
 
 // The panel cannot fetch its own artwork, so client.js embeds the packaged
 // icon.webp as a data URL. Keep the two byte-identical.
-const clientIconData = clientSource.match(/const ICON_DATA_URL = 'data:image\/webp;base64,([A-Za-z0-9+/=]+)'/)?.[1]
+const clientIconData = clientSource.match(/var ICON_DATA_URL = "data:image\/webp;base64,([A-Za-z0-9+/=]+)"/)?.[1]
 assert.ok(clientIconData, 'plugin/client.js must declare ICON_DATA_URL')
 const embeddedIcon = Buffer.from(clientIconData, 'base64')
 const packagedIcon = readFileSync(new URL('../plugin/icon.webp', import.meta.url))
@@ -75,8 +75,9 @@ console.log('validated helper icon matches plugin/icon.webp')
 // Windows Desktop marks the top caption row as a window-drag region. Keep the
 // floating geometry aware of the host-provided caption height so plugin
 // surfaces are confined below it instead of becoming unclickable drag area.
+const geometrySource = readFileSync(new URL('../src/client/platform/geometry.js', import.meta.url), 'utf8')
 assert.match(
-  clientSource,
+  geometrySource,
   /function windowsCaptionInset\(\)[^{]*\{[\s\S]*?data-windows-titlebar[\s\S]*?--dsh-windows-titlebar-height/,
   'floating geometry must read the Windows caption inset from DSH',
 )

@@ -1,21 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import {
+  clampPosition,
+  detailsDefaultPosition,
+  floatingPosition,
+  panelRectForAnchor,
+  windowsCaptionInset,
+} from '../src/client/platform/geometry.js'
 
-// plugin/client.js is a browser single file that registers its factory through
-// the module loader, so the geometry helpers are not module exports. Load the
-// real source in a VM, expose only those closures on the test global, and feed
-// them fake DSH root markers / viewport sizes. This exercises the shipped code
-// paths without a browser or a live DSH install.
-const source = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const marker = "    return {\n      inject: ['slots'],"
-assert.ok(source.includes(marker), 'factory return marker not found')
-const instrumented = source.replace(marker, [
-  '    globalThis.__dshAndroidGeometry = {',
-  '      windowsCaptionInset, clampPosition, panelRectForAnchor, floatingPosition, detailsDefaultPosition,',
-  '    }',
-  marker.slice('    '.length),
-].join('\n'))
+// Exercise the geometry module directly with fake DSH root markers and
+// viewport sizes, without a browser or a live DSH install.
 
 const styleProps = new Map()
 const root = {
@@ -30,25 +23,10 @@ const root = {
 const fakeWindow = {
   innerWidth: 1282,
   innerHeight: 821,
-  __ModuleLoader__: { load(def) { fakeWindow.loaded = def } },
 }
-const sandbox = {
-  window: fakeWindow,
-  document: { documentElement: root },
-  navigator: {},
-  globalThis: null,
-  console,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-vm.runInContext(instrumented, sandbox, { filename: 'plugin/client.js' })
-assert.ok(fakeWindow.loaded, 'client must call the module loader')
-const fakeReact = new Proxy({ createElement: () => null }, { get: (target, key) => target[key] ?? (() => {}) })
-fakeWindow.loaded.factory((name) => {
-  assert.equal(name, 'react')
-  return fakeReact
-})
-const g = sandbox.__dshAndroidGeometry
+globalThis.window = fakeWindow
+globalThis.document = { documentElement: root }
+const g = { windowsCaptionInset, clampPosition, panelRectForAnchor, floatingPosition, detailsDefaultPosition }
 const plain = value => JSON.parse(JSON.stringify(value))
 
 // Browser/macOS geometry: unchanged, 8px viewport margin.

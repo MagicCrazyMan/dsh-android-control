@@ -1,24 +1,23 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import vm from 'node:vm'
+import {
+  clampMirrorWidth,
+  clearLegacyZoom,
+  fitMirrorSize,
+  mirrorAreaForWidth,
+  mirrorWidthFromDrag,
+  readLegacyZoom,
+  readStoredPanelArea,
+  storePanelArea,
+} from '../src/client/platform/geometry.js'
+import { readClientSource } from './client-source.mjs'
 
-// plugin/client.js is a browser single file. Load the real factory in a VM and
-// expose only the pure panel geometry and persistence helpers for testing.
-const source = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-const marker = "    return {\n      inject: ['slots'],"
-assert.ok(source.includes(marker), 'factory return marker not found')
-const instrumented = source.replace(marker, [
-  '    globalThis.__dshAndroidPanelSize = {',
-  '      fitMirrorSize, clampMirrorWidth, mirrorAreaForWidth, mirrorWidthFromDrag,',
-  '      readStoredPanelArea, storePanelArea, readLegacyZoom, clearLegacyZoom,',
-  '    }',
-  marker.slice('    '.length),
-].join('\n'))
+// Geometry and persistence helpers are browser-safe modules; only the storage
+// wrappers need a fake window at call time.
+const source = readClientSource()
 
 const values = new Map()
 let storageBroken = false
 const fakeWindow = {
-  __ModuleLoader__: { load(def) { fakeWindow.loaded = def } },
   localStorage: {
     getItem(key) {
       if (storageBroken) throw new Error('storage disabled')
@@ -34,35 +33,7 @@ const fakeWindow = {
     },
   },
 }
-const sandbox = {
-  window: fakeWindow,
-  document: { documentElement: { style: { setProperty() {}, getPropertyValue() { return '' } } } },
-  navigator: {},
-  console,
-}
-sandbox.globalThis = sandbox
-vm.createContext(sandbox)
-vm.runInContext(instrumented, sandbox, { filename: 'plugin/client.js' })
-assert.ok(fakeWindow.loaded, 'client must register with the module loader')
-const fakeReact = new Proxy(
-  { createElement: () => null },
-  { get: (target, key) => target[key] ?? (() => {}) },
-)
-fakeWindow.loaded.factory((name) => {
-  assert.equal(name, 'react')
-  return fakeReact
-})
-
-const {
-  fitMirrorSize,
-  clampMirrorWidth,
-  mirrorAreaForWidth,
-  mirrorWidthFromDrag,
-  readStoredPanelArea,
-  storePanelArea,
-  readLegacyZoom,
-  clearLegacyZoom,
-} = sandbox.__dshAndroidPanelSize
+globalThis.window = fakeWindow
 
 const close = (actual, expected, tolerance = 1e-6) => {
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} != ${expected}`)
