@@ -88,6 +88,24 @@ assert.deepEqual(
   { left: 1280 - 1200 - 8, top: 100 },
   'an oversized popover is clamped inside the right viewport edge',
 )
+// Clipboard shortcut flyout: two stacked 32px buttons centered on the hovered
+// rail button, left of it by default, flipped/clamped when cramped.
+assert.equal(r.RAIL_FLYOUT_WIDTH, 32)
+assert.equal(r.RAIL_FLYOUT_HEIGHT, 70)
+assert.deepEqual(
+  plain(r.railFlyoutPosition({ left: 1000, right: 1032, top: 200, bottom: 232 }, 32, 70)),
+  { left: 1000 - 32 - 6, top: 216 - 35 },
+)
+assert.deepEqual(
+  plain(r.railFlyoutPosition({ left: 20, right: 52, top: 760, bottom: 792 })),
+  { left: 52 + 6, top: 800 - 70 - 8 },
+  'cramped left flips right and the bottom is clamped',
+)
+assert.deepEqual(
+  plain(r.railFlyoutPosition({ left: 1000, right: 1032, top: 0, bottom: 32 }, 32, 70)),
+  { left: 1000 - 32 - 6, top: 48 },
+  'flyout top respects the Windows caption inset',
+)
 
 // Collapsing the panel derives the FAB anchor from the full footprint, so the
 // rail overhang cannot push the button off-screen.
@@ -146,6 +164,35 @@ const activeRule = source.slice(
 assert.match(activeRule, /background:\s*color-mix\(in srgb, var\(--ac-accent\) 18%, var\(--ac-surface\)\)/)
 assert.ok(!activeRule.includes('var(--ac-accent-soft)'), 'active rail button must not use a transparent accent tint')
 assert.match(activeRule, /\.dsh-android-railbtn\.is-active:hover:not\(:disabled\)/)
+// Clipboard rail shortcut flyout wiring and styling.
+assert.ok(source.includes('dsh-android-clipboard-flyout'))
+assert.ok(source.includes("ariaLabel: '手机同步到浏览器'"))
+assert.ok(source.includes("ariaLabel: '浏览器同步到手机'"))
+assert.ok(source.includes('useClipboardShortcuts'))
+assert.ok(source.includes("name: 'download'"))
+assert.ok(source.includes("name: 'upload'"))
+assert.ok(source.includes('CLIPBOARD_FLYOUT_EXIT_MS'))
+assert.ok(source.includes('closing: !clipboardFlyoutOpen'))
+assert.ok(source.includes("className: `dsh-android-clipboard-flyout${closing === true ? ' is-closing' : ''}`"))
+const clipboardFlyoutCss = source.slice(
+  source.indexOf('.dsh-android-clipboard-flyout {'),
+  source.indexOf('.dsh-android-panel-inputbar {'),
+)
+assert.match(clipboardFlyoutCss, /position:\s*fixed/)
+assert.match(clipboardFlyoutCss, /flex-direction:\s*column/)
+assert.match(clipboardFlyoutCss, /gap:\s*6px/)
+assert.match(clipboardFlyoutCss, /width:\s*32px/)
+assert.match(clipboardFlyoutCss, /border-radius:\s*50%/)
+assert.match(clipboardFlyoutCss, /animation:\s*dsh-android-flyout-in/)
+assert.match(
+  clipboardFlyoutCss,
+  /\.dsh-android-clipboard-flyout\.is-closing\s*\{[^}]*animation:\s*dsh-android-flyout-out[^}]*pointer-events:\s*none/s,
+)
+assert.match(clipboardFlyoutCss, /@keyframes dsh-android-flyout-out/)
+assert.match(
+  source,
+  /\.dsh-android-clipboard-flyout\.is-closing\s*\{\s*animation:\s*none;\s*\}/,
+)
 // Top-center floating drag bar: hidden above the top edge, slides down on
 // hover / focus-visible / active drag, and is wired to pointer + keyboard move.
 const dragCss = source.slice(

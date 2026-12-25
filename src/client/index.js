@@ -12,6 +12,7 @@ import { LIVE_MOVE_INTERVAL_MS, MODE, VIEW, WEB_AUDIO, WEB_CODECS, WHEEL_COALESC
 import { ClipboardSyncController, clipboardAutoSupport, digestClipboardText, prepareAutoClipboardAccess } from './clipboard/ClipboardSyncController.js'
 import { AndroidKeyboard } from './keyboard/AndroidKeyboard.js'
 import { renderMirrorView } from './mirror/MirrorView.js'
+import { useClipboardShortcuts } from './mirror/useClipboardShortcuts.js'
 import { startMjpegSession } from './mirror/mjpegSession.js'
 import { useInputSync } from './mirror/useInputSync.js'
 import { useMirrorWindows } from './mirror/useMirrorWindows.js'
@@ -154,6 +155,8 @@ function AndroidMirror() {
   const aboutPopupRef = React.useRef(null)
   const deviceButtonRef = React.useRef(null)
   const devicePopupRef = React.useRef(null)
+  const clipboardButtonRef = React.useRef(null)
+  const clipboardFlyoutRef = React.useRef(null)
   const buttonDragRef = React.useRef(null)
   const panelDragRef = React.useRef(null)
   const panelResizeRef = React.useRef(null)
@@ -166,6 +169,20 @@ function AndroidMirror() {
   const inputModeSuppressClickRef = React.useRef(false)
   const inputModeMenuRef = React.useRef(null)
   const pointerKindRef = React.useRef(null)
+  const {
+    clipboardFlyoutBox,
+    clipboardFlyoutOpen,
+    closeClipboardFlyout,
+    clipboardShortcutButtonHandlers,
+    clipboardFlyoutHandlers,
+  } = useClipboardShortcuts({
+    open,
+    mode,
+    sidebarExpanded,
+    panelRef,
+    clipboardButtonRef,
+    clipboardFlyoutRef,
+  })
   /** Active synthetic mouse press: { pointerId, buttons:Set, ... }. */
   const mouseRef = React.useRef(null)
   /** Coalescing state for button-less hover moves. */
@@ -1546,6 +1563,8 @@ function AndroidMirror() {
     detailsOpen,
     filesOpen,
     clipboardOpen,
+    clipboardFlyoutBox,
+    clipboardFlyoutOpen,
     silentClipboardOn,
     inputOpen,
     inputValue,
@@ -1585,6 +1604,8 @@ function AndroidMirror() {
     aboutPopupRef,
     deviceButtonRef,
     devicePopupRef,
+    clipboardButtonRef,
+    clipboardFlyoutRef,
     buttonDragRef,
     panelDragRef,
     inputModeWrapRef,
@@ -1660,6 +1681,9 @@ function AndroidMirror() {
     railPointerMove,
     railPointerUp,
     railPopoverBoxFor,
+    clipboardShortcutButtonHandlers,
+    clipboardFlyoutHandlers,
+    closeClipboardFlyout,
     resetPanelSize,
   })
 

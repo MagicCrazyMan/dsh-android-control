@@ -853,8 +853,11 @@ window.__ModuleLoader__.load({
       var SIDEBAR_PADDING = 6;
       var SIDEBAR_SLIDE = SIDEBAR_HOVER_SLIDE + SIDEBAR_PADDING;
       var SIDEBAR_REACH = SIDEBAR_BUTTON_SIZE + SIDEBAR_PADDING;
+      var SIDEBAR_GAP = 6;
       var SIDEBAR_WIDTH = SIDEBAR_BUTTON_SIZE / 2 + SIDEBAR_REACH + 2;
       var RAIL_POPOVER_GAP = 6;
+      var RAIL_FLYOUT_WIDTH = SIDEBAR_BUTTON_SIZE;
+      var RAIL_FLYOUT_HEIGHT = SIDEBAR_BUTTON_SIZE * 2 + SIDEBAR_GAP;
       var RAIL_ORDER = Object.freeze([
         "about",
         "device",
@@ -1017,6 +1020,22 @@ window.__ModuleLoader__.load({
         return {
           left: Math.min(Math.max(margin, rawLeft), maxLeft),
           top: Math.min(Math.max(minTop, buttonRect.top), maxTop)
+        };
+      }
+      function railFlyoutPosition(buttonRect, width = RAIL_FLYOUT_WIDTH, height = RAIL_FLYOUT_HEIGHT) {
+        const margin = 8;
+        const minTop = windowsCaptionInset() + margin;
+        const safeWidth = Math.max(1, Number(width) || 0);
+        const safeHeight = Math.max(1, Number(height) || 0);
+        const centerY = (Number(buttonRect.top) + Number(buttonRect.bottom)) / 2;
+        const rawTop = centerY - safeHeight / 2;
+        const leftCandidate = buttonRect.left - safeWidth - RAIL_POPOVER_GAP;
+        const rawLeft = leftCandidate >= margin ? leftCandidate : buttonRect.right + RAIL_POPOVER_GAP;
+        const maxLeft = Math.max(margin, window.innerWidth - safeWidth - margin);
+        const maxTop = Math.max(minTop, window.innerHeight - safeHeight - margin);
+        return {
+          left: Math.min(Math.max(margin, rawLeft), maxLeft),
+          top: Math.min(Math.max(minTop, rawTop), maxTop)
         };
       }
       function panelRectForAnchor(anchor, width, height) {
@@ -2662,6 +2681,569 @@ window.__ModuleLoader__.load({
         return view === VIEW.video ? `video|${open ? 1 : 0}|${mode}|${reload}|${codec}` : `image|${open ? 1 : 0}|${mode}|${reload}`;
       }
 
+      // src/client/clipboard/ClipboardManualController.js
+      function emptyClipboardManualState() {
+        return {
+          manualBusy: false,
+          manualNotice: "",
+          pendingCopy: null,
+          manualCopyOpen: false,
+          pasteOpen: false,
+          pasteText: ""
+        };
+      }
+      var ClipboardManualController = class {
+        constructor(deps) {
+          this.deps = deps;
+          this.seq = 0;
+          this.state = emptyClipboardManualState();
+        }
+        _patch(patch) {
+          let changed = false;
+          for (const key of Object.keys(patch)) {
+            if (this.state[key] !== patch[key]) {
+              this.state[key] = patch[key];
+              changed = true;
+            }
+          }
+          if (changed) this.deps.onState?.({ ...this.state });
+        }
+        _notify(result, options) {
+          if (options?.notify === true) this.deps.notify?.(result.notice, result.tone);
+        }
+        _finish(seq, patch, result, options) {
+          if (seq !== this.seq) return null;
+          this._patch({ manualBusy: false, ...patch });
+          if (result.fallback === true) this.deps.openWindow?.();
+          this._notify(result, options);
+          return result;
+        }
+        reset() {
+          this.seq += 1;
+          this._patch(emptyClipboardManualState());
+        }
+        setPasteText(text) {
+          if (typeof text !== "string") return;
+          this._patch({ pasteText: text });
+        }
+        clearManualNotice() {
+          this._patch({ manualNotice: "" });
+        }
+        setManualNotice(text) {
+          if (typeof text !== "string") return;
+          this._patch({ manualNotice: text });
+        }
+        async pullFromPhone(options = {}) {
+          if (this.state.manualBusy) return null;
+          const seq = ++this.seq;
+          this._patch({ manualBusy: true, manualNotice: "" });
+          let text;
+          try {
+            text = await this.deps.readPhone();
+          } catch (error) {
+            const notice2 = `读取失败：${clipboardActionError(error, "无法读取手机剪贴板")}`;
+            return this._finish(seq, { manualNotice: notice2 }, { ok: false, notice: notice2, tone: "error" }, options);
+          }
+          if (seq !== this.seq) return null;
+          if (typeof text !== "string" || text === "") {
+            const notice2 = "手机剪贴板为空或不是纯文本";
+            return this._finish(seq, { manualNotice: notice2 }, { ok: false, notice: notice2, tone: "warning" }, options);
+          }
+          if (this.deps.isApiUsable() === true) {
+            try {
+              await this.deps.writeBrowserText(text);
+              const notice2 = "已同步：手机 → 浏览器";
+              return this._finish(seq, {
+                manualNotice: notice2,
+                pendingCopy: null,
+                manualCopyOpen: false
+              }, { ok: true, notice: notice2, tone: "info" }, options);
+            } catch {
+              if (seq !== this.seq) return null;
+              const notice2 = "已读取手机剪贴板，请点击“再次复制到浏览器”";
+              return this._finish(seq, {
+                manualNotice: notice2,
+                pendingCopy: text,
+                manualCopyOpen: false
+              }, { ok: false, notice: notice2, tone: "warning", fallback: true }, options);
+            }
+          }
+          const notice = "已读取手机剪贴板，请手动复制下方文本";
+          return this._finish(seq, {
+            manualNotice: notice,
+            pendingCopy: text,
+            manualCopyOpen: true
+          }, { ok: false, notice, tone: "warning", fallback: true }, options);
+        }
+        async retryBrowserCopy(options = {}) {
+          const pendingCopy = this.state.pendingCopy;
+          if (pendingCopy === null) return null;
+          if (this.deps.isApiUsable() !== true) {
+            this._patch({ manualCopyOpen: true });
+            return null;
+          }
+          const seq = this.seq;
+          try {
+            await this.deps.writeBrowserText(pendingCopy);
+            if (seq !== this.seq) return null;
+            const notice = "已同步：手机 → 浏览器";
+            this._patch({ pendingCopy: null, manualCopyOpen: false, manualNotice: notice });
+            const result = { ok: true, notice, tone: "info" };
+            this._notify(result, options);
+            return result;
+          } catch {
+            if (seq !== this.seq) return null;
+            const notice = "浏览器仍未允许写入，请手动复制下方文本";
+            this._patch({ manualCopyOpen: true, manualNotice: notice });
+            const result = { ok: false, notice, tone: "warning" };
+            this._notify(result, options);
+            return result;
+          }
+        }
+        async pushToPhone(options = {}) {
+          if (this.state.manualBusy) return null;
+          if (this.deps.isApiUsable() !== true) {
+            const seq2 = ++this.seq;
+            const notice2 = "当前页面不能直接读取剪贴板，请在下方粘贴文本后发送";
+            return this._finish(seq2, {
+              pasteOpen: true,
+              manualNotice: notice2
+            }, { ok: false, notice: notice2, tone: "warning", fallback: true }, options);
+          }
+          const seq = ++this.seq;
+          this._patch({ manualBusy: true, manualNotice: "" });
+          let text;
+          try {
+            text = await this.deps.readBrowserText();
+          } catch {
+            if (seq !== this.seq) return null;
+            const notice2 = "浏览器未允许读取剪贴板，请在下方粘贴文本后发送";
+            return this._finish(seq, {
+              pasteOpen: true,
+              manualNotice: notice2
+            }, { ok: false, notice: notice2, tone: "warning", fallback: true }, options);
+          }
+          if (seq !== this.seq) return null;
+          if (typeof text !== "string" || text === "") {
+            const notice2 = "浏览器剪贴板为空";
+            return this._finish(seq, { manualNotice: notice2 }, { ok: false, notice: notice2, tone: "warning" }, options);
+          }
+          try {
+            await this.deps.writePhone(text);
+          } catch (error) {
+            if (seq !== this.seq) return null;
+            const notice2 = `发送失败：${clipboardActionError(error, "无法写入手机剪贴板")}`;
+            return this._finish(seq, { manualNotice: notice2 }, { ok: false, notice: notice2, tone: "error" }, options);
+          }
+          if (seq !== this.seq) return null;
+          const notice = "已发送到手机剪贴板";
+          return this._finish(seq, {
+            manualNotice: notice,
+            pasteOpen: false,
+            pasteText: ""
+          }, { ok: true, notice, tone: "info" }, options);
+        }
+        async sendPastedText(options = {}) {
+          if (this.state.manualBusy) return null;
+          const text = this.state.pasteText;
+          if (text === "") {
+            const notice2 = "请先粘贴文本";
+            this._patch({ manualNotice: notice2 });
+            return { ok: false, notice: notice2, tone: "warning" };
+          }
+          const seq = ++this.seq;
+          this._patch({ manualBusy: true, manualNotice: "" });
+          try {
+            await this.deps.writePhone(text);
+          } catch (error) {
+            if (seq !== this.seq) return null;
+            const notice2 = `发送失败：${clipboardActionError(error, "无法写入手机剪贴板")}`;
+            return this._finish(seq, { manualNotice: notice2 }, { ok: false, notice: notice2, tone: "error" }, options);
+          }
+          if (seq !== this.seq) return null;
+          const notice = "已发送到手机剪贴板";
+          return this._finish(seq, {
+            manualNotice: notice,
+            pasteOpen: false,
+            pasteText: ""
+          }, { ok: true, notice, tone: "info" }, options);
+        }
+      };
+
+      // src/client/windows/Clipboard.js
+      var CLIPBOARD_POS_KEY = "dsh-android-control-clipboard-pos";
+      var CLIPBOARD_WIDTH = 312;
+      var clipboardUi = {
+        state: {
+          clipboardOpen: false,
+          mode: MODE.loading,
+          deviceLabel: "未连接",
+          serial: null,
+          panelBounds: null,
+          silentOn: false,
+          supported: false,
+          supportReason: "",
+          busy: false,
+          phase: "off",
+          detail: "",
+          lastSyncAt: 0,
+          lastDirection: "",
+          ...emptyClipboardManualState()
+        },
+        actions: {},
+        listeners: /* @__PURE__ */ new Set(),
+        setState(patch) {
+          let changed = false;
+          for (const key of Object.keys(patch)) {
+            if (clipboardUi.state[key] !== patch[key]) {
+              clipboardUi.state[key] = patch[key];
+              changed = true;
+            }
+          }
+          if (changed) {
+            for (const listener of clipboardUi.listeners) listener();
+          }
+        },
+        subscribe(listener) {
+          clipboardUi.listeners.add(listener);
+          return () => {
+            clipboardUi.listeners.delete(listener);
+          };
+        }
+      };
+      function useClipboardUi() {
+        const [, forceRender] = import_react.default.useState(0);
+        import_react.default.useEffect(() => clipboardUi.subscribe(() => forceRender((value) => value + 1)), []);
+        return clipboardUi;
+      }
+      function AndroidClipboard() {
+        const ui = useClipboardUi();
+        const state = ui.state;
+        const actions = ui.actions ?? {};
+        const [position, setPosition] = import_react.default.useState(() => readPosition(CLIPBOARD_POS_KEY));
+        const [, setViewportTick] = import_react.default.useState(0);
+        const windowRef = import_react.default.useRef(null);
+        const dragRef = import_react.default.useRef(null);
+        import_react.default.useEffect(() => {
+          const onResize = () => setViewportTick((value) => value + 1);
+          window.addEventListener("resize", onResize);
+          return () => window.removeEventListener("resize", onResize);
+        }, []);
+        import_react.default.useEffect(() => {
+          if (state.clipboardOpen && state.mode === MODE.ready) return;
+          const resetManual = clipboardUi.actions?.resetManual;
+          if (typeof resetManual === "function") resetManual();
+        }, [state.clipboardOpen, state.mode, state.serial]);
+        if (!state.clipboardOpen || state.mode !== MODE.ready) return null;
+        const width = Math.min(CLIPBOARD_WIDTH, Math.max(240, window.innerWidth - 16));
+        const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds);
+        const sessionReady = typeof state.serial === "string" && state.serial !== "";
+        const apiUsable = clipboardApiUsable();
+        const manualBusy = state.manualBusy;
+        const notice = state.manualNotice;
+        const pendingCopy = state.pendingCopy;
+        const manualCopyOpen = state.manualCopyOpen;
+        const pasteOpen = state.pasteOpen;
+        const pasteText = state.pasteText;
+        const onHeaderPointerDown = (event) => {
+          if (event.button !== void 0 && event.button !== 0) return;
+          const target = event.target;
+          if (target instanceof Element && target.closest("button") !== null) return;
+          const rect = windowRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          dragRef.current = {
+            pointerId: event.pointerId,
+            offsetX: event.clientX - rect.left,
+            offsetY: event.clientY - rect.top,
+            moved: false
+          };
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+          }
+          event.preventDefault();
+        };
+        const onHeaderPointerMove = (event) => {
+          const drag = dragRef.current;
+          if (drag === null || drag.pointerId !== event.pointerId) return;
+          const height = windowRef.current?.offsetHeight ?? 380;
+          const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height);
+          drag.moved = true;
+          setPosition(next);
+        };
+        const onHeaderPointerUp = (event) => {
+          const drag = dragRef.current;
+          if (drag === null || drag.pointerId !== event.pointerId) return;
+          dragRef.current = null;
+          if (drag.moved) {
+            const height = windowRef.current?.offsetHeight ?? 380;
+            const rect = windowRef.current?.getBoundingClientRect();
+            if (rect) storePosition(CLIPBOARD_POS_KEY, clampPosition(rect.left, rect.top, width, height));
+          }
+        };
+        const toggleSilent = async () => {
+          if (state.busy || !state.supported) return;
+          const next = !state.silentOn;
+          if (typeof actions.clearManualNotice === "function") actions.clearManualNotice();
+          try {
+            if (typeof actions.setSilent === "function") await actions.setSilent(next);
+          } catch (error) {
+            if (typeof actions.setManualNotice === "function") {
+              actions.setManualNotice(clipboardActionError(error, next ? "无法启用静默同步" : "无法关闭静默同步"));
+            }
+          }
+        };
+        const phaseTitle = state.phase === "active" ? "静默同步中" : state.phase === "waiting" ? "等待手势" : "自动同步已关闭";
+        const lastDirection = state.lastDirection === "phone-to-browser" ? "手机 → 浏览器" : state.lastDirection === "browser-to-phone" ? "浏览器 → 手机" : "";
+        let lastSync = "";
+        if (state.lastSyncAt > 0) {
+          try {
+            lastSync = new Date(state.lastSyncAt).toLocaleTimeString([], { hour12: false });
+          } catch {
+            lastSync = "";
+          }
+        }
+        return h(
+          Card,
+          {
+            ref: windowRef,
+            role: "dialog",
+            "aria-label": "剪贴板同步",
+            style: {
+              zIndex: Z_INDEX.clipboard,
+              width,
+              ...floatingPosition(effectivePosition, width, 380)
+            }
+          },
+          h(
+            "div",
+            {
+              style: {
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                marginBottom: 4,
+                cursor: "move",
+                touchAction: "none",
+                userSelect: "none"
+              },
+              onPointerDown: onHeaderPointerDown,
+              onPointerMove: onHeaderPointerMove,
+              onPointerUp: onHeaderPointerUp,
+              onPointerCancel: () => {
+                dragRef.current = null;
+              },
+              onLostPointerCapture: () => {
+                dragRef.current = null;
+              }
+            },
+            h("span", { style: { fontWeight: 600, flex: 1 } }, "剪贴板同步"),
+            h(IconButton, {
+              name: "x",
+              title: "关闭剪贴板同步浮窗",
+              ariaLabel: "关闭剪贴板同步浮窗",
+              onClick: () => {
+                if (typeof actions.closeClipboardWindow === "function") actions.closeClipboardWindow();
+              }
+            })
+          ),
+          h(
+            "div",
+            { className: "dsh-android-clipboard-row" },
+            h(
+              "span",
+              null,
+              "静默同步（纯文本）",
+              state.supported ? null : h("span", {
+                className: "dsh-android-clipboard-note",
+                style: { display: "block" }
+              }, state.supportReason || "当前浏览器不支持自动同步")
+            ),
+            h(Button, {
+              variant: "link",
+              active: state.silentOn,
+              label: state.busy ? "…" : state.silentOn ? "开" : "关",
+              title: state.silentOn ? "关闭静默同步（不影响手动同步）" : "开启静默同步（只在页面处于前台且手势有效时运行）",
+              disabled: state.busy || !state.supported,
+              onClick: () => {
+                void toggleSilent();
+              }
+            })
+          ),
+          h(
+            "div",
+            { className: `dsh-android-clipboard-status${state.phase === "active" ? " is-active" : ""}` },
+            h("div", null, phaseTitle),
+            state.detail !== "" ? h("div", null, state.detail) : null,
+            lastSync !== "" ? h("div", null, `最近同步：${lastDirection}${lastSync === "" ? "" : ` · ${lastSync}`}`) : null
+          ),
+          h(
+            "div",
+            { className: "dsh-android-clipboard-note" },
+            "仅在页面处于前台且手势有效时自动同步；手势失效立即暂停，暂停期间的变化不会补同步。开关打开本身不会传输已有内容。"
+          ),
+          h(
+            "div",
+            { className: "dsh-android-clipboard-note" },
+            "只支持纯文本；图片、HTML、文件等格式不会同步。内容不保存、不写入日志。"
+          ),
+          state.supported ? null : h(
+            "div",
+            { className: "dsh-android-clipboard-note dsh-android-warn" },
+            "仍可使用下方的手动复制、粘贴操作。"
+          ),
+          h(
+            "div",
+            { className: "dsh-android-clipboard-section" },
+            h(
+              "div",
+              { className: "dsh-android-clipboard-note", style: { marginTop: 0 } },
+              sessionReady ? `手动同步 · ${state.deviceLabel}` : "手动同步 · 镜像未连接"
+            ),
+            h(
+              "div",
+              { className: "dsh-android-clipboard-actions" },
+              h(Button, {
+                label: "手机 → 浏览器",
+                title: "读取手机剪贴板并写入浏览器剪贴板",
+                disabled: manualBusy || !sessionReady,
+                onClick: () => {
+                  if (typeof actions.pullFromPhone === "function") void actions.pullFromPhone();
+                }
+              }),
+              h(Button, {
+                label: "浏览器 → 手机",
+                title: "读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）",
+                disabled: manualBusy || !sessionReady,
+                onClick: () => {
+                  if (typeof actions.pushToPhone === "function") void actions.pushToPhone();
+                }
+              })
+            ),
+            pendingCopy !== null && !manualCopyOpen ? h(
+              "div",
+              { className: "dsh-android-clipboard-actions" },
+              h(Button, {
+                label: "再次复制到浏览器",
+                className: "is-accent",
+                disabled: manualBusy,
+                onClick: () => {
+                  if (typeof actions.retryBrowserCopy === "function") void actions.retryBrowserCopy();
+                }
+              })
+            ) : null,
+            pendingCopy !== null && manualCopyOpen ? h(
+              "div",
+              null,
+              h("textarea", {
+                className: "dsh-android-input dsh-android-clipboard-textarea",
+                readOnly: true,
+                value: pendingCopy,
+                "aria-label": "待手动复制的剪贴板文本",
+                onFocus: (event) => event.currentTarget.select(),
+                onKeyDown: (event) => event.stopPropagation()
+              }),
+              h(
+                "div",
+                { className: "dsh-android-clipboard-actions" },
+                h(Button, {
+                  label: "重试写入浏览器",
+                  disabled: manualBusy || !apiUsable,
+                  onClick: () => {
+                    if (typeof actions.retryBrowserCopy === "function") void actions.retryBrowserCopy();
+                  }
+                })
+              )
+            ) : null,
+            pasteOpen ? h(
+              "div",
+              null,
+              h("textarea", {
+                className: "dsh-android-input dsh-android-clipboard-textarea",
+                value: pasteText,
+                placeholder: "按 Ctrl+V 粘贴文本，再点击发送",
+                "aria-label": "要发送到手机的剪贴板文本",
+                onChange: (event) => {
+                  if (typeof actions.setPasteText === "function") actions.setPasteText(event.target.value);
+                },
+                onKeyDown: (event) => event.stopPropagation()
+              }),
+              h(
+                "div",
+                { className: "dsh-android-clipboard-actions" },
+                h(Button, {
+                  label: manualBusy ? "发送中…" : "发送到手机",
+                  className: "is-accent",
+                  disabled: manualBusy || pasteText === "",
+                  onClick: () => {
+                    if (typeof actions.sendPastedText === "function") void actions.sendPastedText();
+                  }
+                })
+              )
+            ) : null,
+            notice !== "" ? h("div", { className: "dsh-android-clipboard-note", role: "status" }, notice) : null
+          )
+        );
+      }
+
+      // src/client/windows/ClipboardShortcuts.js
+      var CLIPBOARD_SHORTCUTS_ID = "dsh-android-clipboard-shortcuts";
+      function ClipboardShortcutsFlyout({
+        box,
+        closing,
+        rootRef,
+        onPointerEnter,
+        onPointerLeave,
+        onFocus,
+        onBlur,
+        onKeyDown
+      }) {
+        const ui = useClipboardUi();
+        if (box === null) return null;
+        const state = ui.state;
+        const actions = ui.actions ?? {};
+        const sessionReady = typeof state.serial === "string" && state.serial !== "";
+        const disabled = state.manualBusy === true || !sessionReady;
+        return h("div", {
+          ref: rootRef,
+          id: CLIPBOARD_SHORTCUTS_ID,
+          className: `dsh-android-clipboard-flyout${closing === true ? " is-closing" : ""}`,
+          role: "group",
+          "aria-label": "粘贴板快捷同步",
+          "aria-hidden": closing === true ? "true" : void 0,
+          style: { left: box.left, top: box.top },
+          onPointerEnter,
+          onPointerLeave,
+          onFocus,
+          onBlur,
+          onKeyDown,
+          onContextMenu: (event) => event.preventDefault()
+        }, [
+          h(IconButton, {
+            key: "phone-to-browser",
+            name: "download",
+            title: "手机同步到浏览器（读取手机剪贴板并写入浏览器剪贴板）",
+            ariaLabel: "手机同步到浏览器",
+            className: "dsh-android-clipboard-flyout-btn",
+            disabled,
+            onClick: () => {
+              if (typeof actions.pullFromPhone === "function") void actions.pullFromPhone({ notify: true });
+            }
+          }),
+          h(IconButton, {
+            key: "browser-to-phone",
+            name: "upload",
+            title: "浏览器同步到手机（读取浏览器剪贴板并写入手机剪贴板，不自动粘贴）",
+            ariaLabel: "浏览器同步到手机",
+            className: "dsh-android-clipboard-flyout-btn",
+            disabled,
+            onClick: () => {
+              if (typeof actions.pushToPhone === "function") void actions.pushToPhone({ notify: true });
+            }
+          })
+        ]);
+      }
+
       // src/client/mirror/MirrorView.js
       function renderMirrorView({
         open,
@@ -2698,6 +3280,8 @@ window.__ModuleLoader__.load({
         detailsOpen,
         filesOpen,
         clipboardOpen,
+        clipboardFlyoutBox,
+        clipboardFlyoutOpen,
         silentClipboardOn,
         inputOpen,
         inputValue,
@@ -2737,6 +3321,8 @@ window.__ModuleLoader__.load({
         aboutPopupRef,
         deviceButtonRef,
         devicePopupRef,
+        clipboardButtonRef,
+        clipboardFlyoutRef,
         buttonDragRef,
         panelDragRef,
         inputModeWrapRef,
@@ -2812,6 +3398,9 @@ window.__ModuleLoader__.load({
         railPointerMove,
         railPointerUp,
         railPopoverBoxFor,
+        clipboardShortcutButtonHandlers,
+        clipboardFlyoutHandlers,
+        closeClipboardFlyout,
         resetPanelSize
       }) {
         const messageLayer = notices.length === 0 ? null : h("div", {
@@ -3185,9 +3774,19 @@ window.__ModuleLoader__.load({
             clipboard: railButton({
               key: "clipboard",
               name: "clipboard",
+              buttonRef: clipboardButtonRef,
               active: clipboardOpen || silentClipboardOn,
               title: `${clipboardOpen ? "关闭" : "打开"}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? "；静默同步已开启" : ""}）`,
               ariaLabel: "粘贴板",
+              expanded: clipboardFlyoutOpen,
+              controls: clipboardFlyoutOpen ? CLIPBOARD_SHORTCUTS_ID : void 0,
+              extra: {
+                ...clipboardShortcutButtonHandlers,
+                onPointerDown: (event) => {
+                  railPointerDown(event);
+                  clipboardShortcutButtonHandlers.onPointerDown?.(event);
+                }
+              },
               onClick: toggleClipboardWindow
             }),
             control: railButton({
@@ -3262,6 +3861,7 @@ window.__ModuleLoader__.load({
               role: "group",
               "aria-label": "面板工具",
               onScroll: () => {
+                if (clipboardFlyoutBox !== null) closeClipboardFlyout({ animate: false });
                 if (!aboutOpen && !deviceSwitcherOpen) return;
                 setAboutOpen(false);
                 setAboutBox(null);
@@ -3531,6 +4131,12 @@ window.__ModuleLoader__.load({
               maxHeight: deviceBox.height
             }
           }, renderDeviceOptions("切换设备")) : null;
+          const clipboardShortcuts = clipboardFlyoutBox === null ? null : h(ClipboardShortcutsFlyout, {
+            box: clipboardFlyoutBox,
+            closing: !clipboardFlyoutOpen,
+            rootRef: clipboardFlyoutRef,
+            ...clipboardFlyoutHandlers
+          });
           const panelPositionStyle = panelPosition === null ? {} : (() => {
             const next = clampPanelPosition(panelPosition.x, panelPosition.y, panelWidth, panelClampHeight, railReserve);
             return { left: next.x, top: next.y, right: "auto", bottom: "auto" };
@@ -3544,7 +4150,7 @@ window.__ModuleLoader__.load({
               height: panelHeight,
               ...panelPositionStyle
             }
-          }, rail, viewport, resizeHandle, dragHandle, inputModeMenu, aboutPopover, devicePopover);
+          }, rail, viewport, resizeHandle, dragHandle, inputModeMenu, aboutPopover, devicePopover, clipboardShortcuts);
         }
         return h(
           Card,
@@ -3678,6 +4284,243 @@ window.__ModuleLoader__.load({
             })
           ) : null
         );
+      }
+
+      // src/client/mirror/useClipboardShortcuts.js
+      var CLIPBOARD_FLYOUT_OPEN_DELAY_MS = 90;
+      var CLIPBOARD_FLYOUT_CLOSE_DELAY_MS = 150;
+      var CLIPBOARD_FLYOUT_EXIT_MS = 160;
+      function useClipboardShortcuts({
+        open,
+        mode,
+        sidebarExpanded,
+        panelRef,
+        clipboardButtonRef,
+        clipboardFlyoutRef
+      }) {
+        const [clipboardFlyoutBox, setClipboardFlyoutBox] = import_react.default.useState(null);
+        const [clipboardFlyoutOpen, setClipboardFlyoutOpen] = import_react.default.useState(false);
+        const openRef = import_react.default.useRef(false);
+        const mountedRef = import_react.default.useRef(false);
+        const openTimerRef = import_react.default.useRef(null);
+        const closeTimerRef = import_react.default.useRef(null);
+        const unmountTimerRef = import_react.default.useRef(null);
+        const suppressNextFocusOpenRef = import_react.default.useRef(false);
+        const readyRef = import_react.default.useRef(false);
+        const sidebarExpandedRef = import_react.default.useRef(sidebarExpanded);
+        readyRef.current = open && mode === MODE.ready;
+        sidebarExpandedRef.current = sidebarExpanded;
+        const clearOpenTimer = import_react.default.useCallback(() => {
+          if (openTimerRef.current !== null) {
+            window.clearTimeout(openTimerRef.current);
+            openTimerRef.current = null;
+          }
+        }, []);
+        const clearCloseTimer = import_react.default.useCallback(() => {
+          if (closeTimerRef.current !== null) {
+            window.clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+          }
+        }, []);
+        const clearUnmountTimer = import_react.default.useCallback(() => {
+          if (unmountTimerRef.current !== null) {
+            window.clearTimeout(unmountTimerRef.current);
+            unmountTimerRef.current = null;
+          }
+        }, []);
+        const scheduleUnmount = import_react.default.useCallback(() => {
+          clearUnmountTimer();
+          unmountTimerRef.current = window.setTimeout(() => {
+            unmountTimerRef.current = null;
+            mountedRef.current = false;
+            setClipboardFlyoutBox(null);
+          }, CLIPBOARD_FLYOUT_EXIT_MS);
+        }, [clearUnmountTimer]);
+        const closeClipboardFlyout = import_react.default.useCallback((options = {}) => {
+          const animate = options.animate !== false;
+          clearOpenTimer();
+          clearCloseTimer();
+          openRef.current = false;
+          if (!mountedRef.current) {
+            setClipboardFlyoutOpen(false);
+            return;
+          }
+          setClipboardFlyoutOpen(false);
+          if (!animate) {
+            clearUnmountTimer();
+            mountedRef.current = false;
+            setClipboardFlyoutBox(null);
+            return;
+          }
+          if (unmountTimerRef.current === null) scheduleUnmount();
+        }, [clearOpenTimer, clearCloseTimer, clearUnmountTimer, scheduleUnmount]);
+        const computeBox = import_react.default.useCallback(() => {
+          const panel = panelRef.current;
+          const button = clipboardButtonRef.current;
+          if (panel === null || button === null) return null;
+          const panelRect = panel.getBoundingClientRect();
+          const buttonRect = button.getBoundingClientRect();
+          const buttonLeft = panelRect.right + (sidebarExpandedRef.current ? SIDEBAR_PADDING : 0);
+          return railFlyoutPosition({
+            left: buttonLeft,
+            right: buttonLeft + SIDEBAR_BUTTON_SIZE,
+            top: buttonRect.top,
+            bottom: buttonRect.bottom
+          }, RAIL_FLYOUT_WIDTH, RAIL_FLYOUT_HEIGHT);
+        }, [panelRef, clipboardButtonRef]);
+        const showClipboardFlyout = import_react.default.useCallback((immediate = false) => {
+          if (!readyRef.current) return false;
+          clearCloseTimer();
+          clearUnmountTimer();
+          if (openRef.current) return true;
+          clearOpenTimer();
+          const reveal = () => {
+            openTimerRef.current = null;
+            if (!readyRef.current) return;
+            const box = computeBox();
+            if (box === null) {
+              if (mountedRef.current) scheduleUnmount();
+              return;
+            }
+            openRef.current = true;
+            mountedRef.current = true;
+            setClipboardFlyoutBox(box);
+            setClipboardFlyoutOpen(true);
+          };
+          if (immediate === true) reveal();
+          else openTimerRef.current = window.setTimeout(reveal, CLIPBOARD_FLYOUT_OPEN_DELAY_MS);
+          return true;
+        }, [computeBox, clearOpenTimer, clearCloseTimer, clearUnmountTimer, scheduleUnmount]);
+        const scheduleCloseClipboardFlyout = import_react.default.useCallback(() => {
+          clearOpenTimer();
+          if (openRef.current) {
+            if (closeTimerRef.current !== null) return;
+            closeTimerRef.current = window.setTimeout(() => {
+              closeTimerRef.current = null;
+              closeClipboardFlyout({ animate: true });
+            }, CLIPBOARD_FLYOUT_CLOSE_DELAY_MS);
+            return;
+          }
+          if (mountedRef.current && unmountTimerRef.current === null) scheduleUnmount();
+        }, [clearOpenTimer, closeClipboardFlyout, scheduleUnmount]);
+        const cancelCloseClipboardFlyout = import_react.default.useCallback(() => {
+          clearCloseTimer();
+        }, [clearCloseTimer]);
+        const onButtonPointerEnter = import_react.default.useCallback((event) => {
+          if (event.pointerType === "touch") return;
+          showClipboardFlyout(false);
+        }, [showClipboardFlyout]);
+        const onButtonPointerLeave = import_react.default.useCallback((event) => {
+          if (event.pointerType === "touch") return;
+          scheduleCloseClipboardFlyout();
+        }, [scheduleCloseClipboardFlyout]);
+        const onButtonFocus = import_react.default.useCallback((event) => {
+          if (suppressNextFocusOpenRef.current) {
+            suppressNextFocusOpenRef.current = false;
+            return;
+          }
+          if (event.currentTarget?.matches?.(":focus-visible") === true) showClipboardFlyout(true);
+        }, [showClipboardFlyout]);
+        const onButtonBlur = import_react.default.useCallback((event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && clipboardFlyoutRef.current?.contains(next)) return;
+          scheduleCloseClipboardFlyout();
+        }, [clipboardFlyoutRef, scheduleCloseClipboardFlyout]);
+        const focusFirstShortcut = import_react.default.useCallback(() => {
+          const focus = () => {
+            const flyout = clipboardFlyoutRef.current;
+            if (flyout === null) return;
+            const first = flyout.querySelector("button:not(:disabled)");
+            if (first !== null) first.focus();
+          };
+          if (typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(focus);
+          else window.setTimeout(focus, 0);
+        }, [clipboardFlyoutRef]);
+        const onButtonKeyDown = import_react.default.useCallback((event) => {
+          if (event.key !== "ArrowLeft" || event.altKey || event.ctrlKey || event.metaKey) return;
+          event.preventDefault();
+          if (!readyRef.current) return;
+          if (!openRef.current) {
+            showClipboardFlyout(true);
+            focusFirstShortcut();
+            return;
+          }
+          focusFirstShortcut();
+        }, [showClipboardFlyout, focusFirstShortcut]);
+        const onButtonPointerDown = import_react.default.useCallback(() => {
+          closeClipboardFlyout({ animate: false });
+        }, [closeClipboardFlyout]);
+        const onFlyoutPointerEnter = import_react.default.useCallback(() => {
+          cancelCloseClipboardFlyout();
+        }, [cancelCloseClipboardFlyout]);
+        const onFlyoutPointerLeave = import_react.default.useCallback(() => {
+          scheduleCloseClipboardFlyout();
+        }, [scheduleCloseClipboardFlyout]);
+        const onFlyoutFocus = import_react.default.useCallback(() => {
+          cancelCloseClipboardFlyout();
+        }, [cancelCloseClipboardFlyout]);
+        const onFlyoutBlur = import_react.default.useCallback((event) => {
+          const next = event.relatedTarget;
+          if (next instanceof Node && clipboardFlyoutRef.current?.contains(next)) return;
+          if (next instanceof Node && clipboardButtonRef.current?.contains(next)) return;
+          scheduleCloseClipboardFlyout();
+        }, [clipboardFlyoutRef, clipboardButtonRef, scheduleCloseClipboardFlyout]);
+        const onFlyoutKeyDown = import_react.default.useCallback((event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            suppressNextFocusOpenRef.current = true;
+            closeClipboardFlyout({ animate: true });
+            const button = clipboardButtonRef.current;
+            if (button !== null) button.focus();
+            window.setTimeout(() => {
+              suppressNextFocusOpenRef.current = false;
+            }, 0);
+            return;
+          }
+          if (event.key === "ArrowRight") {
+            event.preventDefault();
+            const button = clipboardButtonRef.current;
+            if (button !== null) button.focus();
+          }
+        }, [clipboardButtonRef, closeClipboardFlyout]);
+        import_react.default.useEffect(() => {
+          if (!open || mode !== MODE.ready) closeClipboardFlyout({ animate: false });
+        }, [open, mode, closeClipboardFlyout]);
+        import_react.default.useEffect(() => {
+          closeClipboardFlyout({ animate: false });
+        }, [sidebarExpanded, closeClipboardFlyout]);
+        import_react.default.useEffect(() => {
+          if (clipboardFlyoutBox === null) return void 0;
+          const onResize = () => closeClipboardFlyout({ animate: false });
+          window.addEventListener("resize", onResize);
+          return () => window.removeEventListener("resize", onResize);
+        }, [clipboardFlyoutBox, closeClipboardFlyout]);
+        import_react.default.useEffect(() => () => {
+          if (openTimerRef.current !== null) window.clearTimeout(openTimerRef.current);
+          if (closeTimerRef.current !== null) window.clearTimeout(closeTimerRef.current);
+          if (unmountTimerRef.current !== null) window.clearTimeout(unmountTimerRef.current);
+        }, []);
+        return {
+          clipboardFlyoutBox,
+          clipboardFlyoutOpen,
+          closeClipboardFlyout,
+          clipboardShortcutButtonHandlers: {
+            onPointerEnter: onButtonPointerEnter,
+            onPointerLeave: onButtonPointerLeave,
+            onFocus: onButtonFocus,
+            onBlur: onButtonBlur,
+            onKeyDown: onButtonKeyDown,
+            onPointerDown: onButtonPointerDown
+          },
+          clipboardFlyoutHandlers: {
+            onPointerEnter: onFlyoutPointerEnter,
+            onPointerLeave: onFlyoutPointerLeave,
+            onFocus: onFlyoutFocus,
+            onBlur: onFlyoutBlur,
+            onKeyDown: onFlyoutKeyDown
+          }
+        };
       }
 
       // src/client/mirror/mjpegSession.js
@@ -4311,444 +5154,6 @@ window.__ModuleLoader__.load({
           window.localStorage.setItem(CODEC_STORAGE_KEY, codec);
         } catch {
         }
-      }
-
-      // src/client/windows/Clipboard.js
-      var CLIPBOARD_POS_KEY = "dsh-android-control-clipboard-pos";
-      var CLIPBOARD_WIDTH = 312;
-      var clipboardUi = {
-        state: {
-          clipboardOpen: false,
-          mode: MODE.loading,
-          deviceLabel: "未连接",
-          serial: null,
-          panelBounds: null,
-          silentOn: false,
-          supported: false,
-          supportReason: "",
-          busy: false,
-          phase: "off",
-          detail: "",
-          lastSyncAt: 0,
-          lastDirection: ""
-        },
-        actions: {},
-        listeners: /* @__PURE__ */ new Set(),
-        setState(patch) {
-          let changed = false;
-          for (const key of Object.keys(patch)) {
-            if (clipboardUi.state[key] !== patch[key]) {
-              clipboardUi.state[key] = patch[key];
-              changed = true;
-            }
-          }
-          if (changed) {
-            for (const listener of clipboardUi.listeners) listener();
-          }
-        },
-        subscribe(listener) {
-          clipboardUi.listeners.add(listener);
-          return () => {
-            clipboardUi.listeners.delete(listener);
-          };
-        }
-      };
-      function useClipboardUi() {
-        const [, forceRender] = import_react.default.useState(0);
-        import_react.default.useEffect(() => clipboardUi.subscribe(() => forceRender((value) => value + 1)), []);
-        return clipboardUi;
-      }
-      function AndroidClipboard() {
-        const ui = useClipboardUi();
-        const state = ui.state;
-        const actions = ui.actions ?? {};
-        const [position, setPosition] = import_react.default.useState(() => readPosition(CLIPBOARD_POS_KEY));
-        const [, setViewportTick] = import_react.default.useState(0);
-        const windowRef = import_react.default.useRef(null);
-        const dragRef = import_react.default.useRef(null);
-        const seqRef = import_react.default.useRef(0);
-        const [manualBusy, setManualBusy] = import_react.default.useState(false);
-        const [notice, setNotice] = import_react.default.useState("");
-        const [pendingCopy, setPendingCopy] = import_react.default.useState(null);
-        const [manualCopyOpen, setManualCopyOpen] = import_react.default.useState(false);
-        const [pasteOpen, setPasteOpen] = import_react.default.useState(false);
-        const [pasteText, setPasteText] = import_react.default.useState("");
-        import_react.default.useEffect(() => {
-          const onResize = () => setViewportTick((value) => value + 1);
-          window.addEventListener("resize", onResize);
-          return () => window.removeEventListener("resize", onResize);
-        }, []);
-        import_react.default.useEffect(() => {
-          if (state.clipboardOpen && state.mode === MODE.ready) return;
-          seqRef.current += 1;
-          setManualBusy(false);
-          setNotice("");
-          setPendingCopy(null);
-          setManualCopyOpen(false);
-          setPasteOpen(false);
-          setPasteText("");
-        }, [state.clipboardOpen, state.mode, state.serial]);
-        if (!state.clipboardOpen || state.mode !== MODE.ready) return null;
-        const width = Math.min(CLIPBOARD_WIDTH, Math.max(240, window.innerWidth - 16));
-        const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds);
-        const sessionReady = typeof state.serial === "string" && state.serial !== "";
-        const apiUsable = clipboardApiUsable();
-        const onHeaderPointerDown = (event) => {
-          if (event.button !== void 0 && event.button !== 0) return;
-          const target = event.target;
-          if (target instanceof Element && target.closest("button") !== null) return;
-          const rect = windowRef.current?.getBoundingClientRect();
-          if (!rect) return;
-          dragRef.current = {
-            pointerId: event.pointerId,
-            offsetX: event.clientX - rect.left,
-            offsetY: event.clientY - rect.top,
-            moved: false
-          };
-          try {
-            event.currentTarget.setPointerCapture(event.pointerId);
-          } catch {
-          }
-          event.preventDefault();
-        };
-        const onHeaderPointerMove = (event) => {
-          const drag = dragRef.current;
-          if (drag === null || drag.pointerId !== event.pointerId) return;
-          const height = windowRef.current?.offsetHeight ?? 380;
-          const next = clampPosition(event.clientX - drag.offsetX, event.clientY - drag.offsetY, width, height);
-          drag.moved = true;
-          setPosition(next);
-        };
-        const onHeaderPointerUp = (event) => {
-          const drag = dragRef.current;
-          if (drag === null || drag.pointerId !== event.pointerId) return;
-          dragRef.current = null;
-          if (drag.moved) {
-            const height = windowRef.current?.offsetHeight ?? 380;
-            const rect = windowRef.current?.getBoundingClientRect();
-            if (rect) storePosition(CLIPBOARD_POS_KEY, clampPosition(rect.left, rect.top, width, height));
-          }
-        };
-        const finishManual = (seq, busy, patch) => {
-          if (seq !== seqRef.current) return false;
-          setManualBusy(busy);
-          setNotice(patch.notice ?? "");
-          if (patch.pendingCopy !== void 0) setPendingCopy(patch.pendingCopy);
-          if (patch.manualCopyOpen !== void 0) setManualCopyOpen(patch.manualCopyOpen);
-          if (patch.pasteOpen !== void 0) setPasteOpen(patch.pasteOpen);
-          if (patch.pasteText !== void 0) setPasteText(patch.pasteText);
-          return true;
-        };
-        const toggleSilent = async () => {
-          if (state.busy || !state.supported) return;
-          const next = !state.silentOn;
-          setNotice("");
-          try {
-            if (typeof actions.setSilent === "function") await actions.setSilent(next);
-          } catch (error) {
-            setNotice(clipboardActionError(error, next ? "无法启用静默同步" : "无法关闭静默同步"));
-          }
-        };
-        const pullFromPhone = async () => {
-          if (manualBusy || typeof actions.manualPull !== "function") return;
-          const seq = ++seqRef.current;
-          setManualBusy(true);
-          setNotice("");
-          let text;
-          try {
-            text = await actions.manualPull();
-          } catch (error) {
-            finishManual(seq, false, { notice: `读取失败：${clipboardActionError(error, "无法读取手机剪贴板")}` });
-            return;
-          }
-          if (seq !== seqRef.current) return;
-          if (typeof text !== "string" || text === "") {
-            finishManual(seq, false, { notice: "手机剪贴板为空或不是纯文本" });
-            return;
-          }
-          if (apiUsable) {
-            try {
-              await navigator.clipboard.writeText(text);
-              finishManual(seq, false, {
-                notice: "已同步：手机 → 浏览器",
-                pendingCopy: null,
-                manualCopyOpen: false
-              });
-              return;
-            } catch {
-              if (seq !== seqRef.current) return;
-              finishManual(seq, false, {
-                notice: "已读取手机剪贴板，请点击“再次复制到浏览器”",
-                pendingCopy: text,
-                manualCopyOpen: false
-              });
-              return;
-            }
-          }
-          finishManual(seq, false, {
-            notice: "已读取手机剪贴板，请手动复制下方文本",
-            pendingCopy: text,
-            manualCopyOpen: true
-          });
-        };
-        const retryBrowserCopy = async () => {
-          if (pendingCopy === null) return;
-          if (!apiUsable) {
-            setManualCopyOpen(true);
-            return;
-          }
-          const seq = seqRef.current;
-          try {
-            await navigator.clipboard.writeText(pendingCopy);
-            if (seq !== seqRef.current) return;
-            setPendingCopy(null);
-            setManualCopyOpen(false);
-            setNotice("已同步：手机 → 浏览器");
-          } catch {
-            if (seq !== seqRef.current) return;
-            setManualCopyOpen(true);
-            setNotice("浏览器仍未允许写入，请手动复制下方文本");
-          }
-        };
-        const pushToPhone = async () => {
-          if (manualBusy || typeof actions.manualPush !== "function") return;
-          setNotice("");
-          if (!apiUsable) {
-            setPasteOpen(true);
-            setNotice("当前页面不能直接读取剪贴板，请在下方粘贴文本后发送");
-            return;
-          }
-          const seq = ++seqRef.current;
-          setManualBusy(true);
-          let text;
-          try {
-            text = await navigator.clipboard.readText();
-          } catch {
-            finishManual(seq, false, {
-              notice: "浏览器未允许读取剪贴板，请在下方粘贴文本后发送",
-              pasteOpen: true
-            });
-            return;
-          }
-          if (seq !== seqRef.current) return;
-          if (text === "") {
-            finishManual(seq, false, { notice: "浏览器剪贴板为空" });
-            return;
-          }
-          try {
-            await actions.manualPush(text);
-          } catch (error) {
-            finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, "无法写入手机剪贴板")}` });
-            return;
-          }
-          finishManual(seq, false, { notice: "已发送到手机剪贴板", pasteOpen: false, pasteText: "" });
-        };
-        const sendPastedText = async () => {
-          if (manualBusy || typeof actions.manualPush !== "function") return;
-          if (pasteText === "") {
-            setNotice("请先粘贴文本");
-            return;
-          }
-          const seq = ++seqRef.current;
-          setManualBusy(true);
-          setNotice("");
-          try {
-            await actions.manualPush(pasteText);
-          } catch (error) {
-            finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, "无法写入手机剪贴板")}` });
-            return;
-          }
-          finishManual(seq, false, { notice: "已发送到手机剪贴板", pasteOpen: false, pasteText: "" });
-        };
-        const phaseTitle = state.phase === "active" ? "静默同步中" : state.phase === "waiting" ? "等待手势" : "自动同步已关闭";
-        const lastDirection = state.lastDirection === "phone-to-browser" ? "手机 → 浏览器" : state.lastDirection === "browser-to-phone" ? "浏览器 → 手机" : "";
-        let lastSync = "";
-        if (state.lastSyncAt > 0) {
-          try {
-            lastSync = new Date(state.lastSyncAt).toLocaleTimeString([], { hour12: false });
-          } catch {
-            lastSync = "";
-          }
-        }
-        return h(
-          Card,
-          {
-            ref: windowRef,
-            role: "dialog",
-            "aria-label": "剪贴板同步",
-            style: {
-              zIndex: Z_INDEX.clipboard,
-              width,
-              ...floatingPosition(effectivePosition, width, 380)
-            }
-          },
-          h(
-            "div",
-            {
-              style: {
-                display: "flex",
-                alignItems: "center",
-                gap: 6,
-                marginBottom: 4,
-                cursor: "move",
-                touchAction: "none",
-                userSelect: "none"
-              },
-              onPointerDown: onHeaderPointerDown,
-              onPointerMove: onHeaderPointerMove,
-              onPointerUp: onHeaderPointerUp,
-              onPointerCancel: () => {
-                dragRef.current = null;
-              },
-              onLostPointerCapture: () => {
-                dragRef.current = null;
-              }
-            },
-            h("span", { style: { fontWeight: 600, flex: 1 } }, "剪贴板同步"),
-            h(IconButton, {
-              name: "x",
-              title: "关闭剪贴板同步浮窗",
-              ariaLabel: "关闭剪贴板同步浮窗",
-              onClick: () => {
-                if (typeof actions.closeClipboardWindow === "function") actions.closeClipboardWindow();
-              }
-            })
-          ),
-          h(
-            "div",
-            { className: "dsh-android-clipboard-row" },
-            h(
-              "span",
-              null,
-              "静默同步（纯文本）",
-              state.supported ? null : h("span", {
-                className: "dsh-android-clipboard-note",
-                style: { display: "block" }
-              }, state.supportReason || "当前浏览器不支持自动同步")
-            ),
-            h(Button, {
-              variant: "link",
-              active: state.silentOn,
-              label: state.busy ? "…" : state.silentOn ? "开" : "关",
-              title: state.silentOn ? "关闭静默同步（不影响手动同步）" : "开启静默同步（只在页面处于前台且手势有效时运行）",
-              disabled: state.busy || !state.supported,
-              onClick: () => {
-                void toggleSilent();
-              }
-            })
-          ),
-          h(
-            "div",
-            { className: `dsh-android-clipboard-status${state.phase === "active" ? " is-active" : ""}` },
-            h("div", null, phaseTitle),
-            state.detail !== "" ? h("div", null, state.detail) : null,
-            lastSync !== "" ? h("div", null, `最近同步：${lastDirection}${lastSync === "" ? "" : ` · ${lastSync}`}`) : null
-          ),
-          h(
-            "div",
-            { className: "dsh-android-clipboard-note" },
-            "仅在页面处于前台且手势有效时自动同步；手势失效立即暂停，暂停期间的变化不会补同步。开关打开本身不会传输已有内容。"
-          ),
-          h(
-            "div",
-            { className: "dsh-android-clipboard-note" },
-            "只支持纯文本；图片、HTML、文件等格式不会同步。内容不保存、不写入日志。"
-          ),
-          state.supported ? null : h(
-            "div",
-            { className: "dsh-android-clipboard-note dsh-android-warn" },
-            "仍可使用下方的手动复制、粘贴操作。"
-          ),
-          h(
-            "div",
-            { className: "dsh-android-clipboard-section" },
-            h(
-              "div",
-              { className: "dsh-android-clipboard-note", style: { marginTop: 0 } },
-              sessionReady ? `手动同步 · ${state.deviceLabel}` : "手动同步 · 镜像未连接"
-            ),
-            h(
-              "div",
-              { className: "dsh-android-clipboard-actions" },
-              h(Button, {
-                label: "手机 → 浏览器",
-                title: "读取手机剪贴板并写入浏览器剪贴板",
-                disabled: manualBusy || !sessionReady,
-                onClick: () => {
-                  void pullFromPhone();
-                }
-              }),
-              h(Button, {
-                label: "浏览器 → 手机",
-                title: "读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）",
-                disabled: manualBusy || !sessionReady,
-                onClick: () => {
-                  void pushToPhone();
-                }
-              })
-            ),
-            pendingCopy !== null && !manualCopyOpen ? h(
-              "div",
-              { className: "dsh-android-clipboard-actions" },
-              h(Button, {
-                label: "再次复制到浏览器",
-                className: "is-accent",
-                disabled: manualBusy,
-                onClick: () => {
-                  void retryBrowserCopy();
-                }
-              })
-            ) : null,
-            pendingCopy !== null && manualCopyOpen ? h(
-              "div",
-              null,
-              h("textarea", {
-                className: "dsh-android-input dsh-android-clipboard-textarea",
-                readOnly: true,
-                value: pendingCopy,
-                "aria-label": "待手动复制的剪贴板文本",
-                onFocus: (event) => event.currentTarget.select(),
-                onKeyDown: (event) => event.stopPropagation()
-              }),
-              h(
-                "div",
-                { className: "dsh-android-clipboard-actions" },
-                h(Button, {
-                  label: "重试写入浏览器",
-                  disabled: manualBusy || !apiUsable,
-                  onClick: () => {
-                    void retryBrowserCopy();
-                  }
-                })
-              )
-            ) : null,
-            pasteOpen ? h(
-              "div",
-              null,
-              h("textarea", {
-                className: "dsh-android-input dsh-android-clipboard-textarea",
-                value: pasteText,
-                placeholder: "按 Ctrl+V 粘贴文本，再点击发送",
-                "aria-label": "要发送到手机的剪贴板文本",
-                onChange: (event) => setPasteText(event.target.value),
-                onKeyDown: (event) => event.stopPropagation()
-              }),
-              h(
-                "div",
-                { className: "dsh-android-clipboard-actions" },
-                h(Button, {
-                  label: manualBusy ? "发送中…" : "发送到手机",
-                  className: "is-accent",
-                  disabled: manualBusy || pasteText === "",
-                  onClick: () => {
-                    void sendPastedText();
-                  }
-                })
-              )
-            ) : null,
-            notice !== "" ? h("div", { className: "dsh-android-clipboard-note", role: "status" }, notice) : null
-          )
-        );
       }
 
       // src/client/windows/Details.js
@@ -5850,10 +6255,34 @@ window.__ModuleLoader__.load({
           clipboardUi.setState({ clipboardOpen: false });
           setClipboardOpen(false);
         }, []);
+        const openClipboardWindow = import_react.default.useCallback(() => {
+          clipboardUi.setState({ clipboardOpen: true });
+          setClipboardOpen(true);
+        }, []);
         const toggleClipboardWindow = import_react.default.useCallback(() => {
           if (clipboardOpen) closeClipboardWindow();
-          else setClipboardOpen(true);
-        }, [clipboardOpen, closeClipboardWindow]);
+          else openClipboardWindow();
+        }, [clipboardOpen, closeClipboardWindow, openClipboardWindow]);
+        const clipboardManualRef = import_react.default.useRef(null);
+        if (clipboardManualRef.current === null) {
+          clipboardManualRef.current = new ClipboardManualController({
+            readPhone: () => clipboardControllerRef.current.manualReadPhone(),
+            writePhone: (text) => clipboardControllerRef.current.manualWritePhone(text),
+            writeBrowserText: (text) => navigator.clipboard.writeText(text),
+            readBrowserText: () => navigator.clipboard.readText(),
+            isApiUsable: clipboardApiUsable,
+            openWindow: openClipboardWindow,
+            notify: (message, tone) => setStatus(message, tone),
+            onState: (state) => clipboardUi.setState(state)
+          });
+        }
+        const clipboardManualSerialRef = import_react.default.useRef(activeDevice?.serial ?? null);
+        import_react.default.useEffect(() => {
+          const serial = activeDevice?.serial ?? null;
+          const serialChanged = clipboardManualSerialRef.current !== serial;
+          clipboardManualSerialRef.current = serial;
+          if (serialChanged || !clipboardOpen || mode !== MODE.ready) clipboardManualRef.current.reset();
+        }, [clipboardOpen, mode, activeDevice?.serial]);
         const setSilentClipboard = import_react.default.useCallback(async (on) => {
           const controller = clipboardControllerRef.current;
           if (on !== true) {
@@ -5878,11 +6307,6 @@ window.__ModuleLoader__.load({
             clipboardUi.setState({ busy: false });
           }
         }, []);
-        const manualClipboardPull = import_react.default.useCallback(() => clipboardControllerRef.current.manualReadPhone(), []);
-        const manualClipboardPush = import_react.default.useCallback(
-          (text) => clipboardControllerRef.current.manualWritePhone(text),
-          []
-        );
         import_react.default.useEffect(() => {
           keyboardUi.setState({
             keyboardOpen,
@@ -6046,11 +6470,18 @@ window.__ModuleLoader__.load({
         import_react.default.useEffect(() => {
           clipboardUi.actions = {
             closeClipboardWindow,
+            openClipboardWindow,
             setSilent: setSilentClipboard,
-            manualPull: manualClipboardPull,
-            manualPush: manualClipboardPush
+            pullFromPhone: (options) => clipboardManualRef.current.pullFromPhone(options),
+            retryBrowserCopy: (options) => clipboardManualRef.current.retryBrowserCopy(options),
+            pushToPhone: (options) => clipboardManualRef.current.pushToPhone(options),
+            sendPastedText: (options) => clipboardManualRef.current.sendPastedText(options),
+            setPasteText: (text) => clipboardManualRef.current.setPasteText(text),
+            clearManualNotice: () => clipboardManualRef.current.clearManualNotice(),
+            setManualNotice: (text) => clipboardManualRef.current.setManualNotice(text),
+            resetManual: () => clipboardManualRef.current.reset()
           };
-        }, [closeClipboardWindow, setSilentClipboard, manualClipboardPull, manualClipboardPush]);
+        }, [closeClipboardWindow, openClipboardWindow, setSilentClipboard]);
         import_react.default.useEffect(() => {
           if (!open && clipboardOpen) closeClipboardWindow();
         }, [open, clipboardOpen, closeClipboardWindow]);
@@ -8757,7 +9188,7 @@ window.__ModuleLoader__.load({
       }
 
       // client-css-text:/mnt/nvme1t/magiccrazyman/dsh_control_android/src/client/styles/panel.css
-      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island { animation: none; }\n}\n';
+      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of\n   the rail clipboard button. Fixed at the panel root so the scrolling rail\n   cannot clip it; coordinates are clamped in useClipboardShortcuts. */\n.dsh-android-clipboard-flyout {\n  position: fixed;\n  z-index: 9;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n  width: 32px;\n  pointer-events: auto;\n  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout.is-closing {\n  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;\n  pointer-events: none;\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn {\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: 1px;\n}\n@keyframes dsh-android-flyout-in {\n  from { opacity: 0; transform: translateX(6px) scale(0.96); }\n  to { opacity: 1; transform: none; }\n}\n@keyframes dsh-android-flyout-out {\n  from { opacity: 1; transform: none; }\n  to { opacity: 0; transform: translateX(6px) scale(0.96); }\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island,\n  .dsh-android-clipboard-flyout,\n  .dsh-android-clipboard-flyout.is-closing { animation: none; }\n}\n';
 
       // src/client/ui/styles.js
       function ensurePanelStyles() {
@@ -8893,6 +9324,8 @@ window.__ModuleLoader__.load({
         const aboutPopupRef = import_react.default.useRef(null);
         const deviceButtonRef = import_react.default.useRef(null);
         const devicePopupRef = import_react.default.useRef(null);
+        const clipboardButtonRef = import_react.default.useRef(null);
+        const clipboardFlyoutRef = import_react.default.useRef(null);
         const buttonDragRef = import_react.default.useRef(null);
         const panelDragRef = import_react.default.useRef(null);
         const panelResizeRef = import_react.default.useRef(null);
@@ -8905,6 +9338,20 @@ window.__ModuleLoader__.load({
         const inputModeSuppressClickRef = import_react.default.useRef(false);
         const inputModeMenuRef = import_react.default.useRef(null);
         const pointerKindRef = import_react.default.useRef(null);
+        const {
+          clipboardFlyoutBox,
+          clipboardFlyoutOpen,
+          closeClipboardFlyout,
+          clipboardShortcutButtonHandlers,
+          clipboardFlyoutHandlers
+        } = useClipboardShortcuts({
+          open,
+          mode,
+          sidebarExpanded,
+          panelRef,
+          clipboardButtonRef,
+          clipboardFlyoutRef
+        });
         const mouseRef = import_react.default.useRef(null);
         const mouseHoverRef = import_react.default.useRef({ pending: null, timer: null, lastSentAt: 0 });
         const mouseBackendRef = import_react.default.useRef({ state: "idle", mode: null, token: 0 });
@@ -10100,6 +10547,8 @@ window.__ModuleLoader__.load({
           detailsOpen,
           filesOpen,
           clipboardOpen,
+          clipboardFlyoutBox,
+          clipboardFlyoutOpen,
           silentClipboardOn,
           inputOpen,
           inputValue,
@@ -10139,6 +10588,8 @@ window.__ModuleLoader__.load({
           aboutPopupRef,
           deviceButtonRef,
           devicePopupRef,
+          clipboardButtonRef,
+          clipboardFlyoutRef,
           buttonDragRef,
           panelDragRef,
           inputModeWrapRef,
@@ -10214,6 +10665,9 @@ window.__ModuleLoader__.load({
           railPointerMove,
           railPointerUp,
           railPopoverBoxFor,
+          clipboardShortcutButtonHandlers,
+          clipboardFlyoutHandlers,
+          closeClipboardFlyout,
           resetPanelSize
         });
       }

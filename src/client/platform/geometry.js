@@ -40,6 +40,12 @@ export const SIDEBAR_BOTTOM_RESERVE = 28
 
 export const RAIL_POPOVER_GAP = 6
 
+/** Width of the two-button shortcut flyout that pops out left of a rail button. */
+export const RAIL_FLYOUT_WIDTH = SIDEBAR_BUTTON_SIZE
+
+/** Height of two stacked circular shortcut buttons plus the rail gap. */
+export const RAIL_FLYOUT_HEIGHT = SIDEBAR_BUTTON_SIZE * 2 + SIDEBAR_GAP
+
 /** Expanded-sidebar actions, top to bottom (matches the design spec). */
 export const RAIL_ORDER = Object.freeze([
   'about',
@@ -272,6 +278,30 @@ export function railPopoverPosition(buttonRect, width, height) {
   return {
     left: Math.min(Math.max(margin, rawLeft), maxLeft),
     top: Math.min(Math.max(minTop, buttonRect.top), maxTop),
+  }
+}
+
+/**
+ * Fixed placement for a vertical shortcut flyout anchored to a hovered rail
+ * button: centered on the button, preferring its left side, flipping right
+ * when cramped, and clamped into the usable viewport.
+ * @param {{ left: number, right: number, top: number, bottom: number }} buttonRect
+ * @returns {{ left: number, top: number }}
+ */
+export function railFlyoutPosition(buttonRect, width = RAIL_FLYOUT_WIDTH, height = RAIL_FLYOUT_HEIGHT) {
+  const margin = 8
+  const minTop = windowsCaptionInset() + margin
+  const safeWidth = Math.max(1, Number(width) || 0)
+  const safeHeight = Math.max(1, Number(height) || 0)
+  const centerY = (Number(buttonRect.top) + Number(buttonRect.bottom)) / 2
+  const rawTop = centerY - safeHeight / 2
+  const leftCandidate = buttonRect.left - safeWidth - RAIL_POPOVER_GAP
+  const rawLeft = leftCandidate >= margin ? leftCandidate : buttonRect.right + RAIL_POPOVER_GAP
+  const maxLeft = Math.max(margin, window.innerWidth - safeWidth - margin)
+  const maxTop = Math.max(minTop, window.innerHeight - safeHeight - margin)
+  return {
+    left: Math.min(Math.max(margin, rawLeft), maxLeft),
+    top: Math.min(Math.max(minTop, rawTop), maxTop),
   }
 }
 

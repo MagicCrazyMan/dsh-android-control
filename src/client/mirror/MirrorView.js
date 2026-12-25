@@ -8,6 +8,7 @@ import { RECORDING_SUPPORTED, formatRecordingDuration, pickRecordingFormat } fro
 import { InputBarView } from '../ui/InputBar.js'
 import { BrandIcon, Button, Card, IconButton, UiIcon } from '../ui/primitives.js'
 import { h } from '../ui/runtime.js'
+import { CLIPBOARD_SHORTCUTS_ID, ClipboardShortcutsFlyout } from '../windows/ClipboardShortcuts.js'
 
 export function renderMirrorView({
   open,
@@ -44,6 +45,8 @@ export function renderMirrorView({
   detailsOpen,
   filesOpen,
   clipboardOpen,
+  clipboardFlyoutBox,
+  clipboardFlyoutOpen,
   silentClipboardOn,
   inputOpen,
   inputValue,
@@ -83,6 +86,8 @@ export function renderMirrorView({
   aboutPopupRef,
   deviceButtonRef,
   devicePopupRef,
+  clipboardButtonRef,
+  clipboardFlyoutRef,
   buttonDragRef,
   panelDragRef,
   inputModeWrapRef,
@@ -158,6 +163,9 @@ export function renderMirrorView({
   railPointerMove,
   railPointerUp,
   railPopoverBoxFor,
+  clipboardShortcutButtonHandlers,
+  clipboardFlyoutHandlers,
+  closeClipboardFlyout,
   resetPanelSize,
 }) {
 const messageLayer = notices.length === 0
@@ -546,9 +554,19 @@ if (mode === MODE.ready) {
     clipboard: railButton({
       key: 'clipboard',
       name: 'clipboard',
+      buttonRef: clipboardButtonRef,
       active: clipboardOpen || silentClipboardOn,
       title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
       ariaLabel: '粘贴板',
+      expanded: clipboardFlyoutOpen,
+      controls: clipboardFlyoutOpen ? CLIPBOARD_SHORTCUTS_ID : undefined,
+      extra: {
+        ...clipboardShortcutButtonHandlers,
+        onPointerDown: (event) => {
+          railPointerDown(event)
+          clipboardShortcutButtonHandlers.onPointerDown?.(event)
+        },
+      },
       onClick: toggleClipboardWindow,
     }),
     control: railButton({
@@ -619,6 +637,7 @@ if (mode === MODE.ready) {
       role: 'group',
       'aria-label': '面板工具',
       onScroll: () => {
+        if (clipboardFlyoutBox !== null) closeClipboardFlyout({ animate: false })
         // Fixed popovers are anchored to a button's viewport rectangle;
         // scrolling the list moves that button, so close them first.
         if (!aboutOpen && !deviceSwitcherOpen) return
@@ -887,6 +906,15 @@ if (mode === MODE.ready) {
     }, renderDeviceOptions('切换设备'))
     : null
 
+  const clipboardShortcuts = clipboardFlyoutBox === null
+    ? null
+    : h(ClipboardShortcutsFlyout, {
+      box: clipboardFlyoutBox,
+      closing: !clipboardFlyoutOpen,
+      rootRef: clipboardFlyoutRef,
+      ...clipboardFlyoutHandlers,
+    })
+
   const panelPositionStyle = panelPosition === null
     ? {}
     : (() => {
@@ -903,7 +931,7 @@ if (mode === MODE.ready) {
       height: panelHeight,
       ...panelPositionStyle,
     },
-  }, rail, viewport, resizeHandle, dragHandle, inputModeMenu, aboutPopover, devicePopover)
+  }, rail, viewport, resizeHandle, dragHandle, inputModeMenu, aboutPopover, devicePopover, clipboardShortcuts)
 }
 
 return h(Card, {

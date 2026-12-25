@@ -4,6 +4,7 @@ import { MODE, Z_INDEX } from '../constants.js'
 import { clampPosition, detailsDefaultPosition, floatingPosition, readPosition, storePosition } from '../platform/geometry.js'
 import { Button, Card, IconButton } from '../ui/primitives.js'
 import { React, h } from '../ui/runtime.js'
+import { emptyClipboardManualState } from '../clipboard/ClipboardManualController.js'
 import { clipboardActionError, clipboardApiUsable } from '../clipboard/ClipboardSyncController.js'
 
 export const CLIPBOARD_POS_KEY = 'dsh-android-control-clipboard-pos'
@@ -26,6 +27,7 @@ export const clipboardUi = {
     detail: '',
     lastSyncAt: 0,
     lastDirection: '',
+    ...emptyClipboardManualState(),
   },
   actions: {},
   listeners: new Set(),
@@ -61,13 +63,6 @@ export function AndroidClipboard() {
   const [, setViewportTick] = React.useState(0)
   const windowRef = React.useRef(null)
   const dragRef = React.useRef(null)
-  const seqRef = React.useRef(0)
-  const [manualBusy, setManualBusy] = React.useState(false)
-  const [notice, setNotice] = React.useState('')
-  const [pendingCopy, setPendingCopy] = React.useState(null)
-  const [manualCopyOpen, setManualCopyOpen] = React.useState(false)
-  const [pasteOpen, setPasteOpen] = React.useState(false)
-  const [pasteText, setPasteText] = React.useState('')
 
   React.useEffect(() => {
     const onResize = () => setViewportTick(value => value + 1)
@@ -78,13 +73,8 @@ export function AndroidClipboard() {
   React.useEffect(() => {
     if (state.clipboardOpen && state.mode === MODE.ready) return
     // Sensitive fallback content must never survive closing or a device change.
-    seqRef.current += 1
-    setManualBusy(false)
-    setNotice('')
-    setPendingCopy(null)
-    setManualCopyOpen(false)
-    setPasteOpen(false)
-    setPasteText('')
+    const resetManual = clipboardUi.actions?.resetManual
+    if (typeof resetManual === 'function') resetManual()
   }, [state.clipboardOpen, state.mode, state.serial])
 
   if (!state.clipboardOpen || state.mode !== MODE.ready) return null
@@ -93,6 +83,12 @@ export function AndroidClipboard() {
   const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds)
   const sessionReady = typeof state.serial === 'string' && state.serial !== ''
   const apiUsable = clipboardApiUsable()
+  const manualBusy = state.manualBusy
+  const notice = state.manualNotice
+  const pendingCopy = state.pendingCopy
+  const manualCopyOpen = state.manualCopyOpen
+  const pasteOpen = state.pasteOpen
+  const pasteText = state.pasteText
 
   const onHeaderPointerDown = (event) => {
     if (event.button !== undefined && event.button !== 0) return
@@ -128,141 +124,17 @@ export function AndroidClipboard() {
     }
   }
 
-  const finishManual = (seq, busy, patch) => {
-    if (seq !== seqRef.current) return false
-    setManualBusy(busy)
-    setNotice(patch.notice ?? '')
-    if (patch.pendingCopy !== undefined) setPendingCopy(patch.pendingCopy)
-    if (patch.manualCopyOpen !== undefined) setManualCopyOpen(patch.manualCopyOpen)
-    if (patch.pasteOpen !== undefined) setPasteOpen(patch.pasteOpen)
-    if (patch.pasteText !== undefined) setPasteText(patch.pasteText)
-    return true
-  }
-
   const toggleSilent = async () => {
     if (state.busy || !state.supported) return
     const next = !state.silentOn
-    setNotice('')
+    if (typeof actions.clearManualNotice === 'function') actions.clearManualNotice()
     try {
       if (typeof actions.setSilent === 'function') await actions.setSilent(next)
     } catch (error) {
-      setNotice(clipboardActionError(error, next ? '无法启用静默同步' : '无法关闭静默同步'))
-    }
-  }
-
-  const pullFromPhone = async () => {
-    if (manualBusy || typeof actions.manualPull !== 'function') return
-    const seq = ++seqRef.current
-    setManualBusy(true)
-    setNotice('')
-    let text
-    try {
-      text = await actions.manualPull()
-    } catch (error) {
-      finishManual(seq, false, { notice: `读取失败：${clipboardActionError(error, '无法读取手机剪贴板')}` })
-      return
-    }
-    if (seq !== seqRef.current) return
-    if (typeof text !== 'string' || text === '') {
-      finishManual(seq, false, { notice: '手机剪贴板为空或不是纯文本' })
-      return
-    }
-    if (apiUsable) {
-      try {
-        await navigator.clipboard.writeText(text)
-        finishManual(seq, false, {
-          notice: '已同步：手机 → 浏览器',
-          pendingCopy: null,
-          manualCopyOpen: false,
-        })
-        return
-      } catch {
-        if (seq !== seqRef.current) return
-        finishManual(seq, false, {
-          notice: '已读取手机剪贴板，请点击“再次复制到浏览器”',
-          pendingCopy: text,
-          manualCopyOpen: false,
-        })
-        return
+      if (typeof actions.setManualNotice === 'function') {
+        actions.setManualNotice(clipboardActionError(error, next ? '无法启用静默同步' : '无法关闭静默同步'))
       }
     }
-    finishManual(seq, false, {
-      notice: '已读取手机剪贴板，请手动复制下方文本',
-      pendingCopy: text,
-      manualCopyOpen: true,
-    })
-  }
-
-  const retryBrowserCopy = async () => {
-    if (pendingCopy === null) return
-    if (!apiUsable) {
-      setManualCopyOpen(true)
-      return
-    }
-    const seq = seqRef.current
-    try {
-      await navigator.clipboard.writeText(pendingCopy)
-      if (seq !== seqRef.current) return
-      setPendingCopy(null)
-      setManualCopyOpen(false)
-      setNotice('已同步：手机 → 浏览器')
-    } catch {
-      if (seq !== seqRef.current) return
-      setManualCopyOpen(true)
-      setNotice('浏览器仍未允许写入，请手动复制下方文本')
-    }
-  }
-
-  const pushToPhone = async () => {
-    if (manualBusy || typeof actions.manualPush !== 'function') return
-    setNotice('')
-    if (!apiUsable) {
-      setPasteOpen(true)
-      setNotice('当前页面不能直接读取剪贴板，请在下方粘贴文本后发送')
-      return
-    }
-    const seq = ++seqRef.current
-    setManualBusy(true)
-    let text
-    try {
-      text = await navigator.clipboard.readText()
-    } catch {
-      finishManual(seq, false, {
-        notice: '浏览器未允许读取剪贴板，请在下方粘贴文本后发送',
-        pasteOpen: true,
-      })
-      return
-    }
-    if (seq !== seqRef.current) return
-    if (text === '') {
-      finishManual(seq, false, { notice: '浏览器剪贴板为空' })
-      return
-    }
-    try {
-      await actions.manualPush(text)
-    } catch (error) {
-      finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, '无法写入手机剪贴板')}` })
-      return
-    }
-    finishManual(seq, false, { notice: '已发送到手机剪贴板', pasteOpen: false, pasteText: '' })
-  }
-
-  const sendPastedText = async () => {
-    if (manualBusy || typeof actions.manualPush !== 'function') return
-    if (pasteText === '') {
-      setNotice('请先粘贴文本')
-      return
-    }
-    const seq = ++seqRef.current
-    setManualBusy(true)
-    setNotice('')
-    try {
-      await actions.manualPush(pasteText)
-    } catch (error) {
-      finishManual(seq, false, { notice: `发送失败：${clipboardActionError(error, '无法写入手机剪贴板')}` })
-      return
-    }
-    finishManual(seq, false, { notice: '已发送到手机剪贴板', pasteOpen: false, pasteText: '' })
   }
 
   const phaseTitle = state.phase === 'active'
@@ -354,13 +226,13 @@ export function AndroidClipboard() {
           label: '手机 → 浏览器',
           title: '读取手机剪贴板并写入浏览器剪贴板',
           disabled: manualBusy || !sessionReady,
-          onClick: () => { void pullFromPhone() },
+          onClick: () => { if (typeof actions.pullFromPhone === 'function') void actions.pullFromPhone() },
         }),
         h(Button, {
           label: '浏览器 → 手机',
           title: '读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）',
           disabled: manualBusy || !sessionReady,
-          onClick: () => { void pushToPhone() },
+          onClick: () => { if (typeof actions.pushToPhone === 'function') void actions.pushToPhone() },
         }),
       ),
       pendingCopy !== null && !manualCopyOpen
@@ -369,7 +241,7 @@ export function AndroidClipboard() {
             label: '再次复制到浏览器',
             className: 'is-accent',
             disabled: manualBusy,
-            onClick: () => { void retryBrowserCopy() },
+            onClick: () => { if (typeof actions.retryBrowserCopy === 'function') void actions.retryBrowserCopy() },
           }),
         )
         : null,
@@ -387,7 +259,7 @@ export function AndroidClipboard() {
             h(Button, {
               label: '重试写入浏览器',
               disabled: manualBusy || !apiUsable,
-              onClick: () => { void retryBrowserCopy() },
+              onClick: () => { if (typeof actions.retryBrowserCopy === 'function') void actions.retryBrowserCopy() },
             }),
           ),
         )
@@ -399,7 +271,9 @@ export function AndroidClipboard() {
             value: pasteText,
             placeholder: '按 Ctrl+V 粘贴文本，再点击发送',
             'aria-label': '要发送到手机的剪贴板文本',
-            onChange: event => setPasteText(event.target.value),
+            onChange: event => {
+              if (typeof actions.setPasteText === 'function') actions.setPasteText(event.target.value)
+            },
             onKeyDown: event => event.stopPropagation(),
           }),
           h('div', { className: 'dsh-android-clipboard-actions' },
@@ -407,7 +281,7 @@ export function AndroidClipboard() {
               label: manualBusy ? '发送中…' : '发送到手机',
               className: 'is-accent',
               disabled: manualBusy || pasteText === '',
-              onClick: () => { void sendPastedText() },
+              onClick: () => { if (typeof actions.sendPastedText === 'function') void actions.sendPastedText() },
             }),
           ),
         )

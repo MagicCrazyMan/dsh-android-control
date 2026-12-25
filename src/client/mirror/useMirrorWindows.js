@@ -5,7 +5,8 @@ import { keyboardUi } from '../keyboard/AndroidKeyboard.js'
 import { diagnostics } from '../platform/http.js'
 import { storeCodec, storeSilentClipboard } from '../platform/storage.js'
 import { React } from '../ui/runtime.js'
-import { clipboardAutoSupport } from '../clipboard/ClipboardSyncController.js'
+import { ClipboardManualController } from '../clipboard/ClipboardManualController.js'
+import { clipboardApiUsable, clipboardAutoSupport } from '../clipboard/ClipboardSyncController.js'
 import { clipboardUi } from '../windows/Clipboard.js'
 import { detailsUi } from '../windows/Details.js'
 import { filesUi } from '../windows/Files.js'
@@ -92,10 +93,37 @@ export function useMirrorWindows({
     setClipboardOpen(false)
   }, [])
 
+  const openClipboardWindow = React.useCallback(() => {
+    clipboardUi.setState({ clipboardOpen: true })
+    setClipboardOpen(true)
+  }, [])
+
   const toggleClipboardWindow = React.useCallback(() => {
     if (clipboardOpen) closeClipboardWindow()
-    else setClipboardOpen(true)
-  }, [clipboardOpen, closeClipboardWindow])
+    else openClipboardWindow()
+  }, [clipboardOpen, closeClipboardWindow, openClipboardWindow])
+
+  const clipboardManualRef = React.useRef(null)
+  if (clipboardManualRef.current === null) {
+    clipboardManualRef.current = new ClipboardManualController({
+      readPhone: () => clipboardControllerRef.current.manualReadPhone(),
+      writePhone: text => clipboardControllerRef.current.manualWritePhone(text),
+      writeBrowserText: text => navigator.clipboard.writeText(text),
+      readBrowserText: () => navigator.clipboard.readText(),
+      isApiUsable: clipboardApiUsable,
+      openWindow: openClipboardWindow,
+      notify: (message, tone) => setStatus(message, tone),
+      onState: state => clipboardUi.setState(state),
+    })
+  }
+  const clipboardManualSerialRef = React.useRef(activeDevice?.serial ?? null)
+
+  React.useEffect(() => {
+    const serial = activeDevice?.serial ?? null
+    const serialChanged = clipboardManualSerialRef.current !== serial
+    clipboardManualSerialRef.current = serial
+    if (serialChanged || !clipboardOpen || mode !== MODE.ready) clipboardManualRef.current.reset()
+  }, [clipboardOpen, mode, activeDevice?.serial])
 
   const setSilentClipboard = React.useCallback(async (on) => {
     const controller = clipboardControllerRef.current
@@ -126,12 +154,6 @@ export function useMirrorWindows({
       clipboardUi.setState({ busy: false })
     }
   }, [])
-
-  const manualClipboardPull = React.useCallback(() => clipboardControllerRef.current.manualReadPhone(), [])
-  const manualClipboardPush = React.useCallback(
-    text => clipboardControllerRef.current.manualWritePhone(text),
-    [],
-  )
 
   React.useEffect(() => {
     keyboardUi.setState({
@@ -295,11 +317,18 @@ export function useMirrorWindows({
   React.useEffect(() => {
     clipboardUi.actions = {
       closeClipboardWindow,
+      openClipboardWindow,
       setSilent: setSilentClipboard,
-      manualPull: manualClipboardPull,
-      manualPush: manualClipboardPush,
+      pullFromPhone: options => clipboardManualRef.current.pullFromPhone(options),
+      retryBrowserCopy: options => clipboardManualRef.current.retryBrowserCopy(options),
+      pushToPhone: options => clipboardManualRef.current.pushToPhone(options),
+      sendPastedText: options => clipboardManualRef.current.sendPastedText(options),
+      setPasteText: text => clipboardManualRef.current.setPasteText(text),
+      clearManualNotice: () => clipboardManualRef.current.clearManualNotice(),
+      setManualNotice: text => clipboardManualRef.current.setManualNotice(text),
+      resetManual: () => clipboardManualRef.current.reset(),
     }
-  }, [closeClipboardWindow, setSilentClipboard, manualClipboardPull, manualClipboardPush])
+  }, [closeClipboardWindow, openClipboardWindow, setSilentClipboard])
 
   React.useEffect(() => {
     if (!open && clipboardOpen) closeClipboardWindow()

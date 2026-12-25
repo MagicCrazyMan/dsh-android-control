@@ -264,6 +264,59 @@
   background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));
   color: var(--ac-danger);
 }
+/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of
+   the rail clipboard button. Fixed at the panel root so the scrolling rail
+   cannot clip it; coordinates are clamped in useClipboardShortcuts. */
+.dsh-android-clipboard-flyout {
+  position: fixed;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 32px;
+  pointer-events: auto;
+  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);
+}
+.dsh-android-clipboard-flyout.is-closing {
+  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;
+  pointer-events: none;
+}
+.dsh-android-clipboard-flyout .dsh-android-iconbtn {
+  width: 32px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 1px solid var(--ac-border-strong);
+  border-radius: 50%;
+  background: var(--ac-surface);
+  color: var(--ac-text-secondary);
+  box-shadow: var(--ac-shadow-tooltip);
+  pointer-events: auto;
+  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);
+}
+.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {
+  border-color: var(--ac-accent);
+  background: var(--ac-surface-raised);
+  color: var(--ac-text);
+}
+.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {
+  border-color: var(--ac-accent);
+  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));
+  color: var(--ac-accent);
+}
+.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {
+  outline: 2px solid var(--ac-focus);
+  outline-offset: 1px;
+}
+@keyframes dsh-android-flyout-in {
+  from { opacity: 0; transform: translateX(6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes dsh-android-flyout-out {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(6px) scale(0.96); }
+}
 .dsh-android-panel-inputbar {
   position: absolute;
   left: 8px;
@@ -879,5 +932,7 @@ transition: none;
   .dsh-android-spinner,
   .dsh-android-progress.is-indeterminate > div,
   .dsh-android-message,
-  .dsh-android-island { animation: none; }
+  .dsh-android-island,
+  .dsh-android-clipboard-flyout,
+  .dsh-android-clipboard-flyout.is-closing { animation: none; }
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { ClipboardManualController, emptyClipboardManualState } from '../src/client/clipboard/ClipboardManualController.js'
 import { ClipboardSyncController } from '../src/client/clipboard/ClipboardSyncController.js'
 import { CLIPBOARD_POLL_MS, GESTURE_WINDOW_MS } from '../src/client/constants.js'
 import {
@@ -637,6 +638,222 @@ function harness(overrides = {}) {
   assert.equal(await test.controller.manualReadPhone(), 'phone-A')
   await test.controller.manualWritePhone('manual-without-digest')
   assert.deepEqual(test.calls.writePhone, ['manual-without-digest'])
+}
+
+// ---------------------------------------------------------------------------
+// Manual clipboard actions shared by the window and the rail shortcut buttons
+
+function manualHarness(overrides = {}) {
+  const calls = {
+    readPhone: 0,
+    writePhone: [],
+    writeBrowser: [],
+    readBrowser: 0,
+    openWindow: 0,
+    notify: [],
+  }
+  let state = emptyClipboardManualState()
+  const controller = new ClipboardManualController({
+    readPhone: async () => {
+      calls.readPhone += 1
+      return 'phone-text'
+    },
+    writePhone: async (text) => {
+      calls.writePhone.push(text)
+    },
+    writeBrowserText: async (text) => {
+      calls.writeBrowser.push(text)
+    },
+    readBrowserText: async () => {
+      calls.readBrowser += 1
+      return 'browser-text'
+    },
+    isApiUsable: () => true,
+    openWindow: () => {
+      calls.openWindow += 1
+    },
+    notify: (message, tone) => {
+      calls.notify.push({ message, tone })
+    },
+    onState: (next) => {
+      state = next
+    },
+    ...overrides,
+  })
+  return { controller, calls, state: () => state }
+}
+
+{
+  const test = manualHarness()
+  const result = await test.controller.pullFromPhone()
+  assert.deepEqual(test.calls.writeBrowser, ['phone-text'])
+  assert.deepEqual(result, { ok: true, notice: '已同步：手机 → 浏览器', tone: 'info' })
+  assert.equal(test.state().manualBusy, false)
+  assert.equal(test.state().manualNotice, '已同步：手机 → 浏览器')
+  assert.equal(test.calls.openWindow, 0)
+  assert.deepEqual(test.calls.notify, [], 'window actions do not push panel toasts')
+
+  const notified = await test.controller.pullFromPhone({ notify: true })
+  assert.deepEqual(notified, { ok: true, notice: '已同步：手机 → 浏览器', tone: 'info' })
+  assert.deepEqual(test.calls.notify, [{ message: '已同步：手机 → 浏览器', tone: 'info' }])
+}
+
+{
+  // Browser write denial keeps the phone text in the window fallback and opens
+  // the window when triggered from a rail shortcut.
+  const test = manualHarness({
+    writeBrowserText: async () => { throw new Error('write denied') },
+  })
+  const result = await test.controller.pullFromPhone({ notify: true })
+  assert.equal(result.ok, false)
+  assert.equal(result.fallback, true)
+  assert.equal(result.tone, 'warning')
+  assert.equal(test.state().pendingCopy, 'phone-text')
+  assert.equal(test.state().manualCopyOpen, false)
+  assert.equal(test.state().manualBusy, false)
+  assert.equal(test.calls.openWindow, 1)
+  assert.deepEqual(test.calls.notify, [{
+    message: '已读取手机剪贴板，请点击“再次复制到浏览器”',
+    tone: 'warning',
+  }])
+}
+
+{
+  // Without the async clipboard API the manual pull falls back to a read-only
+  // textarea and opens the window.
+  const test = manualHarness({ isApiUsable: () => false })
+  const result = await test.controller.pullFromPhone({ notify: true })
+  assert.equal(result.fallback, true)
+  assert.equal(test.state().pendingCopy, 'phone-text')
+  assert.equal(test.state().manualCopyOpen, true)
+  assert.equal(test.state().manualBusy, false)
+  assert.deepEqual(test.calls.writeBrowser, [])
+  assert.equal(test.calls.openWindow, 1)
+}
+
+{
+  const test = manualHarness({
+    readPhone: async () => { throw Object.assign(new Error('phone gone'), { code: 'clipboard_empty' }) },
+  })
+  const result = await test.controller.pullFromPhone({ notify: true })
+  assert.equal(result.ok, false)
+  assert.equal(result.tone, 'error')
+  assert.match(result.notice, /读取失败/)
+  assert.equal(test.state().manualBusy, false)
+  assert.equal(test.calls.openWindow, 0)
+  assert.equal(test.calls.notify.length, 1)
+}
+
+{
+  const test = manualHarness()
+  const result = await test.controller.pushToPhone({ notify: true })
+  assert.deepEqual(test.calls.writePhone, ['browser-text'])
+  assert.deepEqual(result, { ok: true, notice: '已发送到手机剪贴板', tone: 'info' })
+  assert.equal(test.state().pasteOpen, false)
+  assert.equal(test.state().manualBusy, false)
+  assert.deepEqual(test.calls.notify, [{ message: '已发送到手机剪贴板', tone: 'info' }])
+}
+
+{
+  // Browser read denial switches to the paste textarea fallback and opens the
+  // window for the rail shortcut.
+  const test = manualHarness({
+    readBrowserText: async () => {
+      test.calls.readBrowser += 1
+      throw Object.assign(new Error('denied'), { name: 'NotAllowedError' })
+    },
+  })
+  const result = await test.controller.pushToPhone({ notify: true })
+  assert.equal(result.ok, false)
+  assert.equal(result.fallback, true)
+  assert.equal(test.state().pasteOpen, true)
+  assert.equal(test.state().manualBusy, false)
+  assert.equal(test.calls.openWindow, 1)
+  assert.equal(test.calls.notify.length, 1)
+}
+
+{
+  const test = manualHarness({ isApiUsable: () => false })
+  const result = await test.controller.pushToPhone({ notify: true })
+  assert.equal(result.fallback, true)
+  assert.equal(test.state().pasteOpen, true)
+  assert.equal(test.calls.readBrowser, 0)
+  assert.equal(test.calls.openWindow, 1)
+}
+
+{
+  // Pasted-text fallback sends the textarea content and clears it on success.
+  const test = manualHarness()
+  test.controller.setPasteText('pasted-text')
+  const result = await test.controller.sendPastedText()
+  assert.deepEqual(test.calls.writePhone, ['pasted-text'])
+  assert.equal(result.ok, true)
+  assert.equal(test.state().pasteOpen, false)
+  assert.equal(test.state().pasteText, '')
+
+  test.controller.setPasteText('')
+  const empty = await test.controller.sendPastedText()
+  assert.equal(empty.ok, false)
+  assert.equal(test.state().manualNotice, '请先粘贴文本')
+}
+
+{
+  // Retry replaces the pending phone text with a browser write and clears it.
+  let allowWrite = false
+  const test = manualHarness({
+    writeBrowserText: async (text) => {
+      if (!allowWrite) throw new Error('not yet')
+      test.calls.writeBrowser.push(text)
+    },
+  })
+  const failed = await test.controller.pullFromPhone()
+  assert.equal(failed.fallback, true)
+  assert.equal(test.state().pendingCopy, 'phone-text')
+  allowWrite = true
+  const retried = await test.controller.retryBrowserCopy()
+  assert.equal(retried.ok, true)
+  assert.equal(test.state().pendingCopy, null)
+  assert.equal(test.state().manualCopyOpen, false)
+  assert.deepEqual(test.calls.writeBrowser, ['phone-text'])
+}
+
+{
+  // A reset (window closed or device changed) invalidates in-flight work and
+  // drops sensitive fallback text and pending notifications.
+  let resolveRead
+  const test = manualHarness({
+    readPhone: () => {
+      test.calls.readPhone += 1
+      return new Promise(resolve => { resolveRead = resolve })
+    },
+  })
+  const pending = test.controller.pullFromPhone({ notify: true })
+  assert.equal(test.state().manualBusy, true)
+  test.controller.reset()
+  assert.equal(test.state().manualBusy, false)
+  resolveRead('late-phone-text')
+  assert.equal(await pending, null)
+  assert.equal(test.state().pendingCopy, null)
+  assert.equal(test.state().manualNotice, '')
+  assert.deepEqual(test.calls.writeBrowser, [])
+  assert.deepEqual(test.calls.notify, [])
+  assert.equal(test.calls.openWindow, 0)
+}
+
+{
+  // Only one manual action may run at a time.
+  let resolveRead
+  const test = manualHarness({
+    readPhone: () => {
+      test.calls.readPhone += 1
+      return new Promise(resolve => { resolveRead = resolve })
+    },
+  })
+  const first = test.controller.pullFromPhone()
+  assert.equal(await test.controller.pullFromPhone(), null)
+  assert.equal(test.calls.readPhone, 1)
+  resolveRead('phone-text')
+  assert.equal((await first).ok, true)
 }
 
 clearInterval(keepAlive)
