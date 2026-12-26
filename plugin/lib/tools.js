@@ -10,6 +10,7 @@
 
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
+import { normalizeTtlSeconds } from './buffer.js'
 
 const TEXT_OUTPUT = {
   schema: {},
@@ -111,11 +112,12 @@ async function workspaceDestFile(ctx, exec, input, remotePath) {
  * Build every tool definition for one controller.
  * @param {object} ctx Cordis plugin context (tools, attachments, llm, ...).
  * @param {import('./device.js').AndroidController} controller
- * @param {{ visionHint: string }} options
+ * @param {{ visionHint: string, transfers?: object, streamBuffer?: import('./buffer.js').StreamBuffer }} options
  * @returns {object[]} tool definitions.
  */
 export function createAndroidTools(ctx, controller, options) {
   const transfers = options?.transfers
+  const streamBuffer = options?.streamBuffer
   /** @param {any} exec */
   const agentId = exec => exec?.agent?.id ?? 'default'
 
@@ -180,15 +182,57 @@ export function createAndroidTools(ctx, controller, options) {
     }),
 
     tool({
-      name: 'android_screenshot',
-      description: `Capture the phone screen as an image you can see, plus the foreground app and the exact image size. Tap/swipe coordinates are in this image's pixel space (not the physical display pixels unless stated). ${options.visionHint}`,
+      name: 'android_stream',
+      description: 'Start, stop, or inspect the headless video frame buffer used for fast android_screenshot calls. Start keeps a scrcpy H.264 stream alive on the phone and caches the latest GOP on the host; video is not sent to the model. Use it for repeated or latency-sensitive screenshots, then stop when finished.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
+          action: {
+            type: 'string',
+            enum: ['start', 'stop', 'status'],
+            description: 'start keeps the stream and frame buffer alive until stop or TTL expiry; stop releases them; status reports readiness and frame age.',
+          },
+          ttlSeconds: {
+            type: 'number',
+            description: 'Idle timeout for start, in seconds (10-600, default 120). Every buffered screenshot refreshes it.',
+          },
+        },
+        required: ['action'],
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        if (!streamBuffer) throw new Error('video stream buffer is unavailable')
+        const action = args.action
+        if (action === 'start') {
+          const ttlSeconds = args.ttlSeconds === undefined
+            ? undefined
+            : normalizeTtlSeconds(requireNumber(args.ttlSeconds, 'ttlSeconds'))
+          const info = await streamBuffer.start({ ttlSeconds, signal: exec.signal })
+          return { ok: true, ...info }
+        }
+        if (action === 'stop') return { ok: true, ...streamBuffer.stop() }
+        if (action === 'status') return { ok: true, ...streamBuffer.info() }
+        throw new Error('action must be "start", "stop", or "status"')
+      },
+    }),
+
+    tool({
+      name: 'android_screenshot',
+      description: `Capture the phone screen as an image you can see and report the exact image size. By default, an active android_stream buffer is used without adb; otherwise, or with source "adb", it uses a fresh screencap and also reports the foreground app and lock/FLAG_SECURE metadata. Tap/swipe coordinates are in this image's pixel space (not the physical display pixels unless stated). ${options.visionHint}`,
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          source: {
+            type: 'string',
+            enum: ['auto', 'adb'],
+            description: 'auto uses an active video frame buffer when available and falls back to adb; adb forces a fresh lossless screencap with foreground and lock/FLAG_SECURE metadata.',
+          },
           saveCopy: {
             type: 'boolean',
-            description: 'Also keep a PNG copy under the plugin state directory (useful when the model cannot accept images). Defaults to false.',
+            description: 'Also keep an image copy under the plugin state directory (PNG for adb, JPEG for the video buffer; useful when the model cannot accept images). Defaults to false.',
           },
         },
       },
@@ -204,12 +248,63 @@ export function createAndroidTools(ctx, controller, options) {
       },
       async execute(args, exec) {
         exec.signal?.throwIfAborted()
+        const requestedSource = args.source === 'adb' ? 'adb' : 'auto'
         return controller.exclusive(async () => {
-          const device = await controller.resolve()
-          const { locked } = await controller.ensureAwake(device.serial)
-          const shot = await controller.capture(device.serial)
-          const foreground = await controller.foreground(device.serial).catch(() => '')
-          const secure = await controller.secureWindow(device.serial).catch(() => ({ secure: false, window: '' }))
+          let shot
+          let locked
+          let foreground
+          let secure
+          let fallbackReason
+          let bufferActive = false
+          if (requestedSource !== 'adb' && streamBuffer) {
+            try {
+              bufferActive = streamBuffer.info().active === true
+            } catch {
+              bufferActive = false
+            }
+          }
+          if (requestedSource !== 'adb' && streamBuffer && bufferActive) {
+            try {
+              const frame = await streamBuffer.capture({ signal: exec.signal })
+              shot = {
+                data: frame.data,
+                mediaType: frame.mediaType,
+                width: frame.width,
+                height: frame.height,
+                deviceWidth: frame.deviceWidth,
+                deviceHeight: frame.deviceHeight,
+                source: 'buffer',
+                serial: frame.serial,
+                transport: frame.transport,
+                frameAgeMs: frame.frameAgeMs,
+              }
+            } catch (error) {
+              fallbackReason = String(error?.message ?? error)
+            }
+          }
+          if (!shot) {
+            const device = await controller.resolve()
+            const awake = await controller.ensureAwake(device.serial)
+            locked = awake.locked
+            // Both are read-only; overlap the window dump with the PNG capture.
+            const [pngShot, window] = await Promise.all([
+              controller.capture(device.serial),
+              controller.windowInfo(device.serial).catch(() => ({ foreground: '', secure: false, window: '' })),
+            ])
+            shot = {
+              data: pngShot.png,
+              mediaType: 'image/png',
+              width: pngShot.width,
+              height: pngShot.height,
+              deviceWidth: pngShot.width,
+              deviceHeight: pngShot.height,
+              source: 'adb',
+              serial: device.serial,
+              transport: device.transport,
+            }
+            foreground = window.foreground
+            secure = window.secure
+          }
           const agent = agentId(exec)
           let imageWidth = shot.width
           let imageHeight = shot.height
@@ -218,7 +313,7 @@ export function createAndroidTools(ctx, controller, options) {
           const attachments = ctx.get('attachments')
           if (attachments) {
             try {
-              const [ref] = await attachments.saveImages([{ data: shot.png, mediaType: 'image/png' }])
+              const [ref] = await attachments.saveImages([{ data: shot.data, mediaType: shot.mediaType }])
               attachment = ref
               const llm = ctx.get('llm')
               const routed = exec.agent?.session?.requestHeader?.()?.config
@@ -241,49 +336,52 @@ export function createAndroidTools(ctx, controller, options) {
             }
           }
           controller.shotSpaces.set(agent, {
-            deviceWidth: shot.width,
-            deviceHeight: shot.height,
+            deviceWidth: shot.deviceWidth,
+            deviceHeight: shot.deviceHeight,
             imageWidth,
             imageHeight,
           })
           const result = {
             capturedAt: new Date().toISOString(),
-            foreground,
-            deviceWidth: shot.width,
-            deviceHeight: shot.height,
+            source: shot.source,
+            ...shot.source === 'adb' ? { foreground, locked } : {},
+            ...shot.source === 'buffer' && shot.frameAgeMs !== null ? { frameAgeMs: shot.frameAgeMs } : {},
+            deviceWidth: shot.deviceWidth,
+            deviceHeight: shot.deviceHeight,
             imageWidth,
             imageHeight,
             coordinateSpace: 'image',
-            transport: device.transport,
-            deviceSerial: device.serial,
-            locked,
-            ...locked ? {
+            transport: shot.transport,
+            deviceSerial: shot.serial,
+            ...fallbackReason ? { fallbackReason } : {},
+            ...shot.source === 'adb' && locked ? {
               lockWarning: 'The phone is showing a secure lock screen that adb cannot dismiss (Smart Lock is not trusting this location). Ask the user to unlock it, then retry.',
             } : {},
             ...visionUnsupported ? {
               visionWarning: 'The selected model does not declare image input, so no image block was attached. Switch to a vision model to see the screen.',
             } : {},
-            ...secure.secure ? {
+            ...shot.source === 'adb' && secure.secure ? {
               secure: true,
               secureWarning: `The focused window (${secure.window || 'unknown'}) sets FLAG_SECURE, so protected regions are black in this screenshot. Taps, swipes and keys still reach the phone.`,
             } : {},
           }
+          const extension = shot.mediaType === 'image/jpeg' ? 'jpg' : 'png'
           if (!attachment) {
             const { mkdir, writeFile } = await import('node:fs/promises')
             const { join } = await import('node:path')
             const dir = join(controller.stateDir, 'shots')
             await mkdir(dir, { recursive: true })
-            const file = join(dir, `shot-${Date.now()}.png`)
-            await writeFile(file, shot.png)
-            return { ...result, savedCopy: file, note: 'No image attachment was produced; the PNG is saved at savedCopy.' }
+            const file = join(dir, `shot-${Date.now()}.${extension}`)
+            await writeFile(file, shot.data)
+            return { ...result, savedCopy: file, note: 'No image attachment was produced; the image is saved at savedCopy.' }
           }
           if (args.saveCopy === true) {
             const { mkdir, writeFile } = await import('node:fs/promises')
             const { join } = await import('node:path')
             const dir = join(controller.stateDir, 'shots')
             await mkdir(dir, { recursive: true })
-            const file = join(dir, `shot-${Date.now()}.png`)
-            await writeFile(file, shot.png)
+            const file = join(dir, `shot-${Date.now()}.${extension}`)
+            await writeFile(file, shot.data)
             result.savedCopy = file
           }
           return { ...result, attachment }

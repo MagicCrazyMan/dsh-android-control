@@ -109,6 +109,14 @@ const DEFAULT_CONFIG = {
   scrcpyBitRate: 8_000_000,
   /** H.264 capture frame rate cap. */
   scrcpyMaxFps: 60,
+  /** Longest edge of the dedicated headless screenshot-buffer H.264 stream. */
+  streamMaxSize: 1080,
+  /** H.264 target bit rate for the dedicated screenshot-buffer stream. */
+  streamBitRate: 8_000_000,
+  /** H.264 frame rate cap for the dedicated screenshot-buffer stream. */
+  streamMaxFps: 15,
+  /** Idle timeout in seconds for the headless agent video frame buffer. */
+  streamTtlSeconds: 120,
   /** Remote directories the file transfer feature may browse/write (absolute paths). */
   fileRoots: ['/sdcard', '/data/local/tmp'],
   /** Maximum bytes for one file transfer (upload or download), default 2 GiB. */
@@ -414,15 +422,17 @@ export class AndroidController {
    * @returns {Promise<{ secure: boolean, window: string }>}
    */
   async secureWindow(serial) {
-    const dump = await this.shell(serial, 'dumpsys window')
-    const focus = /mCurrentFocus=Window\{([0-9a-f]+) u\d+ ([^ }]+)\}/.exec(dump)
-    if (focus === null) return { secure: false, window: '' }
-    const hash = focus[1]
-    const window = focus[2]
-    // Split the window list into per-window blocks and inspect the focused one.
-    const blocks = dump.split(/\n(?=  Window #\d+ Window\{)/)
-    const block = blocks.find(entry => /^\s*Window #\d+ Window\{/.test(entry) && entry.includes(`Window{${hash} `)) ?? ''
-    return { secure: /\bSECURE\b/.test(block), window }
+    const { secure, window } = await this.windowInfo(serial)
+    return { secure, window }
+  }
+
+  /**
+   * Read the foreground app and FLAG_SECURE state from one window dump.
+   * @param {string} serial
+   * @returns {Promise<{ foreground: string, secure: boolean, window: string }>}
+   */
+  async windowInfo(serial) {
+    return parseWindowInfo(await this.shell(serial, 'dumpsys window'))
   }
 
   /**
@@ -1422,4 +1432,21 @@ export function parseFocus(output) {
   if (match) return `${match[1]}/${match[2]}`
   const fallback = output.match(/mCurrentFocus=(.*)$/m)
   return fallback ? fallback[1].trim() : ''
+}
+
+/**
+ * Parse focused-window metadata from one `dumpsys window` dump.
+ * @param {string} dump `dumpsys window` text.
+ * @returns {{ foreground: string, secure: boolean, window: string }}
+ */
+export function parseWindowInfo(dump) {
+  const foreground = parseFocus(dump)
+  const focus = /mCurrentFocus=Window\{([0-9a-f]+) u\d+ ([^ }]+)\}/.exec(dump)
+  if (focus === null) return { foreground, secure: false, window: '' }
+  const hash = focus[1]
+  const window = focus[2]
+  // Split the window list into per-window blocks and inspect the focused one.
+  const blocks = dump.split(/\n(?=  Window #\d+ Window\{)/)
+  const block = blocks.find(entry => /^\s*Window #\d+ Window\{/.test(entry) && entry.includes(`Window{${hash} `)) ?? ''
+  return { foreground, secure: /\bSECURE\b/.test(block), window }
 }

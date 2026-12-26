@@ -15,6 +15,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AndroidController } from './lib/device.js'
+import { StreamBuffer } from './lib/buffer.js'
 import { createPanelChannelHandler } from './lib/channel.js'
 import { FieldHelperClient } from './lib/field-helper.js'
 import { FileTransferManager } from './lib/files.js'
@@ -140,9 +141,9 @@ const PANEL_WS_PATH = '/android/panel.ws'
 /** Legacy alias for the generic panel channel: capture-mode key stream. */
 const KEY_WS_PATH = '/android/keys.ws'
 
-const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. Load the `android-control` skill before a multi-step phone task.'
+const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. For repeated or latency-sensitive screenshots, start the headless video buffer with `android_stream` and stop it when finished. Load the `android-control` skill before a multi-step phone task.'
 
-const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch, screen state and file transfer.'
+const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: lossless or fast buffered screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch, screen state and file transfer.'
 
 /**
  * Resolve the plugin state directory.
@@ -238,7 +239,35 @@ export function apply(ctx) {
   const controller = new AndroidController({ stateDir: resolveStateDir(), logger: ctx.logger })
   const transfers = new FileTransferManager({ controller, logger: ctx.logger })
   const inputSessions = new InputSessionStore()
+  const debugEnabled = () => controller.config.debug === true
+  const jarPath = fileURLToPath(new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url))
+  // The browser panel keeps its own stream instance so H.265/audio/60fps
+  // settings never constrain the dedicated H.264 screenshot buffer.
+  const scrcpy = new ScrcpyStream(controller, {
+    jarPath,
+    logger: ctx.logger,
+    isDebug: debugEnabled,
+    maxSize: controller.config.scrcpyMaxSize,
+    bitRate: controller.config.scrcpyBitRate,
+    maxFps: controller.config.scrcpyMaxFps,
+  })
+  const bufferScrcpy = new ScrcpyStream(controller, {
+    jarPath,
+    logger: ctx.logger,
+    isDebug: debugEnabled,
+    maxSize: controller.config.streamMaxSize,
+    bitRate: controller.config.streamBitRate,
+    maxFps: controller.config.streamMaxFps,
+    codec: 'h264',
+    audio: false,
+  })
+  const streamBuffer = new StreamBuffer({ controller, scrcpy: bufferScrcpy, logger: ctx.logger })
   ctx.effect(() => () => { void transfers.dispose() }, 'android-control.transfers')
+  ctx.effect(() => () => {
+    streamBuffer.dispose()
+    void bufferScrcpy.dispose()
+    void scrcpy.dispose()
+  }, 'android-control.stream')
 
   const mutatingTools = new Set([
     'android_screenshot',
@@ -253,6 +282,7 @@ export function apply(ctx) {
   for (const definition of createAndroidTools(ctx, controller, {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
     transfers,
+    streamBuffer,
   })) {
     if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
       const execute = definition.execute
@@ -296,15 +326,6 @@ export function apply(ctx) {
     const hub = new MirrorHub(controller, {
       logger: ctx.logger,
       onFrameMeta: meta => { void controller.recordMirrorState(meta) },
-    })
-    const debugEnabled = () => controller.config.debug === true
-    const scrcpy = new ScrcpyStream(controller, {
-      jarPath: fileURLToPath(new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url)),
-      logger: ctx.logger,
-      isDebug: debugEnabled,
-      maxSize: controller.config.scrcpyMaxSize,
-      bitRate: controller.config.scrcpyBitRate,
-      maxFps: controller.config.scrcpyMaxFps,
     })
     const fieldHelper = new FieldHelperClient(controller, { logger: ctx.logger })
     const ops = createOps({ controller, scrcpy, inputSessions, hub, fieldHelper, logger: ctx.logger })

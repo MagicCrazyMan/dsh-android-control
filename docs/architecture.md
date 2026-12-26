@@ -4,7 +4,8 @@
 
 ```
 plugin/index.js          apply()：注册工具、skill、提示词、镜像路由、自愈定时器
-├── lib/tools.js         ToolDefinition[]（14 个工具）
+├── lib/tools.js         ToolDefinition[]（15 个工具）
+├── lib/buffer.js        StreamBuffer：无头保活、最近 GOP 缓存、按需 ffmpeg 解码
 ├── lib/device.js        AndroidController：连接、互斥、截图、输入、UI、应用、屏幕
 │   └── lib/adb.js       Adb：进程执行、设备解析、mDNS 发现
 ├── lib/files.js         文件传输引擎：根目录校验、按设备队列、原子推拉
@@ -74,7 +75,8 @@ factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行�
 - 参数是手写的 JSON Schema；`defineTool` 不参与（插件不依赖 DSH 的编译期类型）。
 - `android_screenshot`：
   1. `ensureAwake`；
-  2. `exec-out screencap -p` 拿 PNG，解析 IHDR 得到设备尺寸；
+  2. 并行执行 `exec-out screencap -p`（拿 PNG 并解析 IHDR 得到设备尺寸）与一次
+     `dumpsys window`（同时解析前台窗口和 `FLAG_SECURE` 状态）；
   3. 通过 `ctx.get('attachments')` 保存图像，再用 `ctx.get('llm')` 的
      `imageRequestTarget` 得到模型实际会看到的尺寸；
   4. 把 `imageWidth/imageHeight` 与 `deviceWidth/deviceHeight` 一并返回，
@@ -86,6 +88,27 @@ factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行�
   “USB 用于”面板（BACK）→ 复查锁屏，仍然锁着就返回 `locked: true`。
 - `android_text`：ADBKeyboard 已安装时用 `ADB_INPUT_B64` 广播（Unicode 安全），
   否则退回 `input text`（仅 ASCII）；`clear` 用 `KEYCODE_MOVE_END` + 150 次退格。
+
+### 视频帧缓冲截图（`android_stream` / buffer 来源）
+
+- `android_stream` 使用独立的 H.264 `ScrcpyStream` 实例（无头查看者）和独立配置
+  `streamMaxSize` / `streamBitRate` / `streamMaxFps`（默认 1080 / 8 Mbps / 15 fps），
+  与浏览器面板的 `scrcpy` 实例完全分开：面板可继续使用 H.265、音频和自己的分辨率/帧率，
+  缓冲流始终 H.264 且无音频。`StreamBuffer` 只保存最新 config 包与当前 GOP
+  （key + delta，上限 6 MB / 600 帧），不向模型传输视频，也不常驻解码器。
+- 活跃且就绪时，`android_screenshot` 默认 `source: "auto"` 用一次 `ffmpeg` 子进程把当前
+  GOP 解码为最后一帧 JPEG（`select=eq(n,N-1)`），全程不调用 adb 截图/窗口查询；
+  流未启动、解码失败、切设备或流错误时自动回退到 adb 路径并带 `fallbackReason`。
+  `source: "adb"` 强制走无损 PNG 截图与前台/锁屏/`FLAG_SECURE` 元数据查询。
+- 缓冲帧分辨率由 `streamMaxSize` 决定，通常低于物理屏幕；返回中的
+  `imageWidth/imageHeight` 是模型预览尺寸，`deviceWidth/deviceHeight` 仍是物理显示尺寸，
+  坐标换算保持一致。缓冲路径不自动唤醒，不返回 `foreground`/`locked`/安全窗口字段。
+- 空闲 TTL 由 `streamTtlSeconds` 配置（默认 120 s），每次缓冲截图刷新；`stop` 或超时后
+  移除无头查看者并关闭缓冲流的 scrcpy 会话；浏览器面板流不受影响。缓冲流固定仅支持
+  H.264。每个 scrcpy 会话使用独立的 CLASSPATH jar 软链（`...-<scid>.jar`）指向共享缓存，
+  jar 缓存检查/推送在同进程内按设备串行，避免面板流与缓冲流并发启动时互相删除 jar
+  软链或并发重推。插件卸载时 `StreamBuffer.dispose()` 与两个 `ScrcpyStream.dispose()`
+  一并清理流和转发资源。
 
 ## 实时画面镜像
 

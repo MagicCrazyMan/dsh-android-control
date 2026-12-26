@@ -7,7 +7,7 @@
 DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-Fi）控制一台
 真实 Android 手机，并提供 Web 实时画面面板。
 
-- 14 个 `android_*` 工具 + 内置 `android-control` skill（含文件传输）；
+- 15 个 `android_*` 工具 + 内置 `android-control` skill（含文件传输、视频帧缓冲快速截图）；
 - 无 root，手机端不常驻 agent（临时用 `app_process` 跑 scrcpy-server）；
 - 面板：WebSocket H.264/H.265 视频流 + MJPEG 图片流，点击/拖拽回控；
 - 已在 OnePlus 8T（Android 14 / ColorOS）上验证。
@@ -24,8 +24,9 @@ plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   lib/files.js    文件传输引擎（根目录限制、队列、原子推拉）
   lib/file-routes.js 面板文件列表/上传/下载路由
   lib/scrcpy.js   scrcpy-server 生命周期 + 视频协议解析
+  lib/buffer.js   无头视频流保活 + 最近 GOP 缓存 + 按需 ffmpeg 解码
   lib/live.js     MJPEG 采集循环（图片流/回退）
-  lib/tools.js    14 个工具定义
+  lib/tools.js    15 个工具定义
   lib/skill.md    模型侧技能说明（运行时注册）
   assets/         scrcpy-server 5.0.1（Apache-2.0）
 docs/              architecture.md / development.md
@@ -38,7 +39,8 @@ tools/             开发冒烟脚本（不参与运行时）
 npm install                                    # 安装 esbuild 等开发依赖
 npm run build:client                           # 从 src/client/ 生成 plugin/client.js
 npm run check:client                           # 确认生成产物与源码同步
-node tools/validate.mjs                        # 校验 14 个工具定义
+node tools/validate.mjs                        # 校验 15 个工具定义
+node tools/buffer-test.mjs                     # 视频帧缓冲与截图回退测试（假流，不碰真机）
 node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
 node tools/client-loader-test.mjs              # Client loader/React external/slot 契约
 node tools/client-modules-test.mjs             # 提取后的纯客户端模块测试
@@ -70,7 +72,8 @@ plugin_manager set_plugin include:android-control enabled=true
 - 面板的点击/拖拽走 **scrcpy 控制通道**（`control=true`，同一 forward 端口的第二条
   连接，见 `plugin/lib/control.js`）。服务端接受视频 socket 后会阻塞等待控制 socket，
   **控制连接必须在视频握手之前建立**，否则视频头永远不来；没有流时路由回退 adb
-  `input`。Agent 侧的 `android_*` 工具仍用 adb，不要改。
+  `input`。Agent 侧的 `android_*` 操作工具仍用 adb，不要改成走面板控制通道；截图缓冲
+  使用独立的 H.264 `ScrcpyStream`（`lib/buffer.js`），与浏览器面板的 H.265 流解耦。
 - 设备选择：`adb devices` 里 USB 序列号与 Wi-Fi `ip:port` 是**两个独立条目**，
   列表按手机的 `ro.serialno` 归组；选中结果写入 `state.json` 的 `serial`，面板与
   `android_*` 工具共用同一个活动设备（`GET /android/devices`、`POST /android/select`）。

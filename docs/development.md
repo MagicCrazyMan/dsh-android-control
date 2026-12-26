@@ -49,7 +49,9 @@ export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 node tools/smoke.mjs        # status + 截图 + UI dump（dump 不可用时记录跳过，不算失败）
 node tools/client-loader-test.mjs # Client loader factory/React external/slot/样式注入契约
 node tools/client-modules-test.mjs # 媒体、键盘布局、输入能力等纯客户端模块测试
-node tools/validate.mjs     # 14 个工具的 schema/定义校验
+node tools/validate.mjs     # 15 个工具的 schema/定义校验
+node tools/window-info-test.mjs # 单次 dumpsys window 的前台窗口/FLAG_SECURE 解析测试
+node tools/buffer-test.mjs  # 视频帧缓冲、TTL 与缓冲/回退截图路径测试（假流，离线）
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
 node tools/notice-test.mjs  # 消息文案精简、镜像画面内消息与灵动岛接线离线测试
 node tools/panel-size-test.mjs # 面板面积尺寸、拖拽投影、持久化与旧缩放迁移离线测试

@@ -12,6 +12,27 @@ Everything runs as the device shell user: no root, no on-device agent.
 Never chain several blind taps from one screenshot. Apps animate, dialogs appear, and
 a wrong tap changes the state the rest of the plan depends on.
 
+## Fast repeated screenshots (video frame buffer)
+
+For multi-step tasks with several screenshots, or when screenshot latency matters, call
+`android_stream` with `action: "start"` first. It keeps a headless H.264 stream alive and
+caches the latest GOP on the host; no video is sent to the model. While it is active,
+`android_screenshot` with the default `source: "auto"` returns a decoded video frame
+without adb. If the buffer is unavailable it falls back to adb; pass `source: "adb"` for
+a fresh lossless screencap and foreground/lock/FLAG_SECURE metadata.
+
+Buffered frames are lossy and use the scrcpy stream resolution (often smaller than the
+physical display), and they are not auto-woken. Use `source: "adb"` when the screen is
+off/locked, metadata matters, or exact pixels are required. Coordinates still scale from
+`imageWidth`/`imageHeight` to `deviceWidth`/`deviceHeight`.
+
+The buffer uses a dedicated H.264 stream with its own stream settings, independent of the
+browser panel's H.265/H.264, audio, resolution and frame-rate choices.
+
+Call `android_stream` `action: "stop"` when finished; the buffer expires after 120
+seconds without use by default. `action: "status"` reports readiness, stream dimensions,
+codec and frame age.
+
 If a call fails, run `android_status` and then `android_connect` with `action: "list"`
 before retrying.
 

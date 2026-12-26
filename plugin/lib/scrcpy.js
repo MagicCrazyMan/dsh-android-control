@@ -19,16 +19,19 @@ import { ScrcpyControl } from './control.js'
 
 /** Version of the bundled server jar; must match the asset file name. */
 export const SCRCPY_VERSION = '5.0.1'
-/** Symlink used as CLASSPATH for one run (the server unlinks it on start). */
-const DEVICE_JAR = '/data/local/tmp/dsh-android-control-scrcpy.jar'
+/** Prefix for the per-session CLASSPATH symlink (the server unlinks it on start). */
+const DEVICE_JAR_PREFIX = '/data/local/tmp/dsh-android-control-scrcpy'
 /** Symlink used by the one-shot encoder probe (the server unlinks it on exit). */
 const DEVICE_JAR_PROBE = '/data/local/tmp/dsh-android-control-scrcpy-probe.jar'
 /** Stable copy the symlink points at, so every run does not re-push 700 KB. */
 const DEVICE_JAR_CACHE = '/data/local/tmp/dsh-android-control-scrcpy-cache.jar'
+/** Serialize jar cache checks/pushes across every ScrcpyStream instance in this process. */
+/** @type {Map<string, Promise<void>>} */
+const jarCacheLocks = new Map()
 /** 1 dummy byte + 64-byte device name + 4-byte codec id. */
 const DEVICE_NAME_LENGTH = 64
-const PACKET_FLAG_CONFIG = 1n << 62n
-const PACKET_FLAG_KEY = 1n << 61n
+export const PACKET_FLAG_CONFIG = 1n << 62n
+export const PACKET_FLAG_KEY = 1n << 61n
 const PTS_MASK = PACKET_FLAG_KEY - 1n
 /** Audio codec ids advertised by the scrcpy server (big-endian FourCC). */
 const AUDIO_CODEC_IDS = new Map([[0x6f707573, 'opus']])
@@ -396,8 +399,6 @@ export class ScrcpyStream {
     this.session = null
     this.lifecycle = Promise.resolve()
     this.lastError = null
-    /** @type {Promise<void>} serializes cache-jar checks/pushes */
-    this.jarCacheLock = Promise.resolve()
     /** @type {Map<string, Promise<{ ok: boolean, h264: { hardware: boolean, software: boolean }, h265: { hardware: boolean, software: boolean } }|null>>} */
     this.encoderProbes = new Map()
   }
@@ -755,17 +756,22 @@ export class ScrcpyStream {
       // A locked or dozing device still streams; the panel just shows it.
     }
     timings.wake = phase() - timings.resolve
-    await this.#pushJar(adbPath, env, serial)
-    timings.push = phase() - timings.resolve - timings.wake
-
     // The server parses `scid` as hexadecimal and names the abstract socket
     // `scrcpy_%08x`, so the option value must already be hex text.
     const scid = Math.floor(Math.random() * 0x7fffffff).toString(16)
     const socketName = `scrcpy_${scid.padStart(8, '0')}`
+    // Each run gets its own CLASSPATH symlink: scrcpy-server unlinks that path
+    // on startup, so two concurrent streams (browser + screenshot buffer) must
+    // never share it.
+    const jarLink = `${DEVICE_JAR_PREFIX}-${scid}.jar`
+    await this.#pushJar(adbPath, env, serial, jarLink)
+    timings.push = phase() - timings.resolve - timings.wake
+
     const session = {
       serial,
       scid,
       socketName,
+      jarLink,
       audio: this.audio === true,
       socket: null,
       audioSocket: null,
@@ -800,7 +806,7 @@ export class ScrcpyStream {
       this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${scid}, ${this.codec}${session.audio ? ', audio=opus' : ''})`)
       session.server = spawn(adbPath, [
         '-s', serial, 'shell',
-        `CLASSPATH=${DEVICE_JAR} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
+        `CLASSPATH=${session.jarLink} app_process / com.genymobile.scrcpy.Server ${SCRCPY_VERSION} `
         + `scid=${scid} log_level=info control=true audio=${session.audio ? 'true' : 'false'} `
         // Clipboard text is fetched only by explicit requests. The server
         // does not answer GET_CLIPBOARD while autosync is enabled, and we do
@@ -903,7 +909,9 @@ export class ScrcpyStream {
     } catch {
       throw new Error(`scrcpy server jar not found at ${this.jarPath}`)
     }
-    const task = this.jarCacheLock.then(async () => {
+    const key = `${serial}\0${DEVICE_JAR_CACHE}`
+    const previous = jarCacheLocks.get(key) ?? Promise.resolve()
+    const task = previous.then(async () => {
       // scrcpy-server unlinks its CLASSPATH entry on start, so keep a pristine
       // copy and hand each run a symlink: deleting the link leaves the copy.
       const stat = await exec(adbPath, ['-s', serial, 'shell', `stat -c %s ${DEVICE_JAR_CACHE} 2>/dev/null || echo 0`], env)
@@ -914,13 +922,18 @@ export class ScrcpyStream {
         if (push.code !== 0) throw new Error(`adb push failed: ${push.stderr || push.stdout}`)
       }
     })
-    this.jarCacheLock = task.then(() => undefined, () => undefined)
-    return task
+    const settled = task.then(() => undefined, () => undefined)
+    jarCacheLocks.set(key, settled)
+    try {
+      await task
+    } finally {
+      if (jarCacheLocks.get(key) === settled) jarCacheLocks.delete(key)
+    }
   }
 
-  async #pushJar(adbPath, env, serial) {
+  async #pushJar(adbPath, env, serial, jarLink) {
     await this.#ensureJarCache(adbPath, env, serial)
-    const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${DEVICE_JAR}`], env)
+    const link = await exec(adbPath, ['-s', serial, 'shell', `ln -sf ${DEVICE_JAR_CACHE} ${jarLink}`], env)
     if (link.code !== 0) throw new Error(`could not link scrcpy jar: ${link.stderr || link.stdout}`)
   }
 
@@ -1252,5 +1265,17 @@ export class ScrcpyStream {
         await exec(adbPath, ['-s', serial, 'shell', `pkill -f 'scid=${session.scid}' 2>/dev/null || true`], process.env, 10_000)
       }
     }
+    if (serial && session.jarLink) {
+      await exec(adbPath, ['-s', serial, 'shell', `rm -f ${session.jarLink}`], process.env, 5_000)
+    }
+  }
+
+  /** Stop the stream and remove every viewer (used when the Host plugin unloads). */
+  async dispose() {
+    this.viewers.clear()
+    await this.#enqueue(async () => {
+      this.state = 'idle'
+      await this.#stopSession()
+    })
   }
 }

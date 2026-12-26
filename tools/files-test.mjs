@@ -449,7 +449,7 @@ try {
     },
   }
   const tools = createAndroidTools(fakeCtx, controller, { visionHint: 'test', transfers })
-  assert.equal(tools.length, 14)
+  assert.equal(tools.length, 15)
   const tool = name => tools.find(item => item.name === name)
   const exec = { agent: { id: 'agent-test' }, signal: new AbortController().signal }
 

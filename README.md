@@ -3,7 +3,7 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
-- 14 个 `android_*` 工具 + 内置 `android-control` skill
+- 15 个 `android_*` 工具 + 内置 `android-control` skill
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
   无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码，可选同步声音）与图片流（MJPEG）、触摸/鼠标（实验性）回控输入模式、点击/拖动/滚轮/触屏多点触控回控、客户端截图与录制
@@ -26,11 +26,12 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   cordis.patch.yml      bundle 入口
   lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
-  lib/tools.js          14 个模型工具的 schema 与实现
+  lib/tools.js          15 个模型工具的 schema 与实现
   lib/files.js          文件传输引擎：路径限制、按设备排队、原子推拉
   lib/file-routes.js    面板文件接口：目录列表、流式上传/下载
   lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
   lib/scrcpy.js         低延迟 H.264 流（scrcpy-server 生命周期与协议解析）
+  lib/buffer.js         无头视频流保活 + 最近 GOP 缓存 + 按需 ffmpeg 解码（快速截图）
   lib/control.js        scrcpy 控制通道：触摸/滚动/键盘/剪贴板/UHID 鼠标消息
   lib/uhid-mouse.js     UHID 虚拟鼠标：多设备轮换的绝对坐标映射与按键/拖动
   assets/               随包分发的 scrcpy-server v5.0.1（Apache-2.0）
@@ -131,7 +132,8 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 |---|---|
 | `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
 | `android_connect` | 列出 USB / 记忆的无线端点 / mDNS 端点；强制无线重连（只认真正起来的无线传输） |
-| `android_screenshot` | 截图并以图像块交给视觉模型，返回图像尺寸、前台应用、`locked` |
+| `android_stream` | 启动/停止/查看无头视频流帧缓冲；供重复或低延迟截图复用 |
+| `android_screenshot` | 截图并以图像块交给视觉模型；有活跃视频缓冲时默认走缓冲，否则用 adb 并返回前台/锁屏/安全窗口元数据 |
 | `android_ui` | UI 树：可点击/可输入/可滚动元素 + 文本 + bounds + 元素 id |
 | `android_tap` | 按截图坐标或元素 id 点击 |
 | `android_swipe` | 滚动 / 拖拽 |
@@ -143,6 +145,15 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 | `android_push_file` | 将 Session 工作区内一个普通文件复制到手机（默认不覆盖已存在目标） |
 | `android_pull_file` | 将手机上一个普通文件复制到 Session 工作区（默认下载到工作区内、同目录重名不覆盖） |
 | `android_list_files` | 列出手机允许目录（默认 `/sdcard`），定位要拉取的文件 |
+
+`android_stream` 不向模型发送视频：它使用独立的 H.264 scrcpy 会话并在宿主机缓存最新 GOP，
+与浏览器面板的 H.265/H.264、音频和分辨率/帧率设置互不影响；
+活跃期间 `android_screenshot` 默认 `source: "auto"` 用 `ffmpeg` 按需解码最新帧，不再调用 adb
+截图；缓冲不可用时自动回退 adb，`source: "adb"` 可强制无损 PNG 截图与元数据查询。
+缓冲截图受 `scrcpyMaxSize` 限定的流分辨率约束、为有损 JPEG，且不自动唤醒手机；适合多次
+观察或对截图延迟敏感的流程，结束时调用 `android_stream action: "stop"`（空闲
+`streamTtlSeconds` 后也会自动释放）。缓冲截图返回 `source`、`frameAgeMs`，回退时带
+`fallbackReason`。
 
 ## 实时画面面板
 
@@ -436,6 +447,10 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   "scrcpyMaxSize": 1080,
   "scrcpyBitRate": 8000000,
   "scrcpyMaxFps": 60,
+  "streamMaxSize": 1080,
+  "streamBitRate": 8000000,
+  "streamMaxFps": 15,
+  "streamTtlSeconds": 120,
   "fileRoots": ["/sdcard", "/data/local/tmp"],
   "transferMaxBytes": 2147483648,
   "transferTimeoutMs": 1800000
@@ -443,6 +458,12 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 ```
 
 环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
+
+`streamMaxSize` / `streamBitRate` / `streamMaxFps` 是 `android_stream` 独立 H.264 缓冲流的
+长边上限、码率和帧率上限（默认 1080 / 8 Mbps / 15 fps），不会修改浏览器面板使用的
+`scrcpyMaxSize` / `scrcpyBitRate` / `scrcpyMaxFps` 或 H.265/音频选择。
+`streamTtlSeconds` 是视频帧缓冲的空闲超时（秒），每次缓冲截图会刷新；默认 120。
+缓冲解码需要 Host 进程的 `PATH` 中有 `ffmpeg`，否则自动回退 adb 截图。
 
 `adbPath` 默认是 `"adb"`，由运行 DSH Host 的进程按 `PATH` 解析（不是交互终端的 `PATH`）。
 请通过该进程的 `PATH` 或启动前设置的 `DSH_ANDROID_ADB=/绝对路径/adb` 配置 adb；当前

@@ -4,7 +4,7 @@ Drive a **physical Android phone** from DeepSeek Harness over adb — USB or Wi-
 No root, no on-device agent, no APK (except the optional ADBKeyboard IME for
 Unicode text input).
 
-The plugin registers fourteen `android_*` tools, an `android-control` skill (loaded
+The plugin registers fifteen `android_*` tools, an `android-control` skill (loaded
 on demand), and a short prompt section. It runs in the Harness Host process, so
 `adb` sees exactly what your terminal sees: the same `~/.android` keypair, the
 same adb server, the same USB device nodes.
@@ -33,7 +33,8 @@ local root directory or its `plugin/` directory, also works.
 |---|---|
 | `android_status` | Connection (USB/Wi-Fi), model, Android version, display, foreground app, screen/battery state |
 | `android_connect` | List adb devices, remembered wireless endpoints and mDNS-discovered endpoints; force a wireless reconnect (only reports a transport that actually came up over Wi-Fi) |
-| `android_screenshot` | Capture the screen as an image block for a vision model, plus the foreground app and exact image size |
+| `android_stream` | Start, stop, or inspect the headless video frame buffer used for fast repeated screenshots |
+| `android_screenshot` | Capture the screen as an image block for a vision model; uses the active video buffer by default, otherwise adb with foreground/lock/FLAG_SECURE metadata |
 | `android_ui` | Compact UI tree (clickable/editable/scrollable nodes with text, bounds, center, id) |
 | `android_tap` | Tap by point (screenshot-image pixels) or by element id |
 | `android_swipe` | Scroll / drag between two points |
@@ -45,6 +46,18 @@ local root directory or its `plugin/` directory, also works.
 | `android_push_file` | Copy one regular file from the Session workspace to the phone (no overwrite by default) |
 | `android_pull_file` | Copy one regular file from the phone into the Session workspace (no overwrite by default) |
 | `android_list_files` | List an allowed phone directory (default `/sdcard`) to locate a file |
+
+`android_stream` starts a dedicated headless H.264 scrcpy session (independent
+of the browser panel's H.265/audio/resolution/frame-rate settings) and keeps
+the latest GOP in host memory; video is never sent to the model. While it is
+active, `android_screenshot` (default `source: "auto"`) decodes the latest GOP
+on demand with `ffmpeg` instead of calling adb. Pass `source: "adb"` for a
+fresh lossless PNG with foreground app and lock/`FLAG_SECURE` metadata, or when
+the buffer falls back automatically. Buffered frames are lossy, use the
+dedicated stream resolution (`streamMaxSize`), do not auto-wake, and omit
+window metadata. The buffer stops on `android_stream action: "stop"` or after
+`streamTtlSeconds` (default 120) without use. Buffered screenshots require
+`ffmpeg` on the Host process `PATH`; without it they fall back to adb.
 
 ## Live mirror in the Web UI
 
@@ -219,6 +232,13 @@ Optional `${DSH_HOME}/android-control/config.json` (defaults shown):
   "wifiEndpoint": "",
   "wirelessFallback": "off",
   "tcpipPort": 5555,
+  "scrcpyMaxSize": 1080,
+  "scrcpyBitRate": 8000000,
+  "scrcpyMaxFps": 60,
+  "streamMaxSize": 1080,
+  "streamBitRate": 8000000,
+  "streamMaxFps": 15,
+  "streamTtlSeconds": 120,
   "fileRoots": ["/sdcard", "/data/local/tmp"],
   "transferMaxBytes": 2147483648,
   "transferTimeoutMs": 1800000
