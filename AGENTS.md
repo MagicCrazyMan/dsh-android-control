@@ -41,6 +41,7 @@ npm run build:client                           # 从 src/client/ 生成 plugin/c
 npm run check:client                           # 确认生成产物与源码同步
 node tools/validate.mjs                        # 校验 15 个工具定义
 node tools/buffer-test.mjs                     # 视频帧缓冲与截图回退测试（假流，不碰真机）
+node tools/executables-test.mjs                # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg）
 node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
 node tools/client-loader-test.mjs              # Client loader/React external/slot 契约
 node tools/client-modules-test.mjs             # 提取后的纯客户端模块测试
@@ -60,9 +61,9 @@ plugin_manager set_plugin include:android-control enabled=true
 
 ## 运行时约束（踩过的坑，别重复）
 
-- `adb` 必须配置在运行 DSH Host 的进程环境变量中（`PATH`，或启动前设置 `DSH_ANDROID_ADB`
-  指向绝对路径；不是交互终端的 `PATH`）。`config.json` 的 `adbPath` 目前不替换主 adb 客户端，
-  插件也不自动探测 SDK 目录。
+- `adb` 与 `ffmpeg` 路径在 DSH 插件页的 `android-control` 行配置中设置（`Config` 的易变字段
+  `adbPath` / `ffmpegPath`，默认留空；留空回退到运行 DSH Host 的进程环境变量
+  `DSH_ANDROID_ADB` / `DSH_FFMPEG`，再回退到 `config.json` 与 `PATH`）。插件不自动探测 SDK 目录。
 - 手机以 shell 用户执行；无 root。ColorOS 会拦截 `settings put`（亮度等），
   不要写成"已支持"。
 - `scrcpy-server` 启动时会删除自己的 jar（CLASSPATH 文件），所以每次启动都重新

@@ -56,7 +56,7 @@ class FakeScrcpy {
 function fakeController() {
   return {
     state: { serial: 'FAKE-SERIAL' },
-    config: { streamTtlSeconds: 120 },
+    config: { streamTtlSeconds: 120, ffmpegPath: '/custom/ffmpeg' },
     async resolve() { return { serial: 'FAKE-SERIAL', transport: 'usb' } },
     async deviceSize() { return { width: 1080, height: 2400 } },
   }
@@ -78,6 +78,7 @@ const buffer = new StreamBuffer({
       frames: input.frames.map(frame => Buffer.from(frame).toString()),
       width: input.width,
       height: input.height,
+      ffmpegPath: input.ffmpegPath,
     })
     return {
       data: Buffer.from([0xff, 0xd8, 0xff, 0xd9]),
@@ -115,6 +116,7 @@ assert.deepEqual(decodeCalls.at(-1), {
   frames: ['key-1'],
   width: 486,
   height: 1080,
+  ffmpegPath: '/custom/ffmpeg',
 })
 
 scrcpy.pushFrame({ payload: Buffer.from('delta-1') })

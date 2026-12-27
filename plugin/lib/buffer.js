@@ -10,6 +10,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { normalizeExecutablePath } from './executables.js'
 import { PACKET_FLAG_CONFIG, PACKET_FLAG_KEY } from './scrcpy.js'
 
 export const DEFAULT_TTL_SECONDS = 120
@@ -78,7 +79,9 @@ export function decodeGopWithFfmpeg(input) {
   if (!config || config.length === 0) return Promise.reject(new Error('missing H.264 config packet'))
   if (!Array.isArray(frames) || frames.length === 0) return Promise.reject(new Error('no video frames are buffered'))
   if (signal?.aborted) return Promise.reject(abortError('video frame decode'))
-  const ffmpegPath = input.ffmpegPath ?? process.env.DSH_FFMPEG ?? 'ffmpeg'
+  const ffmpegPath = normalizeExecutablePath(input.ffmpegPath)
+    || normalizeExecutablePath(process.env.DSH_FFMPEG)
+    || 'ffmpeg'
   const lastIndex = frames.length - 1
   const args = [
     '-hide_banner', '-loglevel', 'error',
@@ -391,6 +394,7 @@ export class StreamBuffer {
       width: meta.width,
       height: meta.height,
       signal,
+      ffmpegPath: this.controller?.config?.ffmpegPath,
     })
     if (!frame?.data || frame.data.length === 0) throw new Error('video frame decoder returned no image')
     this.touch()

@@ -32,6 +32,7 @@ import { ensurePanelStyles } from './ui/styles.js'
 import { AndroidClipboard, clipboardUi } from './windows/Clipboard.js'
 import { AndroidDetails } from './windows/Details.js'
 import { AndroidFiles, filesUi } from './windows/Files.js'
+import { AndroidPluginSettings } from './settings/AndroidPluginSettings.js'
 
 function AndroidMirror() {
   const [open, setOpen] = React.useState(false)
@@ -1735,6 +1736,10 @@ const clientPlugin = {
       order: 60,
       label: () => 'Android 设备',
     }, DevicePairingSettings))
+    ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+      name: 'plugins.row.config',
+      key: 'dsh-android-control#android-control',
+    }, AndroidPluginSettings))
   },
 }
 

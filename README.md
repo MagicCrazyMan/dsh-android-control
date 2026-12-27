@@ -54,11 +54,12 @@ CHANGELOG.md
 
 ## 快速开始
 
-> **前提：`adb` 必须配置在运行 DSH Host 的进程的环境变量里。** 插件默认直接执行 `adb`，
-> 按该进程的 `PATH` 查找；交互终端里能运行 `adb` 并不够（systemd、桌面自启、Docker 等启动方式的
-> `PATH` 可能不同，需要在启动 DSH 的服务/容器环境里配置 `PATH`）。也可以不改 `PATH`，在启动
-> DSH 前设置环境变量 `DSH_ANDROID_ADB=/绝对路径/adb`。环境变量在插件加载时读取，修改后需重载
-> 插件或重启 DSH。插件不自动探测常见 SDK 目录，找不到时会报 `spawn adb ENOENT`。
+> **前提：DSH Host 进程能找到 `adb`（以及可选的 `ffmpeg`）。** 可以在 DSH 插件页打开
+> `dsh-android-control` 的 `android-control` 行配置，在“可执行文件路径”中填写 `adb` 与
+> `ffmpeg` 的绝对路径（默认留空，保存后立即生效）；留空时回退到运行 DSH Host 进程的环境变量
+> `DSH_ANDROID_ADB` / `DSH_FFMPEG`，再回退到该进程的 `PATH`（交互终端里能运行 `adb` 并不够，
+> systemd、桌面自启、Docker 等启动方式的 `PATH` 可能不同）。插件不自动探测常见 SDK 目录，
+> 找不到时会报 `spawn adb ENOENT`。
 
 ### 1. 安装插件
 
@@ -536,6 +537,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   "wifiEndpoint": "",
   "wirelessFallback": "tcpip",
   "tcpipPort": 5555,
+  "ffmpegPath": "ffmpeg",
   "scrcpyMaxSize": 1080,
   "scrcpyBitRate": 8000000,
   "scrcpyMaxFps": 60,
@@ -549,18 +551,23 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 }
 ```
 
-环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
+环境变量覆盖：`DSH_ANDROID_ADB`、`DSH_FFMPEG`、`DSH_ANDROID_SERIAL`、`DSH_ANDROID_TRANSPORT`。
 
 `streamMaxSize` / `streamBitRate` / `streamMaxFps` 是 `android_stream` 独立 H.264 缓冲流的
 长边上限、码率和帧率上限（默认 1080 / 8 Mbps / 15 fps），不会修改浏览器面板使用的
 `scrcpyMaxSize` / `scrcpyBitRate` / `scrcpyMaxFps` 或 H.265/音频选择。
 `streamTtlSeconds` 是视频帧缓冲的空闲超时（秒），每次缓冲截图会刷新；默认 120。
-缓冲解码需要 Host 进程的 `PATH` 中有 `ffmpeg`，否则自动回退 adb 截图。
+缓冲解码需要 `ffmpeg`，否则自动回退 adb 截图。
 
-`adbPath` 默认是 `"adb"`，由运行 DSH Host 的进程按 `PATH` 解析（不是交互终端的 `PATH`）。
-请通过该进程的 `PATH` 或启动前设置的 `DSH_ANDROID_ADB=/绝对路径/adb` 配置 adb；当前
-`config.json` 里的 `adbPath` 不会替换主 adb 客户端。环境变量在插件加载时读取，修改后需重载插件
-或重启 DSH。
+`adb` 与 `ffmpeg` 路径按以下顺序解析：
+
+1. DSH 插件页 `dsh-android-control` → `android-control` 行配置中的“可执行文件路径”
+   （`adbPath` / `ffmpegPath`，默认留空，保存后热生效）；
+2. 环境变量 `DSH_ANDROID_ADB` / `DSH_FFMPEG`（在插件加载或设置变更时读取）；
+3. `config.json` 的 `adbPath` / `ffmpegPath`；
+4. 默认 `"adb"` / `"ffmpeg"`，由运行 DSH Host 的进程按 `PATH` 解析（不是交互终端的 `PATH`）。
+
+设置留空即回退到环境变量；找不到对应可执行文件时会报 `spawn adb ENOENT` 或 ffmpeg 相关错误。
 
 运行状态（每台手机记忆的无线端点 `endpoints`、最近端点、无线兜底结果、镜像首帧编码信息）
 保存在 `${DSH_HOME}/android-control/state.json`，排查问题时可直接查看。文件传输的宿主
@@ -672,7 +679,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 | 现象 | 处理 |
 |---|---|
-| `spawn adb ENOENT` / 找不到 `adb` | 确认**运行 DSH Host 的进程**的 `PATH` 包含 adb（在启动 DSH 的服务/容器环境里配置）；或启动前设 `DSH_ANDROID_ADB=/绝对路径/adb`，再重载插件 |
+| `spawn adb ENOENT` / 找不到 `adb` | 在 DSH 插件页的 `android-control` 行配置填写 adb 绝对路径；或确认**运行 DSH Host 的进程**的 `PATH` 包含 adb，或设置 `DSH_ANDROID_ADB=/绝对路径/adb` |
 | 工具列表里没有 `android_*` | 插件未加载：检查 profile bundle 是否启用；用 `plugin_manager` 对 `include:android-control` 禁用再启用可重载 |
 | `android_status` 显示 `connected: false` | `android_connect action=list` 看 USB / 记忆端点 / mDNS 端点；确认手机无线调试仍开启 |
 | 重启后只有一台手机恢复无线 | 旧版只记一个端点；升级后每台手机的端点在 `state.json` 的 `endpoints` 里，`android_connect action=reconnect` 可立即补回 |

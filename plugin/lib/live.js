@@ -26,10 +26,13 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
 
-/** @returns {boolean} whether an ffmpeg binary can be spawned. */
-function ffmpegAvailable() {
+/**
+ * @param {string} ffmpegPath
+ * @returns {boolean} whether an ffmpeg binary can be spawned.
+ */
+function ffmpegAvailable(ffmpegPath) {
   try {
-    return spawnSync('ffmpeg', ['-version'], { stdio: 'ignore' }).status === 0
+    return spawnSync(ffmpegPath, ['-version'], { stdio: 'ignore' }).status === 0
   } catch {
     return false
   }
@@ -68,11 +71,12 @@ function jpegDimensions(buffer) {
  * Encode one PNG frame to a smaller JPEG with a short-lived ffmpeg process.
  * @param {Buffer} png
  * @param {number} maxWidth
+ * @param {string} ffmpegPath
  * @returns {Promise<{ data: Buffer, mediaType: string }|null>}
  */
-function encodeWithFfmpeg(png, maxWidth) {
+function encodeWithFfmpeg(png, maxWidth, ffmpegPath) {
   return new Promise((resolve) => {
-    const child = spawn('ffmpeg', [
+    const child = spawn(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error',
       '-f', 'image2pipe', '-i', 'pipe:0',
       '-vf', `scale=${maxWidth}:-2`,
@@ -103,15 +107,26 @@ class FrameEncoder {
   /**
    * @param {number} maxWidth
    * @param {object} [logger]
+   * @param {(() => string)|string} [resolveFfmpegPath]
    */
-  constructor(maxWidth, logger) {
+  constructor(maxWidth, logger, resolveFfmpegPath) {
     this.maxWidth = maxWidth
     this.logger = logger
+    this.resolveFfmpegPath = typeof resolveFfmpegPath === 'function'
+      ? resolveFfmpegPath
+      : () => resolveFfmpegPath || 'ffmpeg'
     this.sharp = null
     this.ffmpeg = false
+    this.ffmpegBinary = null
     this.loaded = false
     /** @type {'sharp'|'ffmpeg'|'png'|null} */
     this.mode = null
+  }
+
+  /** @returns {string} */
+  #currentFfmpegPath() {
+    const path = this.resolveFfmpegPath()
+    return typeof path === 'string' && path.trim() !== '' ? path.trim() : 'ffmpeg'
   }
 
   /**
@@ -161,7 +176,8 @@ class FrameEncoder {
       }
     }
     if (this.sharp === null) {
-      this.ffmpeg = ffmpegAvailable()
+      this.ffmpegBinary = this.#currentFfmpegPath()
+      this.ffmpeg = ffmpegAvailable(this.ffmpegBinary)
       this.sharpError = String(lastError?.message ?? lastError ?? 'unknown')
       this.logger?.warn?.(this.ffmpeg
         ? `[android-control] sharp unavailable (${this.sharpError}): the mirror encodes JPEG with one ffmpeg process per frame`
@@ -175,6 +191,14 @@ class FrameEncoder {
    */
   async encode(png) {
     await this.#load()
+    if (this.sharp === null) {
+      const ffmpegPath = this.#currentFfmpegPath()
+      if (ffmpegPath !== this.ffmpegBinary) {
+        this.ffmpegBinary = ffmpegPath
+        this.ffmpeg = ffmpegAvailable(ffmpegPath)
+        this.mode = this.ffmpeg ? 'ffmpeg' : 'png'
+      }
+    }
     if (this.sharp !== null) {
       try {
         const result = await this.sharp(png)
@@ -187,7 +211,7 @@ class FrameEncoder {
         return null
       }
     }
-    if (this.ffmpeg) return encodeWithFfmpeg(png, this.maxWidth)
+    if (this.ffmpeg) return encodeWithFfmpeg(png, this.maxWidth, this.ffmpegBinary)
     return { data: png, mediaType: 'image/png', width: 0, height: 0 }
   }
 }
@@ -203,7 +227,11 @@ export class MirrorHub {
     this.maxWidth = options.maxWidth ?? 540
     this.intervalMs = options.intervalMs ?? FRAME_INTERVAL_MS
     this.logger = options.logger
-    this.encoder = new FrameEncoder(this.maxWidth, options.logger)
+    this.encoder = new FrameEncoder(
+      this.maxWidth,
+      options.logger,
+      () => controller?.config?.ffmpegPath || 'ffmpeg',
+    )
     /** @type {Set<(frame: object) => void>} */
     this.listeners = new Set()
     /** @type {{ data: Buffer, mediaType: string, width: number, height: number, deviceWidth: number, deviceHeight: number, at: number }|null} */

@@ -4,9 +4,9 @@
 
 - Node 22.19+ / 24（与 DSH 一致）
 - 首次开发先运行 `npm install`（只安装 esbuild 等开发依赖，不进入浏览器运行时）
-- `adb` 必须配置在**运行 Node/DSH 的进程**的环境变量中（`PATH` 中，不是只需交互终端可用；
-  systemd、容器等按自身环境配置），或在启动前设置 `DSH_ANDROID_ADB` 指向绝对路径；
-  `config.json` 里的 `adbPath` 目前不会替换主 adb 客户端；宿主用户能访问 USB 设备节点
+- `adb` 与 `ffmpeg` 可在 DSH 插件页的 `android-control` 行配置中填写路径（默认留空，保存后
+  热生效），留空时回退到**运行 Node/DSH 的进程**的环境变量 `DSH_ANDROID_ADB` / `DSH_FFMPEG`
+  （`PATH` 中，不是只需交互终端可用；systemd、容器等按自身环境配置）；宿主用户能访问 USB 设备节点
   （见根 README 的 udev 规则）
 - DSH 以 `web` profile 运行，插件已安装（profile 的 `node_modules` 里是
   `dsh-android-control -> 本仓库/plugin` 的符号链接）
@@ -52,6 +52,7 @@ node tools/client-modules-test.mjs # 媒体、键盘布局、输入能力等纯�
 node tools/validate.mjs     # 15 个工具的 schema/定义校验
 node tools/window-info-test.mjs # 单次 dumpsys window 的前台窗口/FLAG_SECURE 解析测试
 node tools/buffer-test.mjs  # 视频帧缓冲、TTL 与缓冲/回退截图路径测试（假流，离线）
+node tools/executables-test.mjs # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg，离线）
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
 node tools/notice-test.mjs  # 消息文案精简、镜像画面内消息与灵动岛接线离线测试
 node tools/panel-size-test.mjs # 面板面积尺寸、拖拽投影、持久化与旧缩放迁移离线测试

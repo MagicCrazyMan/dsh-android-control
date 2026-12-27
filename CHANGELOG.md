@@ -2,6 +2,15 @@
 
 ## [未发布]
 
+### Added
+
+- **插件设置面板自定义 adb / ffmpeg 路径**：在 DSH 插件页的 `dsh-android-control` →
+  `android-control` 行配置新增 `adbPath` 与 `ffmpegPath` 两个输入（默认留空）。设置优先于
+  环境变量；留空时回退到 `DSH_ANDROID_ADB` / `DSH_FFMPEG`，再回退到 `config.json` 与
+  `PATH` 中的 `adb` / `ffmpeg`，保存后热生效。缓冲截图解码、镜像 ffmpeg 兜底编码、
+  scrcpy 与字段助手均使用解析后的路径；调试开关持久化时不再把运行时路径写回
+  `config.json`。
+
 ## [0.25.0] - 2026-12-27
 
 ### Added

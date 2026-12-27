@@ -229,6 +229,7 @@
 .dsh-ac-kv-row .dsh-ac-field-label { margin-bottom: 0; }
 .dsh-ac-device-edit { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr); gap: 12px; align-items: start; }
 .dsh-ac-input-wrap { display: flex; flex-direction: column; min-width: 0; }
+.dsh-ac-field-hint { margin-top: 4px; }
 .dsh-ac-input {
   width: 100%;
   min-height: 32px;

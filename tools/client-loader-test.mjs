@@ -70,7 +70,7 @@ assert.equal(registered.length, 0, 'factory evaluation must stay free of slot si
 const ctx = {
   slots: {
     inject(name, callback) {
-      assert.ok(['shell.overlay', 'settings.section'].includes(name), `unexpected slot ${name}`)
+      assert.ok(['shell.overlay', 'settings.section', 'plugins.row.config'].includes(name), `unexpected slot ${name}`)
       return callback()
     },
     register(options, component) {
@@ -80,7 +80,9 @@ const ctx = {
 }
 plugin.apply(ctx)
 
-assert.deepEqual(registered.map(item => [item.options.id, item.options.order]), [
+assert.deepEqual(registered
+  .filter(item => item.options.name !== 'plugins.row.config')
+  .map(item => [item.options.id, item.options.order]), [
   ['android-mirror', 90],
   ['android-keyboard', 91],
   ['android-details', 92],
@@ -88,6 +90,10 @@ assert.deepEqual(registered.map(item => [item.options.id, item.options.order]), 
   ['android-clipboard', 94],
   ['android-devices', 60],
 ])
+assert.deepEqual(
+  registered.filter(item => item.options.name === 'plugins.row.config').map(item => item.options.key),
+  ['dsh-android-control#android-control'],
+)
 assert.ok(registered.every(item => typeof item.component === 'function'))
 assert.equal(styles.length, 1, 'apply must inject exactly one shared stylesheet')
 assert.equal(styles[0].id, 'dsh-android-panel-styles')

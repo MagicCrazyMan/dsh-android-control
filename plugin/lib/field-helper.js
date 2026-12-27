@@ -117,7 +117,6 @@ export class FieldHelperClient {
   constructor(controller, options = {}) {
     this.controller = controller
     this.logger = options.logger
-    this.adbPath = controller.config.adbPath
     // The token is only shared with the helper through an adb shell broadcast
     // protected by android.permission.DUMP; it never leaves the local adb path.
     this.token = randomBytes(16).toString('hex')
@@ -131,7 +130,7 @@ export class FieldHelperClient {
 
   /** @param {string} serial @param {string[]} args */
   async #adb(serial, args, timeoutMs = 5000) {
-    return execAdb(this.adbPath, ['-s', serial, ...args], timeoutMs)
+    return execAdb(this.controller.config.adbPath || 'adb', ['-s', serial, ...args], timeoutMs)
   }
 
   /** @param {string} serial */

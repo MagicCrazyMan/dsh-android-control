@@ -10,10 +10,11 @@
  */
 
 import { appendFileSync, readFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import z from '@deepseek-ai/schemastery'
 import { AndroidController } from './lib/device.js'
 import { AppDeviceManager } from './lib/app-devices.js'
 import { DeviceConnectionHub } from './lib/device-channel.js'
@@ -21,10 +22,12 @@ import { DevicePairingService } from './lib/device-pairing.js'
 import { createDeviceRouteSet } from './lib/device-routes.js'
 import { StreamBuffer } from './lib/buffer.js'
 import { createPanelChannelHandler } from './lib/channel.js'
+import { readExecutableSetting } from './lib/executables.js'
 import { FieldHelperClient } from './lib/field-helper.js'
 import { FileTransferManager } from './lib/files.js'
 import { FILES_DOWNLOAD_PATH, FILES_LIST_PATH, FILES_UPLOAD_PATH, createFileRouteHandlers } from './lib/file-routes.js'
 import { InputSessionStore } from './lib/input.js'
+import { encodeLiveWsEvent } from './lib/live-ws.js'
 import { MirrorHub } from './lib/live.js'
 import { createOps, OP_LANES } from './lib/ops.js'
 import { ScrcpyStream, SCRCPY_VERSION } from './lib/scrcpy.js'
@@ -34,57 +37,24 @@ import { acceptWebSocket, websocketFrame } from './lib/ws.js'
 export const name = 'android-control'
 export const inject = ['tools', 'systemPrompt']
 
+/**
+ * Optional executable paths from the DSH Plugins settings panel.
+ * Both default to blank, which falls back to DSH_ANDROID_ADB / DSH_FFMPEG
+ * and then `adb` / `ffmpeg` on the Host process PATH.
+ */
+export const Config = z.object({
+  adbPath: z.string().default('')
+    .description('Path to the adb executable. Leave empty to use DSH_ANDROID_ADB or adb from PATH.')
+    .volatile(),
+  ffmpegPath: z.string().default('')
+    .description('Path to the ffmpeg executable. Leave empty to use DSH_FFMPEG or ffmpeg from PATH.')
+    .volatile(),
+})
+
 /** Prompt-section order: tool guidance lives in 100–199 (see system-prompt docs). */
 const SECTION_ORDER = 160
 
-/**
- * Serialize one ScrcpyStream event for the live WebSocket.
- *
- * Without audio the legacy wire format is unchanged: one JSON text frame for
- * the video metadata, then raw 12-byte-headered video packets as binary
- * frames. With audio negotiated every binary frame carries a 1-byte channel
- * id (0 = video, 1 = audio), and audio metadata/errors are JSON text frames.
- * @param {object} event
- * @param {boolean} audio
- * @returns {{ kind: 'text'|'binary', data: string|Buffer }|null}
- */
-export function encodeLiveWsEvent(event, audio) {
-  if (event.type === 'meta') {
-    return {
-      kind: 'text',
-      data: JSON.stringify({
-        v: 1,
-        codec: event.codec,
-        width: event.width,
-        height: event.height,
-        description: event.description ? Buffer.from(event.description).toString('base64') : null,
-      }),
-    }
-  }
-  if (event.type === 'packet') {
-    const frame = Buffer.concat([event.header, event.payload])
-    return { kind: 'binary', data: audio ? Buffer.concat([Buffer.from([0]), frame]) : frame }
-  }
-  if (event.type === 'audio-meta') {
-    return {
-      kind: 'text',
-      data: JSON.stringify({
-        type: 'audio-meta',
-        codec: event.codec,
-        sampleRate: event.sampleRate,
-        channels: event.channels,
-        description: event.description ? Buffer.from(event.description).toString('base64') : null,
-      }),
-    }
-  }
-  if (event.type === 'audio-packet') {
-    return { kind: 'binary', data: Buffer.concat([Buffer.from([1]), event.header, event.payload]) }
-  }
-  if (event.type === 'audio-error') {
-    return { kind: 'text', data: JSON.stringify({ type: 'audio-error', message: event.message }) }
-  }
-  return null
-}
+export { encodeLiveWsEvent }
 
 /** Same-origin mirror stream consumed by `client.js`. */
 const MIRROR_PATH = '/android/live.mjpg'
@@ -238,9 +208,23 @@ function readJsonBody(req, limit = 4096) {
 /**
  * Install the Android tools, skill and prompt guidance.
  * @param {import('@deepseek-ai/cordis').Context} ctx
+ * @param {{ adbPath?: unknown, ffmpegPath?: unknown }} [config] live plugin config (volatile refs)
  */
-export function apply(ctx) {
-  const controller = new AndroidController({ stateDir: resolveStateDir(), logger: ctx.logger })
+export function apply(ctx, config = {}) {
+  const readExecutableSettings = () => ({
+    adbPath: readExecutableSetting(config?.adbPath),
+    ffmpegPath: readExecutableSetting(config?.ffmpegPath),
+  })
+  const initialExecutables = readExecutableSettings()
+  const controller = new AndroidController({
+    stateDir: resolveStateDir(),
+    logger: ctx.logger,
+    adbPathSetting: initialExecutables.adbPath,
+    ffmpegPathSetting: initialExecutables.ffmpegPath,
+  })
+  ctx.on('loader/volatile-update', () => {
+    controller.setExecutableSettings(readExecutableSettings())
+  })
   const transfers = new FileTransferManager({ controller, logger: ctx.logger })
   const inputSessions = new InputSessionStore()
   const debugEnabled = () => controller.config.debug === true
@@ -1061,8 +1045,17 @@ export function apply(ctx) {
         try {
           const body = await readJsonBody(req)
           controller.config.debug = body.on === true
+          const configPath = join(controller.stateDir, 'config.json')
+          let stored = {}
           try {
-            await writeFile(join(controller.stateDir, 'config.json'), `${JSON.stringify(controller.config, null, 2)}\n`, 'utf8')
+            const parsed = JSON.parse(await readFile(configPath, 'utf8'))
+            if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) stored = parsed
+          } catch {
+            // First save: keep only the explicit debug switch so runtime paths are not persisted.
+          }
+          stored.debug = controller.config.debug
+          try {
+            await writeFile(configPath, `${JSON.stringify(stored, null, 2)}\n`, 'utf8')
           } catch {
             // Persisting is best effort; the in-memory switch still applies.
           }

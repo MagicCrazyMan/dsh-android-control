@@ -176,15 +176,15 @@ run as the shell user without root, and `transferMaxBytes` (default 2 GiB) /
 
 ## Prerequisites (one-time, per computer + phone)
 
-1. **adb** configured in the environment of the process running the DSH Host: the
-   plugin runs `adb` from that process's `PATH` (not necessarily your interactive
-   shell's; systemd, desktop launchers, and containers often have a different
-   `PATH`, so set it in the service or container environment). Alternatively, set
-   `DSH_ANDROID_ADB=/absolute/path/to/adb` before starting DSH. The environment is
-   read when the plugin loads, so reload the plugin or restart DSH after changing
-   it. The plugin does not scan common SDK directories, and `adbPath` in
-   `config.json` does not replace the main adb client yet; a missing binary fails
-   with `spawn adb ENOENT`.
+1. **adb** (and optionally **ffmpeg**) available to the process running the DSH
+   Host. Open the DSH Plugins page, select the `android-control` row of
+   `dsh-android-control`, and set the adb/ffmpeg paths in its configuration
+   (blank by default; saving applies immediately). A blank path falls back to
+   `DSH_ANDROID_ADB` / `DSH_FFMPEG`, then `adb` / `ffmpeg` from the Host
+   process `PATH` (not necessarily your interactive shell's; systemd, desktop
+   launchers, and containers often have a different `PATH`). The plugin does
+   not scan common SDK directories; a missing binary fails with
+   `spawn adb ENOENT`.
 2. **USB access for a normal user** — a udev rule for the vendor, e.g. OnePlus/OPPO:
    ```bash
    sudo tee /etc/udev/rules.d/99-android-oneplus.rules >/dev/null <<'EOF'
@@ -232,6 +232,7 @@ Optional `${DSH_HOME}/android-control/config.json` (defaults shown):
   "wifiEndpoint": "",
   "wirelessFallback": "off",
   "tcpipPort": 5555,
+  "ffmpegPath": "ffmpeg",
   "scrcpyMaxSize": 1080,
   "scrcpyBitRate": 8000000,
   "scrcpyMaxFps": 60,
@@ -245,14 +246,14 @@ Optional `${DSH_HOME}/android-control/config.json` (defaults shown):
 }
 ```
 
-Environment overrides: `DSH_ANDROID_ADB`, `DSH_ANDROID_SERIAL`,
+Environment overrides: `DSH_ANDROID_ADB`, `DSH_FFMPEG`, `DSH_ANDROID_SERIAL`,
 `DSH_ANDROID_TRANSPORT`.
 
-- `adbPath` defaults to `adb` and is resolved through the `PATH` of the process
-  running the DSH Host; configure adb through that `PATH` or `DSH_ANDROID_ADB`
-  before starting DSH (read when the plugin loads; reload the plugin or restart
-  DSH after changing it). Do not rely on `adbPath` in `config.json` for the main
-  adb client.
+- `adbPath` and `ffmpegPath` resolve as: DSH plugin settings (`adbPath` /
+  `ffmpegPath` in the `android-control` row configuration, live-reloaded) →
+  `DSH_ANDROID_ADB` / `DSH_FFMPEG` → `config.json` → `adb` / `ffmpeg` on the
+  Host process `PATH`. Leave the settings blank to use the environment
+  variables.
 - `transport: auto` prefers USB and falls back to Wi-Fi; `usb`/`wifi` are strict.
 - `serial` pins the device when several are connected.
 - `autoConnect` reconnects over Wi-Fi when no authorized device is present, and a

@@ -12,6 +12,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Adb, discoverWireless, isWirelessSerial } from './adb.js'
+import { normalizeExecutablePath, resolveExecutablePath } from './executables.js'
 
 /** Windows that cover the app but are not the app itself (ColorOS lock/charge UI). */
 const OVERLAY_WINDOW = /OplusChargeAnimationView|NotificationShade|Keyguard/i
@@ -79,6 +80,8 @@ export const KEY_CODES = {
 const DEFAULT_CONFIG = {
   /** adb executable; an absolute path is best under a service manager. */
   adbPath: 'adb',
+  /** ffmpeg executable used to decode buffered frames; empty/absent uses DSH_FFMPEG or PATH. */
+  ffmpegPath: 'ffmpeg',
   /** Pin one device serial; empty means the single connected/authorized device. */
   serial: '',
   /** `auto` prefers USB and falls back to Wi-Fi; `usb`/`wifi` are strict. */
@@ -290,15 +293,21 @@ export function normalizeAppUiTree(input, maxNodes) {
 /** Owns connection state and every device operation for one phone. */
 export class AndroidController {
   /**
-   * @param {{ adbPath?: string, stateDir: string, config?: Partial<typeof DEFAULT_CONFIG>, logger?: object }} options
+   * @param {{ stateDir: string, config?: Partial<typeof DEFAULT_CONFIG>, logger?: object, adbPathSetting?: string, ffmpegPathSetting?: string }} options
    */
   constructor(options) {
     this.stateDir = options.stateDir
     this.logger = options.logger
     this.config = { ...DEFAULT_CONFIG, ...options.config }
-    if (process.env.DSH_ANDROID_ADB) this.config.adbPath = process.env.DSH_ANDROID_ADB
+    /** User fallback in config.json / constructor config, below settings and env. */
+    this.adbPathBase = normalizeExecutablePath(this.config.adbPath)
+    this.ffmpegPathBase = normalizeExecutablePath(this.config.ffmpegPath)
+    /** Values from the DSH plugin settings panel; empty falls back to env. */
+    this.adbPathSetting = normalizeExecutablePath(options.adbPathSetting)
+    this.ffmpegPathSetting = normalizeExecutablePath(options.ffmpegPathSetting)
     if (process.env.DSH_ANDROID_SERIAL) this.config.serial = process.env.DSH_ANDROID_SERIAL
     if (process.env.DSH_ANDROID_TRANSPORT) this.config.transport = process.env.DSH_ANDROID_TRANSPORT
+    this.#syncExecutablePaths()
     this.adb = new Adb({ adbPath: this.config.adbPath, logger: this.logger })
     /**
      * Optional AppDeviceManager, attached by the Host plugin once the paired
@@ -326,14 +335,37 @@ export class AndroidController {
     this.ready = this.#load()
   }
 
+  /** Recompute effective executable paths: settings > environment > config file > default. */
+  #syncExecutablePaths() {
+    this.config.adbPath = resolveExecutablePath(this.adbPathSetting, 'DSH_ANDROID_ADB', this.adbPathBase || 'adb')
+    this.config.ffmpegPath = resolveExecutablePath(this.ffmpegPathSetting, 'DSH_FFMPEG', this.ffmpegPathBase || 'ffmpeg')
+    if (this.adb) this.adb.adbPath = this.config.adbPath
+  }
+
+  /**
+   * Apply the plugin settings panel values (empty clears the override).
+   * @param {{ adbPath?: string, ffmpegPath?: string }} settings
+   */
+  setExecutableSettings(settings = {}) {
+    if (Object.hasOwn(settings, 'adbPath')) this.adbPathSetting = normalizeExecutablePath(settings.adbPath)
+    if (Object.hasOwn(settings, 'ffmpegPath')) this.ffmpegPathSetting = normalizeExecutablePath(settings.ffmpegPath)
+    this.#syncExecutablePaths()
+  }
+
   async #load() {
     await mkdir(this.stateDir, { recursive: true })
+    let config = null
     try {
-      const config = JSON.parse(await readFile(join(this.stateDir, 'config.json'), 'utf8'))
+      config = JSON.parse(await readFile(join(this.stateDir, 'config.json'), 'utf8'))
       this.config = { ...this.config, ...config }
     } catch {
       // No config file: defaults apply.
     }
+    if (config !== null && typeof config === 'object') {
+      if (Object.hasOwn(config, 'adbPath')) this.adbPathBase = normalizeExecutablePath(config.adbPath)
+      if (Object.hasOwn(config, 'ffmpegPath')) this.ffmpegPathBase = normalizeExecutablePath(config.ffmpegPath)
+    }
+    this.#syncExecutablePaths()
     try {
       this.state = JSON.parse(await readFile(join(this.stateDir, 'state.json'), 'utf8'))
     } catch {
