@@ -2,6 +2,65 @@
 
 ## [未发布]
 
+### Added
+
+- **APP 设备 scrcpy H.265 视频**：helper 通过 MediaCodec 检测 HEVC 编码器并在可用时上报
+  `scrcpy.h265`，`scrcpy.start` 接受 `codec=h264|h265` 并传递给 scrcpy-server；
+  `/android/info` 在 APP 模式返回真实的 `hevcHardwareEncoder`，面板沿用既有 HEVC 协商。
+  真机验证 `/android/live.ws?codec=h265` 返回 `hvc1.1.6.L120.B0`、486×1080、hvcC 配置与
+  HEVC 帧，H.265 + Opus 同时开流及 scrcpy 控制通道均正常。
+- **APP 设备 scrcpy Opus 音频流**：Android 10+ 的 helper 上报 `scrcpy.audio`，
+  `scrcpy.start` 可按请求启用 `audio_codec=opus audio_source=output`（48 kHz 双声道），
+  `/android/info` 据此返回 `audioCaptureSupported:true`。Host 在 APP 模式通过 `DSB2`
+  打开音频 socket 并复用现有 `AudioStreamParser`，面板的 `/android/live.ws?audio=opus`
+  可收到 `audio-meta`、`audio-packet` 与 `audio-error`；音频失败不影响 H.264 视频。
+- **APP 设备文件传输**：通过 DSH 配对的 APP 设备在 `files` scope 下支持文件浏览、上传、
+  下载和覆盖发布。helper UserService 新增文件路径/状态/列表、分块读写、改名与清理原语，
+  以 `O_NOFOLLOW` 拒绝跟随最终符号链接；Host 继续在配置根目录内校验路径并复用现有
+  `android_list_files`、`android_push_file`、`android_pull_file` 工具与面板文件路由。
+  上传按最多 160 KiB 分块写入同目录暂存文件后校验发布，下载按最多 4 MiB 二进制结果分块
+  写回宿主机；APP 目录列表单次最多返回 500 项并带 `truncated`。已真机验证 500 KiB、6 MiB、
+  空文件、覆盖与冲突处理。
+- **APP 设备 scrcpy H.264 视频与控制流**：helper APK 打包 scrcpy-server 5.0.1，Shizuku
+  UserService 以 shell 身份启动并通过本机回环 TCP 桥接 scrcpy 抽象 socket；Host 设备
+  WebSocket 新增 `DSB2` 双向字节流帧及 `stream-open/close` 控制消息，`ScrcpyStream`
+  在 APP 设备上复用现有 H.264 解析与控制通道。面板自动使用视频流并支持点击、拖拽、
+  滚轮、鼠标模式等 scrcpy 回控；设备未上报 `scrcpy.h264` 或缺少 observe/input scope 时
+  回退 MJPEG 图片流与基础 APP 输入操作。当前 APP scrcpy 仅 H.264、无音频，`android_stream`
+  缓冲截图也可用于 APP 设备。
+- **APP 设备图片流面板与设备尺寸查询**：通过 DSH 配对的 APP 设备新增 `device.size`
+  操作，`/android/info` 返回 `transport:"app"` 与设备尺寸；面板在 APP 设备上自动切换到
+  MJPEG 图片流显示实时画面。图片流下的点击、长按、滑动与普通按键改为经 APP 通道执行
+  （`via:"app"`），带修饰键按键、拖拽/滚轮/鼠标模式、文件与剪贴板仍明确不支持。
+
+### Changed
+
+- **安全提示**：README 与 helper APK 的配对页、主机指纹确认弹窗新增安全警告，明确禁止
+  连接不信任或来源不明的 DSH 服务，说明可能泄露屏幕、无障碍界面、输入文本、剪贴板、
+  文件以及设备被 shell 远程控制的风险。
+- **Helper APK 与插件双轨发布**：新增 `Release Helper APK` / `Release Plugin` 两个 GitHub Actions
+  workflow 与 `tools/helper-release.mjs`。helper 使用独立 tag `helper-v<版本>` 构建、签名并发布
+  到 GitHub Release；插件 tag `v<版本>` 从对应 helper Release 下载并校验 APK、manifest 与
+  SHA-256 后注入 npm 包并发布。仓库不再追踪旧 helper APK，签名资产仅存在于 GitHub Release
+  和 npm 发布包中；版本/发布手册见 `docs/release.md`。
+- **Helper APK 包名迁移**：helper 的 applicationId 与 Java/AIDL 包名从
+  `com.magiccrazyman.dsh.fieldhelper` 改为 `com.magiccrazyman.dsh.androidcontrol`
+  （debug 变体为 `com.magiccrazyman.dsh.androidcontrol.dev`）；字段助手 token 广播和
+  Host 端探测常量同步更新。旧内部试用包与本机配对数据不迁移，安装新包前需卸载旧包并重新
+  授予 Shizuku、启用无障碍、完成配对。
+
+### Fixed
+
+- **Shizuku UserService 断线后无法重绑**：服务进程被杀或绑定超时后复位 `binding`
+  状态，下一次 shell/文件/scrcpy 调用会重新绑定 UserService，不再需要重启 App；
+  真机杀掉 UserService 进程后已验证 `android_shell` 自动恢复。
+- **APP 会话在插件热重载后自动恢复**：将 HTTP 404/405/408/425/429 视为瞬时宿主响应，
+  App 继续指数退避重试而不是停在配置错误状态；修正 `/android/info` 在 APP 模式下因
+  查询显示尺寸导致的 500。
+- **APP 活动设备判定**：视频帧缓冲与剪贴板路由在 APP 设备被选中时按 `app:<deviceId>`
+  校验当前设备，不再误用残留的 adb serial；APP 设备上缓冲截图可正常返回
+  `source:"buffer"`。
+
 ## [0.24.0] - 2026-12-27
 
 ### Added

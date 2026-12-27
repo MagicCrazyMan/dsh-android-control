@@ -15,6 +15,10 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AndroidController } from './lib/device.js'
+import { AppDeviceManager } from './lib/app-devices.js'
+import { DeviceConnectionHub } from './lib/device-channel.js'
+import { DevicePairingService } from './lib/device-pairing.js'
+import { createDeviceRouteSet } from './lib/device-routes.js'
 import { StreamBuffer } from './lib/buffer.js'
 import { createPanelChannelHandler } from './lib/channel.js'
 import { FieldHelperClient } from './lib/field-helper.js'
@@ -283,6 +287,7 @@ export function apply(ctx) {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
     transfers,
     streamBuffer,
+    onSelect: () => inputSessions.invalidate(),
   })) {
     if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
       const execute = definition.execute
@@ -350,6 +355,35 @@ export function apply(ctx) {
         return () => {}
       }
     }, label)
+
+    // Paired App device plane. A corrupt key/registry disables this plane only;
+    // the existing adb tools and mirror remain available. Routes live on the
+    // same DSH server, but the device-facing paths authenticate their own
+    // signatures/tickets and never become DSH Peers.
+    let devicePairing = null
+    let deviceChannel = null
+    let appDevices = null
+    try {
+      devicePairing = new DevicePairingService({ stateDir: controller.stateDir, logger: ctx.logger })
+      deviceChannel = new DeviceConnectionHub({ pairing: devicePairing, logger: ctx.logger })
+      appDevices = new AppDeviceManager({ pairing: devicePairing, hub: deviceChannel, logger: ctx.logger })
+      controller.appDevices = appDevices
+      const devicePlane = createDeviceRouteSet({
+        pairing: devicePairing,
+        hub: deviceChannel,
+        logger: ctx.logger,
+      })
+      for (const route of devicePlane.routes) register(route, `android-control: ${route.path}`)
+      for (const route of devicePlane.upgrades) registerUpgradeRoute(route, `android-control: ${route.path}`)
+      scope.effect(() => () => {
+        if (controller.appDevices === appDevices) controller.appDevices = null
+        deviceChannel?.dispose()
+      }, 'android-control.device-channel')
+    } catch (error) {
+      if (controller.appDevices === appDevices) controller.appDevices = null
+      deviceChannel?.dispose()
+      ctx.logger?.warn?.(`[android-control] paired App device plane unavailable: ${String(error?.message ?? error)}`)
+    }
 
     register({
       kind: 'exact',
@@ -463,6 +497,39 @@ export function apply(ctx) {
       const device = await controller.resolve()
       const serial = device.serial
       const cached = infoCache !== null && infoCache.serial === serial && Date.now() - infoCache.at < 60_000
+      if (device.transport === 'app') {
+        if (cached) return { ...infoCache.data, stayAwake: null }
+        const appDevice = controller.appDevices?.find(device.appDeviceId)
+        let statusDevice = {}
+        try {
+          statusDevice = JSON.parse(await controller.status())?.device ?? {}
+        } catch {
+          statusDevice = {}
+        }
+        const size = await controller.deviceSize(serial)
+        const videoAvailable = appDevice?.capabilities?.includes('scrcpy.h264') === true
+          && appDevice.scopes.includes('observe') && appDevice.scopes.includes('input')
+        const audioAvailable = videoAvailable
+          && appDevice?.capabilities?.includes('scrcpy.audio') === true
+        const hevcAvailable = videoAvailable
+          && appDevice?.capabilities?.includes('scrcpy.h265') === true
+        const data = {
+          transport: 'app',
+          appMode: true,
+          model: appDevice?.model || statusDevice.model || 'Android',
+          brand: appDevice?.manufacturer || '',
+          android: appDevice?.androidVersion || statusDevice.androidVersion || '',
+          name: appDevice?.name || '',
+          deviceWidth: size.width,
+          deviceHeight: size.height,
+          hevcHardwareEncoder: hevcAvailable,
+          audioCaptureSupported: audioAvailable,
+          videoStreamAvailable: videoAvailable,
+          imageStreamAvailable: true,
+        }
+        infoCache = { at: Date.now(), serial, data }
+        return { ...data, stayAwake: null }
+      }
       const encoderProbe = cached ? null : scrcpy.probeEncoders().catch(() => null)
       // The stay-awake switch can change on the phone side at any time, so
       // always read it fresh while the slower static info stays cached.
@@ -491,6 +558,7 @@ export function apply(ctx) {
       const size = await controller.deviceSize(serial)
       const encoders = encoderProbe === null ? null : await encoderProbe
       const data = {
+        transport: device.transport,
         model: model === '' ? 'Android' : model,
         brand,
         android,

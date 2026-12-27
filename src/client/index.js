@@ -11,6 +11,7 @@
 import { LIVE_MOVE_INTERVAL_MS, MODE, VIEW, WEB_AUDIO, WEB_CODECS, WHEEL_COALESCE_MS, WHEEL_MAX_UNITS } from './constants.js'
 import { ClipboardSyncController, clipboardAutoSupport, digestClipboardText, prepareAutoClipboardAccess } from './clipboard/ClipboardSyncController.js'
 import { AndroidKeyboard } from './keyboard/AndroidKeyboard.js'
+import { DevicePairingSettings } from './pairing/DevicePairingSettings.js'
 import { renderMirrorView } from './mirror/MirrorView.js'
 import { useClipboardShortcuts } from './mirror/useClipboardShortcuts.js'
 import { startMjpegSession } from './mirror/mjpegSession.js'
@@ -190,6 +191,16 @@ function AndroidMirror() {
   /** Host-side mouse backend lifecycle: idle → pending → enabled. */
   const mouseBackendRef = React.useRef({ state: 'idle', mode: null, token: 0 })
   const [info, setInfo] = React.useState(null)
+  const lastTransportRef = React.useRef(null)
+  React.useEffect(() => {
+    const transport = info?.transport ?? null
+    if (transport !== lastTransportRef.current) {
+      // APP devices without the scrcpy bridge expose only the MJPEG screenshot
+      // path; select it automatically but still let the user try video manually.
+      if (transport === 'app' && info?.videoStreamAvailable !== true) setView(VIEW.image)
+      lastTransportRef.current = transport
+    }
+  }, [info])
   const [debugOn, setDebugOn] = React.useState(false)
   const [stayAwakeBusy, setStayAwakeBusy] = React.useState(false)
   const [bitrate, setBitrate] = React.useState(0)
@@ -288,7 +299,7 @@ function AndroidMirror() {
     : { ...activeTransport, model: activeGroup.model }
   const deviceLabel = activeDevice === null
     ? '未连接'
-    : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : 'Wi-Fi'}`
+    : `${activeDevice.model ? `${activeDevice.model} · ` : ''}${activeDevice.transport === 'usb' ? 'USB' : activeDevice.transport === 'app' ? 'APP' : 'Wi-Fi'}`
   const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
   const inputBarVisible = inputOpen && mode === MODE.ready && !keyboardOpen
   const infoAspect = info !== null
@@ -1718,6 +1729,12 @@ const clientPlugin = {
       id: 'android-clipboard',
       order: 94,
     }, AndroidClipboard))
+    ctx.slots.inject('settings.section', () => ctx.slots.register({
+      name: 'settings.section',
+      id: 'android-devices',
+      order: 60,
+      label: () => 'Android 设备',
+    }, DevicePairingSettings))
   },
 }
 

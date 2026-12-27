@@ -1,4 +1,4 @@
-package com.magiccrazyman.dsh.fieldhelper;
+package com.magiccrazyman.dsh.androidcontrol;
 
 import android.accessibilityservice.AccessibilityService;
 import android.content.Intent;
@@ -7,8 +7,10 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import org.json.JSONObject;
+import org.json.JSONArray;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 
 /**
  * Optional accessibility helper for the DSH Android panel.
@@ -23,18 +25,127 @@ public class FieldAccessibilityService extends AccessibilityService {
     private static volatile FieldAccessibilityService instance;
     private HelperServer server;
 
-    static boolean isRunning() {
+    public static boolean isRunning() {
         return instance != null;
+    }
+
+    /**
+     * Read a compact snapshot of the active window's accessibility tree for
+     * APP-mode android_ui. Called off the main thread; no event stream or
+     * persistent screen state is kept. Password field text is omitted.
+     */
+    public static JSONObject readUiTree(int maxNodes) throws Exception {
+        FieldAccessibilityService service = instance;
+        if (service == null) throw new IllegalStateException("accessibility service is not connected");
+        return service.collectUiTree(maxNodes);
+    }
+
+    private static final class PendingNode {
+        final AccessibilityNodeInfo node;
+        final int depth;
+
+        PendingNode(AccessibilityNodeInfo node, int depth) {
+            this.node = node;
+            this.depth = depth;
+        }
+    }
+
+    private JSONObject collectUiTree(int requestedMaxNodes) throws Exception {
+        AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root == null) throw new IllegalStateException("no active window");
+        int maxNodes = Math.max(1, Math.min(300, requestedMaxNodes));
+        int visited = 0;
+        boolean truncated = false;
+        String packageName = safe(root.getPackageName());
+        JSONArray nodes = new JSONArray();
+        ArrayList<PendingNode> stack = new ArrayList<>();
+        stack.add(new PendingNode(root, 0));
+        while (!stack.isEmpty() && visited < 4000) {
+            PendingNode pending = stack.remove(stack.size() - 1);
+            visited += 1;
+            AccessibilityNodeInfo node = pending.node;
+            if (node == null) continue;
+            String className = safe(node.getClassName());
+            String text = safe(node.getText());
+            boolean password = node.isPassword();
+            String description = safe(node.getContentDescription());
+            String resourceId = safe(node.getViewIdResourceName());
+            boolean clickable = node.isClickable();
+            boolean scrollable = node.isScrollable();
+            boolean checkable = node.isCheckable();
+            boolean checked = node.isChecked();
+            boolean focused = node.isFocused();
+            boolean editable = node.isEditable()
+                    || className.matches(".*(EditText|AutoCompleteTextView|SearchAutoComplete).*");
+            Rect bounds = new Rect();
+            node.getBoundsInScreen(bounds);
+            int width = bounds.width();
+            int height = bounds.height();
+            if (!password && text.length() > 240) text = text.substring(0, 240);
+            if (description.length() > 240) description = description.substring(0, 240);
+            if (resourceId.length() > 240) resourceId = resourceId.substring(0, 240);
+            if (packageName.isEmpty()) packageName = safe(node.getPackageName());
+            boolean interesting = node.isVisibleToUser() && width >= 8 && height >= 8
+                    && (clickable || editable || scrollable || checkable
+                    || !text.isEmpty() || !description.isEmpty());
+            if (interesting) {
+                if (nodes.length() < maxNodes) {
+                    JSONObject item = new JSONObject();
+                    item.put("class", className);
+                    // Never export a password field's value, even if an app
+                    // incorrectly exposes it as plain text.
+                    item.put("text", password ? "" : text);
+                    item.put("desc", description);
+                    item.put("resourceId", resourceId);
+                    item.put("clickable", clickable);
+                    item.put("editable", editable);
+                    item.put("scrollable", scrollable);
+                    item.put("checkable", checkable);
+                    item.put("checked", checked);
+                    item.put("focused", focused);
+                    JSONArray boundsArray = new JSONArray();
+                    boundsArray.put(bounds.left);
+                    boundsArray.put(bounds.top);
+                    boundsArray.put(bounds.right);
+                    boundsArray.put(bounds.bottom);
+                    item.put("bounds", boundsArray);
+                    nodes.put(item);
+                } else {
+                    truncated = true;
+                }
+            }
+            int childCount = node.getChildCount();
+            if (childCount > 0) {
+                if (pending.depth >= 80) {
+                    truncated = true;
+                } else {
+                    for (int index = childCount - 1; index >= 0; index -= 1) {
+                        AccessibilityNodeInfo child = node.getChild(index);
+                        if (child != null) stack.add(new PendingNode(child, pending.depth + 1));
+                    }
+                }
+            }
+        }
+        if (!stack.isEmpty()) truncated = true;
+        JSONObject result = new JSONObject();
+        result.put("package", packageName);
+        result.put("nodes", nodes);
+        result.put("truncated", truncated);
+        return result;
     }
 
     @Override
     public void onServiceConnected() {
         super.onServiceConnected();
         instance = this;
-        if (server == null) {
+        // The .dev variant is installed next to production during real-device
+        // testing; it shares the legacy loopback port and only serves APP-mode
+        // UI-tree reads, so it must not start the old adb field HTTP server.
+        boolean developmentVariant = getApplicationInfo().packageName.endsWith(".dev");
+        if (server == null && !developmentVariant) {
             server = new HelperServer(getApplicationContext(), this);
         }
-        server.start();
+        if (server != null) server.start();
     }
 
     @Override

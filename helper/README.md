@@ -1,13 +1,24 @@
-# DSH 字段读取助手（可选 AccessibilityService 辅助 App）
+# DSH Android 助手（可选字段读取与 APP 连接组件）
 
-这是 `dsh-android-control` 的**可选**手机端组件，用来替代 `uiautomator dump`
-读取当前焦点输入框。它不占用 UiAutomation，因此可以和 GKD 等常驻无障碍/自动化
-应用同时运行。
+这是 `dsh-android-control` 的**可选**手机端组件，有两个用途：
 
-- 包名：`com.magiccrazyman.dsh.fieldhelper`
-- 随插件分发的 APK：`plugin/assets/dsh-field-helper.apk`
+1. **字段读取**：替代 `uiautomator dump` 读取当前焦点输入框，不占用 UiAutomation，因此可以和 GKD 等常驻无障碍/自动化应用同时运行。
+2. **APP 连接（开发中）**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。当前 APP 模式已支持截图、无障碍 UI 树、应用、屏幕控制、shell、随 APK 打包的 scrcpy-server H.264/H.265 视频、Opus 音频与控制流、MJPEG 图片流回退、剪贴板同步以及受根目录限制的文件浏览/上传/下载；音频听感与正式签名仍在验证/准备中。
+
+> **安全警告**：不要连接不信任或来源不明的 DSH 服务（包括来源不明的地址、配对码或邀请链接）。APP 连接在你批准并授予能力后，可让 DSH 读取屏幕、无障碍界面、输入文本、剪贴板和文件，并可能通过 shell 执行设备命令；不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。只连接你本人部署或明确信任的主机，核对 HTTPS 地址与主机指纹，并谨慎授予 `shell` 等高风险能力。
+
+- 包名：`com.magiccrazyman.dsh.androidcontrol`（debug 变体使用 `.dev` 后缀，可与正式版并存）
+- 正式版与 debug 版共用同一源码；正式发布必须使用仓库之外的长期签名密钥，不要使用 debug 签名分发
+- 随 npm 插件分发的 APK：发布时由 GitHub Actions 注入 `plugin/assets/dsh-android-control-helper.apk`；
+  该文件和各版本 APK 不提交到 git，签名 APK 与 `helper-manifest.json` 归档在 GitHub Release 的 `helper-v<版本>` 中
 - 最低 Android 8.0（API 26），目标 Android 14（API 34）
 - 不需要 root；不申请悬浮窗、不抓屏、不监听按键、不保存输入内容
+
+> 包名迁移：早期内部试用包使用 `com.magiccrazyman.dsh.fieldhelper`（debug 变体
+> `com.magiccrazyman.dsh.fieldhelper.dev`）；现已改为
+> `com.magiccrazyman.dsh.androidcontrol`（debug 变体 `.dev` 后缀）。旧包与新包不共享应用数据、
+> Keystore 配对、无障碍启用状态、Shizuku 授权或电池优化白名单。首次安装新包前请卸载旧包，
+> 然后重新授予 Shizuku、启用无障碍并完成配对。
 
 ## 为什么需要它
 
@@ -20,10 +31,10 @@ GKD 的自动化/Shizuku 模式会占用 UiAutomation（实测 GKD 1.13.2 + Shiz
 
 ```bash
 # 安装（可重复安装覆盖旧版本）
-adb install -r plugin/assets/dsh-field-helper.apk
+adb install -r path/to/plugin/assets/dsh-android-control-helper.apk
 
 # 打开 App（也可以直接在手机上点图标）
-adb shell monkey -p com.magiccrazyman.dsh.fieldhelper -c android.intent.category.LAUNCHER 1
+adb shell monkey -p com.magiccrazyman.dsh.androidcontrol -c android.intent.category.LAUNCHER 1
 ```
 
 1. 打开 「DSH 字段读取助手」。
@@ -67,7 +78,7 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
 ```
 
 - 配对 token 由 DSH Host 每次进程启动随机生成，通过
-  `adb shell am broadcast -a com.magiccrazyman.dsh.fieldhelper.SET_TOKEN -p ... --es token ...`
+  `adb shell am broadcast -a com.magiccrazyman.dsh.androidcontrol.SET_TOKEN -p ... --es token ...`
   发送；`ConfigReceiver` 声明了 `android.permission.DUMP` 发送方权限（adb shell
   持有该权限，普通 App 无法重配 token）。
 - `/field` 返回 JSON：`found`、`editable`、`masked`、`text`、`hint`、
@@ -98,22 +109,121 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
 - 低电量/ROM 后台策略可能杀掉无障碍服务（见上）。
 - 未安装/未启用本 App 时插件行为与原来完全一致。
 
-## 构建
+## 配对式 APP 连接（基础能力）
 
-需要 Android SDK（platform 34 + build-tools，例如 build-tools 34.0.0）和 JDK。
+配对入口在 DSH 的 `设置 → Android 设备`。手机侧在本 App 的卡片里填写 DSH HTTPS 根地址和一次性配对码，核对主机指纹并提交；DSH 所有者批准后，手机还要在本地选择接受的能力并启用常驻服务。首次授权 Shizuku、启用无障碍和通知权限都必须由用户在手机上完成。
+
+当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树）、控制（点击、滑动、按键、文本、唤醒、应用启动/停止和屏幕控制）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树需要本机启用本 App 的无障碍服务。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
+
+需求 `JDK 17+`、Android SDK Platform 35 与 Build Tools 35.0.0。构建使用 Gradle Wrapper：
 
 ```bash
-ANDROID_HOME=/path/to/android-sdk bash helper/build.sh
-# 或显式指定：
-ANDROID_BUILD_TOOLS=/path/to/build-tools/34.0.0 \
-ANDROID_PLATFORM_JAR=/path/to/platforms/android-34/android.jar \
-OUT=plugin/assets/dsh-field-helper.apk \
-bash helper/build.sh
+export ANDROID_HOME=/path/to/android-sdk
+./helper/gradlew -p helper testDebugUnitTest assembleDebug
+
+# 只有带完整发布签名时才生成正式变体；密钥与密码不要提交到仓库
+DSH_HELPER_KEYSTORE=/secure/path/release.keystore \
+DSH_HELPER_KEYSTORE_PASSWORD=... \
+DSH_HELPER_KEY_ALIAS=... \
+DSH_HELPER_KEY_PASSWORD=... \
+./helper/gradlew -p helper assembleRelease
 ```
 
-构建脚本直接调用 `aapt2`、`javac`、`d8`、`zipalign`、`apksigner`，不依赖 Gradle。
-签名密钥保存在 `helper/.signing/debug.keystore`（已 gitignore；首次构建自动生成，
-保留该文件可让后续版本覆盖安装签名一致）。
+没有 `ANDROID_HOME` 时可设置 `ANDROID_SDK_ROOT` 或 `helper/local.properties` 的 `sdk.dir`。旧的 `helper/build.sh` 仅作为兼容入口，会调用 Gradle 构建 debug 变体，不再直接调用 aapt2/d8，也不覆盖随插件分发的 APK。debug 变体优先使用已有的 `helper/.signing/debug.keystore`（已 gitignore），不存在时使用标准 debug 签名。
+
+### 生成正式签名密钥（一次性）
+
+正式发布必须使用独立于 debug 的长期签名密钥。建议在可信离线环境用 JDK 17 的 `keytool` 生成，
+并把 keystore 与密码分别备份到密码管理器和离线介质；不要使用 `-storepass` / `-keypass`
+命令行参数，避免密码进入 shell 历史或进程列表：
+
+```bash
+mkdir -p "$HOME/.config/dsh/helper-release"
+chmod 700 "$HOME/.config/dsh/helper-release"
+
+keytool -genkeypair -v \
+  -keystore "$HOME/.config/dsh/helper-release/dsh-helper-release.p12" \
+  -storetype PKCS12 \
+  -alias dsh-helper \
+  -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=DSH Android Helper"
+
+chmod 600 "$HOME/.config/dsh/helper-release/dsh-helper-release.p12"
+```
+
+- `keytool` 会交互式询问 keystore 密码与 key 密码；建议使用同一个高强度随机密码，并保存在
+  密码管理器中。PKCS12 通常要求 key 密码与 store 密码一致，`DSH_HELPER_KEY_PASSWORD` 填同一值。
+- `-validity 10000` 约 27 年，保证已发布 App 能长期原地升级；丢失密钥或密码后，已发布 App
+  无法再以同一签名升级。
+- 生成后可用 `keytool -list -v -keystore ... -alias dsh-helper` 核对别名和证书（会安全提示输入密码）。
+- 签名密钥只应放在仓库之外（例如 `~/.config/dsh/helper-release/`，权限 0700/0600）；
+  `*.jks`、`*.keystore`、`*.p12`、`*.pfx` 与 `.dsh-secrets/` 已由 `.gitignore` 忽略，但不要依赖忽略规则兜底。
+
+### 在发版流程中安全提供密钥
+
+本机签名构建：用 `read -rsp` 从终端读取密码（不回显、不进入命令参数/历史），只在当前构建进程
+环境里导出变量，完成后立即 `unset`；使用 `--no-daemon`，不要在共享登录账号或不可信 shell 中执行：
+
+```bash
+cd /path/to/dsh-android-control
+export DSH_HELPER_KEYSTORE="$HOME/.config/dsh/helper-release/dsh-helper-release.p12"
+export DSH_HELPER_KEY_ALIAS="dsh-helper"
+read -rsp "Keystore password: " DSH_HELPER_KEYSTORE_PASSWORD; echo
+read -rsp "Key password: " DSH_HELPER_KEY_PASSWORD; echo
+export DSH_HELPER_KEYSTORE_PASSWORD DSH_HELPER_KEY_PASSWORD
+
+./helper/gradlew -p helper clean testDebugUnitTest assembleRelease --no-daemon
+
+unset DSH_HELPER_KEYSTORE_PASSWORD DSH_HELPER_KEY_PASSWORD
+```
+
+- 环境变量对同一构建进程的子进程可见；在受信任本机会话中运行，避免把密码写进仓库内的
+  `.env`、`gradle.properties`、README、聊天消息或 CI 日志。若必须用本机环境文件，放在仓库外
+  且权限 0600，并只让当前 shell 临时 `source`，构建后删除/关闭会话。
+- CI（例如 GitHub Actions）应把 keystore 的 base64 与两项密码保存为受保护的 secret/environment
+  secret，仅在签名 job 的构建步骤注入，解码到 `$RUNNER_TEMP` 的 0600 临时文件并在 `trap` 中删除；
+  不要启用 `set -x`，不要在日志中打印环境变量或 secret：
+
+```yaml
+- name: Build signed helper
+  env:
+    KEYSTORE_B64: ${{ secrets.DSH_HELPER_KEYSTORE_B64 }}
+    DSH_HELPER_KEYSTORE_PASSWORD: ${{ secrets.DSH_HELPER_KEYSTORE_PASSWORD }}
+    DSH_HELPER_KEY_PASSWORD: ${{ secrets.DSH_HELPER_KEY_PASSWORD }}
+    DSH_HELPER_KEY_ALIAS: dsh-helper
+  run: |
+    umask 077
+    export DSH_HELPER_KEYSTORE="$RUNNER_TEMP/helper-release.p12"
+    trap 'rm -f "$DSH_HELPER_KEYSTORE"' EXIT
+    printf '%s' "$KEYSTORE_B64" | base64 -d > "$DSH_HELPER_KEYSTORE"
+    ./helper/gradlew -p helper clean testDebugUnitTest assembleRelease --no-daemon
+```
+
+正式发布由 GitHub Actions 完成（推荐，见 [docs/release.md](../docs/release.md)）。缺少
+`DSH_HELPER_KEYSTORE*` 时本地只能得到
+`helper/build/outputs/apk/release/dsh-field-helper-release-unsigned.apk`，它和 debug 包都
+不能作为发布资产；不要手工把它复制到 `plugin/assets/`：
+
+```bash
+export ANDROID_HOME=/path/to/android-sdk
+export DSH_HELPER_KEYSTORE=/secure/path/release.keystore
+export DSH_HELPER_KEYSTORE_PASSWORD=...
+export DSH_HELPER_KEY_ALIAS=...
+export DSH_HELPER_KEY_PASSWORD=...
+./helper/gradlew -p helper clean testDebugUnitTest assembleRelease
+
+# 确认输出是正式签名且包名不带 .dev
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs \
+  helper/build/outputs/apk/release/dsh-field-helper-release.apk
+"$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging \
+  helper/build/outputs/apk/release/dsh-field-helper-release.apk | head -n 3
+```
+
+签名验证、版本/CHANGELOG 更新和真机验证都通过后，推送 `helper-v<版本>` tag 触发
+`Release Helper APK` workflow，由它创建 GitHub Release 并上传签名的
+`dsh-android-control-helper-<版本>.apk`、`helper-manifest.json` 和 `SHA256SUMS`。随后推送
+插件 `v<版本>` tag，`Release Plugin` workflow 会下载并校验与当前 helper 版本匹配的发布资产，
+再注入 npm 包并发布。签名密码不要写入仓库、命令历史或文档。
 
 ## 与插件的衔接
 

@@ -602,8 +602,9 @@ adb 或手机，也不新增 WebSocket 字段：
 
 ### 可选字段读取助手（AccessibilityService）
 
-`plugin/assets/dsh-field-helper.apk`（源码在 `helper/`）是一个可选的无障碍辅助
-App，用来避开 UiAutomation 单实例限制（与 GKD 自动化模式冲突）：
+`plugin/assets/dsh-android-control-helper.apk`（源码在 `helper/`；由发布 workflow 在 npm
+发布时注入，不提交到 git）是一个可选的无障碍辅助 App，用来避开 UiAutomation 单实例限制
+（与 GKD 自动化模式冲突）：
 
 - 普通 `AccessibilityService` 只读当前焦点可编辑节点，不占 UiAutomation、不抓屏；
 - Host 通过 `adb forward tcp:0 tcp:17321` 连接手机 `127.0.0.1:17321`，用 adb

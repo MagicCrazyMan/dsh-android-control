@@ -229,9 +229,13 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       await controller.exclusive(async () => {
         const device = await controller.resolve()
         await controller.ensureAwake(device.serial)
+        if (device.transport === 'app' && modifiers.length > 0) {
+          throw new OpError(409, 'modifier key combinations are not supported on APP devices yet')
+        }
         if (modifiers.length === 0) {
           const codes = Array.from({ length: repeat }, () => String(keycode)).join(' ')
-          await controller.shell(device.serial, `input keyevent ${codes}`)
+          if (device.transport === 'app') await controller.inputKey(device.serial, keycode, repeat)
+          else await controller.shell(device.serial, `input keyevent ${codes}`)
         } else {
           const modKeys = modifiers.map(name => MODIFIER_KEYCODES[name]).join(' ')
           for (let index = 0; index < repeat; index += 1) {
@@ -239,7 +243,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
           }
         }
       })
-      via = 'adb'
+      via = resolved.transport === 'app' ? 'app' : 'adb'
     }
     return {
       ok: true,
@@ -285,6 +289,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       }
     }
     let point = null
+    let via = 'adb'
     await controller.exclusive(async () => {
       const device = await controller.resolve()
       await controller.ensureAwake(device.serial)
@@ -297,17 +302,23 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       } else {
         point = devicePoint(frame, x, y, false)
       }
-      // `input swipe x y x y <ms>` is the standard adb long-press.
-      await controller.shell(
-        device.serial,
-        longPress
-          ? `input swipe ${point.x} ${point.y} ${point.x} ${point.y} ${holdMs}`
-          : `input tap ${point.x} ${point.y}`,
-      )
+      if (device.transport === 'app') {
+        via = 'app'
+        if (longPress) await controller.inputSwipe(device.serial, point.x, point.y, point.x, point.y, holdMs)
+        else await controller.inputTap(device.serial, point.x, point.y)
+      } else {
+        // `input swipe x y x y <ms>` is the standard adb long-press.
+        await controller.shell(
+          device.serial,
+          longPress
+            ? `input swipe ${point.x} ${point.y} ${point.x} ${point.y} ${holdMs}`
+            : `input tap ${point.x} ${point.y}`,
+        )
+      }
     })
     return {
       ok: true,
-      via: 'adb',
+      via,
       x: point.x,
       y: point.y,
       ...(longPress ? { holdMs } : {}),
@@ -337,6 +348,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     }
     let from = null
     let to = null
+    let via = 'adb'
     await controller.exclusive(async () => {
       const device = await controller.resolve()
       await controller.ensureAwake(device.serial)
@@ -352,9 +364,14 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
         from = devicePoint(frame, values[0], values[1], false)
         to = devicePoint(frame, values[2], values[3], false)
       }
-      await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`)
+      if (device.transport === 'app') {
+        via = 'app'
+        await controller.inputSwipe(device.serial, from.x, from.y, to.x, to.y, durationMs)
+      } else {
+        await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${durationMs}`)
+      }
     })
-    return { ok: true, via: 'adb', from, to, durationMs, latencyMs: Date.now() - requestStartedAt }
+    return { ok: true, via, from, to, durationMs, latencyMs: Date.now() - requestStartedAt }
   }
 
   /** @param {Record<string, unknown>} [body] */
@@ -1013,7 +1030,8 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     if (control === null || control === undefined || control.ready !== true || session === null || session === undefined) {
       throw new OpError(409, '镜像控制通道未连接，无法同步剪贴板', { code: 'no_session' })
     }
-    const activeSerial = controller.state?.serial
+    const state = controller.state
+    const activeSerial = state?.appDeviceId ? `app:${state.appDeviceId}` : state?.serial
     if (session.serial !== serial || (typeof activeSerial === 'string' && activeSerial !== '' && activeSerial !== serial)) {
       throw new OpError(409, '手机已切换，剪贴板同步已取消，请重试', { code: 'device_changed' })
     }

@@ -6,8 +6,22 @@ state-*/
 *.log
 *.tmp
 .android-sdk-tmp/
+.android-build-tools/
 helper/.build/
 helper/.signing/
+helper/.gradle/
+helper/build/
+helper/local.properties
+# Release-time helper APK/manifest injected into npm by GitHub Actions
+plugin/assets/dsh-android-control-helper.apk
+plugin/assets/helper-manifest.json
+
+# Signing material and local secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+.dsh-secrets/
 
 # Editors / OS
 .DS_Store

@@ -1,0 +1,152 @@
+name: Release Helper APK
+
+on:
+  push:
+    tags:
+      - 'helper-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  helper-release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Validate helper version and tag
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'/\1/p" helper/build.gradle | head -n1)
+          VERSION_CODE=$(sed -n "s/^[[:space:]]*versionCode \([0-9][0-9]*\)/\1/p" helper/build.gradle | head -n1)
+          if [ -z "$VERSION" ] || [ -z "$VERSION_CODE" ]; then
+            echo "Cannot read helper versionName/versionCode from helper/build.gradle" >&2
+            exit 1
+          fi
+          if [ "helper-v${VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match helper version helper-v${VERSION}" >&2
+            exit 1
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.DSH_HELPER_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Missing secret DSH_HELPER_KEYSTORE_B64" >&2
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/helper-release.p12"
+
+      - name: Build signed helper APK
+        env:
+          DSH_HELPER_KEYSTORE: ${{ runner.temp }}/helper-release.p12
+          DSH_HELPER_KEYSTORE_PASSWORD: ${{ secrets.DSH_HELPER_KEYSTORE_PASSWORD }}
+          DSH_HELPER_KEY_PASSWORD: ${{ secrets.DSH_HELPER_KEY_PASSWORD }}
+          DSH_HELPER_KEY_ALIAS: ${{ vars.DSH_HELPER_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DSH_HELPER_KEYSTORE_PASSWORD" ] || [ -z "$DSH_HELPER_KEY_PASSWORD" ] || [ -z "$DSH_HELPER_KEY_ALIAS" ]; then
+            echo "Missing signing secrets or variable (DSH_HELPER_KEYSTORE_PASSWORD, DSH_HELPER_KEY_PASSWORD, DSH_HELPER_KEY_ALIAS)" >&2
+            exit 1
+          fi
+          ./helper/gradlew -p helper clean testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify signature and package metadata
+        env:
+          HELPER_VERSION: ${{ steps.version.outputs.version }}
+          HELPER_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK=helper/build/outputs/apk/release/dsh-field-helper-release.apk
+          test -f "$APK"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          BADGING=$("$AAPT" dump badging "$APK")
+          APP_ID=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n1)
+          VERSION_NAME=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='[^']*' versionName='\([^']*\)'.*/\1/p" | head -n1)
+          VERSION_CODE=$(printf '%s\n' "$BADGING" | sed -n "s/^package: name='[^']*' versionCode='\([^']*\)'.*/\1/p" | head -n1)
+          test "$APP_ID" = "com.magiccrazyman.dsh.androidcontrol"
+          test "$VERSION_NAME" = "$HELPER_VERSION"
+          test "$VERSION_CODE" = "$HELPER_VERSION_CODE"
+          echo "Verified package=$APP_ID versionName=$VERSION_NAME versionCode=$VERSION_CODE"
+
+      - name: Build helper release artifacts
+        env:
+          HELPER_VERSION: ${{ steps.version.outputs.version }}
+          HELPER_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          APK=helper/build/outputs/apk/release/dsh-field-helper-release.apk
+          ARTIFACT="dsh-android-control-helper-${HELPER_VERSION}.apk"
+          cp "$APK" "$RUNNER_TEMP/$ARTIFACT"
+          node tools/helper-release.mjs manifest \
+            --apk "$RUNNER_TEMP/$ARTIFACT" \
+            --application-id com.magiccrazyman.dsh.androidcontrol \
+            --version-name "$HELPER_VERSION" \
+            --version-code "$HELPER_VERSION_CODE" \
+            --source-commit "$GITHUB_SHA" \
+            --output "$RUNNER_TEMP/helper-manifest.json"
+          node tools/helper-release.mjs verify \
+            --apk "$RUNNER_TEMP/$ARTIFACT" \
+            --manifest "$RUNNER_TEMP/helper-manifest.json"
+          (cd "$RUNNER_TEMP" && sha256sum "$ARTIFACT" helper-manifest.json > SHA256SUMS)
+          cat "$RUNNER_TEMP/SHA256SUMS"
+
+      - name: Create helper GitHub Release
+        env:
+          HELPER_VERSION: ${{ steps.version.outputs.version }}
+          HELPER_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          TAG="helper-v${HELPER_VERSION}"
+          ARTIFACT="dsh-android-control-helper-${HELPER_VERSION}.apk"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; refusing to overwrite helper assets for an existing version." >&2
+            exit 1
+          fi
+          NOTES=$(cat <<EOF
+          DSH Android Control helper APK ${HELPER_VERSION} (versionCode ${HELPER_VERSION_CODE}).
+
+          - Android package: com.magiccrazyman.dsh.androidcontrol
+          - Source commit: ${GITHUB_SHA}
+          - Assets: signed APK, helper-manifest.json, SHA256SUMS
+
+          Install only the signed APK. The matching npm plugin release bundles the exact same APK and verifies the manifest sha256.
+          EOF
+          )
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/$ARTIFACT" \
+            "$RUNNER_TEMP/helper-manifest.json" \
+            "$RUNNER_TEMP/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Helper APK ${HELPER_VERSION}" \
+            --notes "$NOTES" \
+            --latest=false
+
+      - name: Clean up keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/helper-release.p12"

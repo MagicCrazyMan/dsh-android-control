@@ -1,4 +1,4 @@
-package com.magiccrazyman.dsh.fieldhelper;
+package com.magiccrazyman.dsh.androidcontrol;
 
 import android.app.Activity;
 import android.content.BroadcastReceiver;
@@ -11,7 +11,7 @@ import android.content.Intent;
  * so ordinary apps cannot reconfigure the token.
  */
 public class ConfigReceiver extends BroadcastReceiver {
-    static final String ACTION_SET_TOKEN = "com.magiccrazyman.dsh.fieldhelper.SET_TOKEN";
+    static final String ACTION_SET_TOKEN = "com.magiccrazyman.dsh.androidcontrol.SET_TOKEN";
 
     @Override
     public void onReceive(Context context, Intent intent) {

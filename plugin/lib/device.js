@@ -230,6 +230,63 @@ export function renderUiNodes(parsed, foreground) {
   return lines.join('\n')
 }
 
+/**
+ * Normalize raw accessibility nodes sent by an APP device into the same
+ * compact shape produced by parseUiHierarchy. The device is untrusted for
+ * bounds and types, so every field is validated again here.
+ * @param {unknown} input
+ * @param {number} maxNodes
+ * @returns {{ package: string, nodes: Array<Record<string, unknown>>, truncated: boolean }}
+ */
+export function normalizeAppUiTree(input, maxNodes) {
+  const limit = Math.max(1, Math.min(300, Math.floor(Number(maxNodes) || 120)))
+  const source = input !== null && typeof input === 'object' && !Array.isArray(input) ? input : {}
+  const rawNodes = Array.isArray(source.nodes) ? source.nodes : []
+  const nodes = []
+  let interesting = 0
+  for (const raw of rawNodes) {
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const bounds = Array.isArray(raw.bounds) && raw.bounds.length === 4
+      ? raw.bounds
+      : null
+    if (bounds === null || bounds.some(value => typeof value !== 'number' || !Number.isFinite(value))) continue
+    const [x1, y1, x2, y2] = bounds
+    if (x2 - x1 < 8 || y2 - y1 < 8) continue
+    const text = typeof raw.text === 'string' ? raw.text.slice(0, 120) : ''
+    const description = typeof raw.desc === 'string' ? raw.desc.slice(0, 120) : ''
+    const className = typeof raw.class === 'string' ? raw.class : ''
+    const clickable = raw.clickable === true
+    const scrollable = raw.scrollable === true
+    const checkable = raw.checkable === true
+    const editable = raw.editable === true
+      || /EditText|AutoCompleteTextView|SearchAutoComplete/i.test(className)
+    const focused = raw.focused === true
+    if (!(clickable || editable || scrollable || checkable || text !== '' || description !== '')) continue
+    interesting += 1
+    if (nodes.length >= limit) continue
+    nodes.push({
+      id: `n${nodes.length + 1}`,
+      class: className.replace(/^android\.widget\./, ''),
+      text,
+      desc: description,
+      resourceId: (typeof raw.resourceId === 'string' ? raw.resourceId : '').slice(0, 160),
+      clickable,
+      editable,
+      scrollable,
+      checkable,
+      checked: raw.checked === true,
+      focused,
+      bounds: [x1, y1, x2, y2],
+      center: [Math.round((x1 + x2) / 2), Math.round((y1 + y2) / 2)],
+    })
+  }
+  return {
+    package: typeof source.package === 'string' ? source.package : '',
+    nodes,
+    truncated: source.truncated === true || interesting > nodes.length,
+  }
+}
+
 /** Owns connection state and every device operation for one phone. */
 export class AndroidController {
   /**
@@ -243,6 +300,11 @@ export class AndroidController {
     if (process.env.DSH_ANDROID_SERIAL) this.config.serial = process.env.DSH_ANDROID_SERIAL
     if (process.env.DSH_ANDROID_TRANSPORT) this.config.transport = process.env.DSH_ANDROID_TRANSPORT
     this.adb = new Adb({ adbPath: this.config.adbPath, logger: this.logger })
+    /**
+     * Optional AppDeviceManager, attached by the Host plugin once the paired
+     * device plane is available. Null keeps every legacy adb-only test intact.
+     */
+    this.appDevices = null
     /**
      * `endpoints` maps a phone identity (`ro.serialno`) to the LAN endpoint its
      * wireless transport was last seen on, so several phones each keep their own
@@ -331,8 +393,44 @@ export class AndroidController {
     return next
   }
 
+  /** @param {unknown} serial */
+  #isAppSerial(serial) {
+    return typeof serial === 'string' && serial.startsWith('app:')
+  }
+
+  /** @param {string} serial */
+  #appId(serial) {
+    return serial.slice(4)
+  }
+
+  #requireAppManager() {
+    if (!this.appDevices) {
+      throw new Error('APP connection mode is unavailable: the paired-device plane is not active on this Host')
+    }
+    return this.appDevices
+  }
+
+  /** @param {string} serial @param {string} feature */
+  #requireAdb(serial, feature) {
+    if (this.#isAppSerial(serial)) {
+      throw new Error(`${feature} is not supported in APP connection mode yet. Select an adb transport or use a supported APP operation.`)
+    }
+  }
+
+  /**
+   * @param {string} serial
+   * @param {string} method
+   * @param {Record<string, unknown>} params
+   * @param {{ scopes?: string[], timeoutMs?: number }} [options]
+   */
+  #appRequest(serial, method, params, options) {
+    const manager = this.#requireAppManager()
+    return manager.request(this.#appId(serial), method, params, options)
+  }
+
   /** @param {string} serial @param {string} command @param {{ timeoutMs?: number }} [options] */
   async shell(serial, command, options = {}) {
+    this.#requireAdb(serial, 'Generic shell access through the adb path')
     const result = await this.adb.run(['-s', serial, 'shell', command], {
       timeoutMs: options.timeoutMs ?? 25_000,
     })
@@ -342,6 +440,59 @@ export class AndroidController {
       throw new Error(`adb shell failed${result.timedOut ? ' (timed out)' : ''}: ${detail || `exit ${result.code}`}`)
     }
     return result.stdout.toString('utf8').replace(/\r\n/g, '\n').trim()
+  }
+
+  /**
+   * Raw shell used by the model-facing escape hatch. ADB keeps its existing
+   * path; APP devices require the `shell` grant and run through Shizuku.
+   * @param {string} serial
+   * @param {string} command
+   * @param {{ timeoutMs?: number }} [options]
+   */
+  async rawShell(serial, command, options = {}) {
+    if (!this.#isAppSerial(serial)) return this.shell(serial, command, options)
+    const timeoutMs = options.timeoutMs ?? 25_000
+    const result = await this.#appRequest(serial, 'shell.exec', { command, timeoutMs }, {
+      scopes: ['shell'],
+      timeoutMs: timeoutMs + 2_000,
+    })
+    if (result?.timedOut === true) throw new Error('device shell timed out')
+    if (result?.code !== 0) {
+      const detail = String(result?.output ?? '').trim()
+      throw new Error(`device shell failed: ${detail || `exit ${result?.code}`}`)
+    }
+    return String(result?.output ?? '').replace(/\r\n/g, '\n').trim()
+  }
+
+  /** @param {string} serial @param {number} x @param {number} y */
+  async inputTap(serial, x, y) {
+    if (!this.#isAppSerial(serial)) return this.shell(serial, `input tap ${x} ${y}`)
+    await this.#appRequest(serial, 'input.tap', { x, y }, { scopes: ['input'], timeoutMs: 12_000 })
+  }
+
+  /**
+   * @param {string} serial
+   * @param {number} fromX @param {number} fromY @param {number} toX @param {number} toY
+   * @param {number} durationMs
+   */
+  async inputSwipe(serial, fromX, fromY, toX, toY, durationMs) {
+    if (!this.#isAppSerial(serial)) {
+      return this.shell(serial, `input swipe ${fromX} ${fromY} ${toX} ${toY} ${durationMs}`)
+    }
+    await this.#appRequest(serial, 'input.swipe', { fromX, fromY, toX, toY, durationMs }, {
+      scopes: ['input'],
+      timeoutMs: Math.max(12_000, durationMs + 5_000),
+    })
+  }
+
+  /** @param {string} serial @param {number} code @param {number} repeat */
+  async inputKey(serial, code, repeat) {
+    if (!this.#isAppSerial(serial)) {
+      return this.shell(serial, `input keyevent ${Array.from({ length: repeat }, () => code).join(' ')}`)
+    }
+    for (let index = 0; index < repeat; index += 1) {
+      await this.#appRequest(serial, 'input.key', { keycode: code }, { scopes: ['input'], timeoutMs: 12_000 })
+    }
   }
 
   /**
@@ -366,6 +517,7 @@ export class AndroidController {
    * @returns {Promise<{ found: boolean, text: string, masked: boolean, class: string, fieldKey: string, error?: string }>}
    */
   async focusedFieldText(serial, options = {}) {
+    this.#requireAdb(serial, 'Focused-field reading')
     // Read the raw XML: the parsed UI nodes truncate text to 120 characters.
     const path = '/data/local/tmp/dsh-field.xml'
     let dumped = ''
@@ -432,6 +584,7 @@ export class AndroidController {
    * @returns {Promise<{ foreground: string, secure: boolean, window: string }>}
    */
   async windowInfo(serial) {
+    this.#requireAdb(serial, 'Window inspection')
     return parseWindowInfo(await this.shell(serial, 'dumpsys window'))
   }
 
@@ -469,6 +622,7 @@ export class AndroidController {
    * @returns {Promise<Array<{ id: string, model: string, active: string|null, transports: Array<{ serial: string, transport: 'usb'|'wifi', state: string, model: string, product: string, active: boolean }> }>>}
    */
   async listDeviceGroups() {
+    await this.ready
     const devices = await this.adb.devices()
     const picked = this.pick(devices)
     const activeSerial = this.state.serial !== undefined && this.state.serial !== null
@@ -500,6 +654,39 @@ export class AndroidController {
       group.transports.sort((left, right) => (left.transport === right.transport ? 0 : left.transport === 'usb' ? -1 : 1))
       if (group.active === null) group.active = group.transports.find(entry => entry.state === 'device')?.serial ?? null
     }
+    const appDevices = this.appDevices?.list() ?? []
+    const selectedApp = this.state.appDeviceId
+      ? appDevices.find(device => device.deviceId === this.state.appDeviceId)
+      : undefined
+    if (selectedApp !== undefined) {
+      // The selected APP device owns the active slot; adb transports remain
+      // available as explicit choices but none is active implicitly.
+      for (const group of groups.values()) {
+        group.active = null
+        for (const transport of group.transports) transport.active = false
+      }
+    }
+    for (const device of appDevices) {
+      const active = selectedApp !== undefined && selectedApp.deviceId === device.deviceId
+      groups.set(device.serial, {
+        id: device.serial,
+        model: device.model,
+        active: active ? device.serial : null,
+        kind: 'app',
+        transports: [{
+          serial: device.serial,
+          transport: 'app',
+          state: device.online ? 'device' : 'offline',
+          model: device.model,
+          product: device.manufacturer,
+          active,
+          online: device.online,
+          name: device.name,
+          scopes: device.scopes,
+          capabilities: device.capabilities,
+        }],
+      })
+    }
     return [...groups.values()]
   }
 
@@ -508,10 +695,26 @@ export class AndroidController {
    * @param {string} serial
    */
   async selectDevice(serial) {
+    await this.ready
+    if (this.#isAppSerial(serial)) {
+      const manager = this.#requireAppManager()
+      const device = manager.find(this.#appId(serial))
+      if (device === undefined) throw new Error(`APP 设备 ${serial} 未配对或已被 DSH 撤销`)
+      if (!device.online) throw new Error(`APP 设备 ${device.name} 当前离线，请先在手机上启用常驻服务`)
+      this.state.appDeviceId = device.deviceId
+      await this.#saveState()
+      return {
+        serial: device.serial,
+        state: 'device',
+        transport: 'app',
+        detail: { model: device.model, product: device.model, device: device.model },
+      }
+    }
     const devices = await this.adb.devices()
     const target = devices.find(device => device.serial === serial)
     if (target === undefined) throw new Error(`设备 ${serial} 当前未连接`)
     if (target.state !== 'device') throw new Error(`设备 ${serial} 状态为 ${target.state}，无法使用`)
+    delete this.state.appDeviceId
     this.state.serial = serial
     if (target.transport === 'wifi') {
       // Only a probed `ro.serialno` is a safe map key; the adb serial is not.
@@ -561,6 +764,23 @@ export class AndroidController {
    */
   async resolve() {
     await this.ready
+    if (this.state.appDeviceId) {
+      const manager = this.#requireAppManager()
+      const device = manager.find(this.state.appDeviceId)
+      if (device === undefined) {
+        throw new Error('The selected APP device is no longer paired or its DSH grant was revoked. Select another device.')
+      }
+      if (!device.online) {
+        throw new Error(`The selected APP device "${device.name}" is offline. Open the helper app and enable its persistent service, then retry.`)
+      }
+      return {
+        serial: device.serial,
+        state: 'online',
+        transport: 'app',
+        appDeviceId: device.deviceId,
+        detail: { model: device.model, product: device.model, device: device.model },
+      }
+    }
     const devices = await this.adb.devices()
     const picked = this.pick(devices)
     if (picked) {
@@ -963,6 +1183,14 @@ export class AndroidController {
       })),
       endpoints: this.state.endpoints ?? {},
       endpoint: this.state.endpoint ?? null,
+      appDevices: this.appDevices?.list().map(device => ({
+        serial: device.serial,
+        name: device.name,
+        model: device.model,
+        online: device.online,
+        scopes: device.scopes,
+        capabilities: device.capabilities,
+      })) ?? [],
     }
   }
 
@@ -973,6 +1201,15 @@ export class AndroidController {
    */
   async ensureAwake(serial) {
     if (!this.config.ensureAwake) return { locked: false }
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appRequest(serial, 'input.wake', {}, {
+        // The device allows this automatic pre-action wake with either
+        // observe or input; a screenshot-only session must not need input.
+        scopes: [],
+        timeoutMs: 12_000,
+      })
+      return { locked: result?.locked === true }
+    }
     const probe = await this.shell(serial, 'dumpsys power | grep -m1 "mWakefulness="; dumpsys window policy | grep -m1 "showing="; dumpsys window | grep -m1 "mCurrentFocus="')
     const awake = /mWakefulness=Awake/.test(probe)
     let locked = /showing=true/.test(probe)
@@ -1057,7 +1294,119 @@ export class AndroidController {
    * @returns {Promise<{ width: number, height: number }>}
    */
   async deviceSize(serial) {
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appRequest(serial, 'device.size', {}, {
+        scopes: ['observe'],
+        timeoutMs: 12_000,
+      })
+      const width = Number(result?.width)
+      const height = Number(result?.height)
+      if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+        throw new Error('APP device returned an invalid display size')
+      }
+      return { width, height }
+    }
+    this.#requireAdb(serial, 'Display-size inspection')
     return this.#displaySize(serial)
+  }
+
+  /**
+   * Start scrcpy-server on an APP device through the helper's shell bridge.
+   * @param {string} serial
+   * @param {{ scid: string, codec?: 'h264'|'h265', maxSize: number, maxFps: number, videoBitRate: number, audio?: boolean }} options
+   */
+  async scrcpyStart(serial, options) {
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('scrcpyStart is only used for APP devices')
+    }
+    if (typeof options?.scid !== 'string' || !/^[0-9a-f]{8}$/.test(options.scid)) {
+      throw new Error('APP scrcpy scid must be eight lowercase hex digits')
+    }
+    const codec = options.codec === 'h265' ? 'h265' : 'h264'
+    return this.#appRequest(serial, 'scrcpy.start', {
+      scid: options.scid,
+      codec,
+      maxSize: options.maxSize,
+      maxFps: options.maxFps,
+      videoBitRate: options.videoBitRate,
+      audio: options.audio === true,
+    }, { scopes: ['observe', 'input'], timeoutMs: 30_000 })
+  }
+
+  /** @param {string} serial @param {string} scid */
+  async scrcpyStop(serial, scid) {
+    if (!this.#isAppSerial(serial)) return
+    await this.#appRequest(serial, 'scrcpy.stop', { scid }, {
+      scopes: ['observe'],
+      timeoutMs: 10_000,
+    })
+  }
+
+  /**
+   * Open a raw scrcpy byte stream over the APP WebSocket.
+   * @param {string} serial
+   * @param {{ scid: string, kind: 'video'|'control'|'audio' }} options
+   */
+  async openScrcpyStream(serial, options) {
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('openScrcpyStream is only used for APP devices')
+    }
+    const manager = this.#requireAppManager()
+    return manager.openStream(this.#appId(serial), options, { timeoutMs: 10_000 })
+  }
+
+  /** @param {string} serial @param {string} path */
+  async fileRealpath(serial, path) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileRealpath is only used for APP devices')
+    return this.#appRequest(serial, 'files.realpath', { path }, { scopes: ['files'], timeoutMs: 12_000 })
+  }
+
+  /** @param {string} serial @param {string} path */
+  async fileStat(serial, path) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileStat is only used for APP devices')
+    return this.#appRequest(serial, 'files.stat', { path }, { scopes: ['files'], timeoutMs: 12_000 })
+  }
+
+  /** @param {string} serial @param {string} path @param {boolean} includeHidden */
+  async fileList(serial, path, includeHidden) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileList is only used for APP devices')
+    return this.#appRequest(serial, 'files.list', { path, includeHidden }, {
+      scopes: ['files'],
+      timeoutMs: 20_000,
+    })
+  }
+
+  /** @param {string} serial @param {string} path @param {number} offset @param {number} length */
+  async fileRead(serial, path, offset, length) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileRead is only used for APP devices')
+    return this.#appRequest(serial, 'files.read', { path, offset, length }, {
+      scopes: ['files'],
+      timeoutMs: 40_000,
+    })
+  }
+
+  /** @param {string} serial @param {string} path @param {number} offset @param {string} data base64 */
+  async fileWriteChunk(serial, path, offset, data) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileWriteChunk is only used for APP devices')
+    return this.#appRequest(serial, 'files.writeChunk', { path, offset, data }, {
+      scopes: ['files'],
+      timeoutMs: 20_000,
+    })
+  }
+
+  /** @param {string} serial @param {string} from @param {string} to @param {boolean} overwrite */
+  async fileRename(serial, from, to, overwrite) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileRename is only used for APP devices')
+    return this.#appRequest(serial, 'files.rename', { from, to, overwrite }, {
+      scopes: ['files'],
+      timeoutMs: 12_000,
+    })
+  }
+
+  /** @param {string} serial @param {string} path */
+  async fileDelete(serial, path) {
+    if (!this.#isAppSerial(serial)) throw new Error('fileDelete is only used for APP devices')
+    return this.#appRequest(serial, 'files.delete', { path }, { scopes: ['files'], timeoutMs: 12_000 })
   }
 
   /**
@@ -1082,6 +1431,28 @@ export class AndroidController {
    * @returns {Promise<{ png: Buffer, width: number, height: number }>}
    */
   async capture(serial) {
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appRequest(serial, 'screen.capture', {}, {
+        scopes: ['observe'],
+        timeoutMs: 40_000,
+      })
+      const data = result?.binaryData
+      if (!Buffer.isBuffer(data) || data.length === 0) {
+        throw new Error('APP device did not return screenshot data')
+      }
+      const width = Number(result?.width)
+      const height = Number(result?.height)
+      if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+        throw new Error('APP device returned invalid screenshot dimensions')
+      }
+      return {
+        png: data,
+        width,
+        height,
+        mediaType: typeof result?.mediaType === 'string' ? result.mediaType : 'image/png',
+      }
+    }
+    this.#requireAdb(serial, 'Screen capture')
     const result = await this.adb.run(['-s', serial, 'exec-out', 'screencap', '-p'], {
       timeoutMs: 30_000,
       maxBytes: 64 * 1024 * 1024,
@@ -1097,6 +1468,14 @@ export class AndroidController {
 
   /** @param {string} serial */
   async foreground(serial) {
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appRequest(serial, 'apps.current', {}, {
+        scopes: ['observe'],
+        timeoutMs: 12_000,
+      })
+      return parseFocus(String(result?.focus ?? ''))
+    }
+    this.#requireAdb(serial, 'Foreground-app inspection')
     const output = await this.shell(serial, 'dumpsys window | grep -m1 "mCurrentFocus="')
     return parseFocus(output)
   }
@@ -1107,6 +1486,28 @@ export class AndroidController {
    * @returns {Promise<{ foreground: string, package: string, text: string, nodes: unknown[], truncated: boolean }>}
    */
   async uiDump(serial, options = {}) {
+    if (this.#isAppSerial(serial)) {
+      const maxNodes = Math.max(1, Math.min(300, Math.floor(options.maxNodes ?? this.config.maxNodes ?? 120)))
+      const result = await this.#appRequest(serial, 'ui.tree', { maxNodes }, {
+        scopes: ['observe'],
+        timeoutMs: 20_000,
+      })
+      const parsed = normalizeAppUiTree(result, maxNodes)
+      let foreground = ''
+      try {
+        foreground = await this.foreground(serial)
+      } catch {
+        // The node snapshot is still useful without the separate focus probe.
+      }
+      return {
+        foreground,
+        package: parsed.package,
+        text: renderUiNodes(parsed, foreground),
+        nodes: parsed.nodes,
+        truncated: parsed.truncated,
+      }
+    }
+    this.#requireAdb(serial, 'UI tree dumps')
     const path = '/data/local/tmp/dsh-ui.xml'
     let dump = ''
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1131,6 +1532,46 @@ export class AndroidController {
   /** @returns {Promise<string>} JSON summary of connection, device and display state. */
   async status() {
     await this.ready
+    if (this.state.appDeviceId) {
+      const manager = this.appDevices
+      const devices = manager?.list() ?? []
+      const device = devices.find(item => item.deviceId === this.state.appDeviceId)
+      const base = {
+        connected: device !== undefined && device.online,
+        serial: device?.serial ?? `app:${this.state.appDeviceId}`,
+        transport: 'app',
+        mode: 'app',
+        devices: devices.map(item => ({
+          serial: item.serial,
+          state: item.online ? 'online' : 'offline',
+          transport: 'app',
+          name: item.name,
+        })),
+        config: {
+          transport: 'app',
+          ensureAwake: this.config.ensureAwake,
+          allowShell: this.config.allowShell,
+        },
+      }
+      if (device === undefined) {
+        return JSON.stringify({ ...base, error: 'The selected APP device is no longer paired or was revoked.' }, null, 2)
+      }
+      if (!device.online) {
+        return JSON.stringify({ ...base, name: device.name, error: 'The selected APP device is offline; enable its persistent service on the phone.' }, null, 2)
+      }
+      try {
+        const details = await manager.status(device.deviceId)
+        return JSON.stringify({
+          ...base,
+          name: device.name,
+          device: details,
+          scopes: device.scopes,
+          capabilities: device.capabilities,
+        }, null, 2)
+      } catch (error) {
+        return JSON.stringify({ ...base, name: device.name, error: String(error?.message ?? error) }, null, 2)
+      }
+    }
     const devices = await this.adb.devices()
     await this.#recordConnectedEndpoints(devices)
     const picked = this.pick(devices)
@@ -1218,6 +1659,25 @@ export class AndroidController {
    * @returns {Promise<{ method: 'adbkeyboard'|'input', characters: number, cleared: boolean }>}
    */
   async inputText(serial, text, options = {}) {
+    if (this.#isAppSerial(serial)) {
+      if (typeof text !== 'string') throw new Error('text must be a string')
+      const result = await this.#appRequest(serial, 'input.text', {
+        text,
+        clear: options.clear === true,
+      }, {
+        scopes: ['input'],
+        timeoutMs: 75_000,
+      })
+      const characters = Number.isInteger(result?.characters)
+        ? result.characters
+        : [...text].length
+      return {
+        method: result?.method === 'adbkeyboard' ? 'adbkeyboard' : 'input',
+        characters,
+        cleared: options.clear === true,
+      }
+    }
+    this.#requireAdb(serial, 'Text input')
     // Cache the IME probe: panel sync sends one request per composed word.
     if (this.imeCache === undefined || this.imeCache.serial !== serial || Date.now() - this.imeCache.at > 5000) {
       const hasKeyboard = (await this.shell(serial, `ime list -s | grep -c ${ADB_KEYBOARD_PACKAGE}`)) !== '0'
@@ -1262,6 +1722,37 @@ export class AndroidController {
   }
 
   /**
+   * List installed packages for either transport. `all` includes system apps;
+   * `query` is an optional case-insensitive substring filter.
+   * @param {string} serial
+   * @param {{ all?: boolean, query?: string }} [options]
+   * @returns {Promise<string[]>}
+   */
+  async listPackages(serial, options = {}) {
+    let packages
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appRequest(serial, 'apps.list', { all: options.all === true }, {
+        scopes: ['observe'],
+        timeoutMs: 25_000,
+      })
+      if (!Array.isArray(result?.packages) || result.packages.some(item => typeof item !== 'string')) {
+        throw new Error('APP device returned an invalid package list')
+      }
+      packages = result.packages
+    } else {
+      const flags = options.all === true ? '' : ' -3'
+      const output = await this.shell(serial, `pm list packages${flags}`)
+      packages = output.split('\n').map(line => line.trim().replace(/^package:/, '')).filter(Boolean)
+    }
+    let filtered = [...packages].sort()
+    if (typeof options.query === 'string' && options.query !== '') {
+      const query = options.query.toLowerCase()
+      filtered = filtered.filter(name => name.toLowerCase().includes(query))
+    }
+    return filtered
+  }
+
+  /**
    * @param {string} serial
    * @param {'launch'|'stop'} action
    * @param {string} packageName
@@ -1269,6 +1760,16 @@ export class AndroidController {
    */
   async appControl(serial, action, packageName) {
     if (!/^[A-Za-z0-9_.]+$/.test(packageName)) throw new Error(`invalid package name: ${packageName}`)
+    if (this.#isAppSerial(serial)) {
+      if (action !== 'launch' && action !== 'stop') throw new Error(`unknown app action: ${action}`)
+      const method = action === 'stop' ? 'apps.stop' : 'apps.launch'
+      const result = await this.#appRequest(serial, method, { package: packageName }, {
+        scopes: ['input'],
+        timeoutMs: 25_000,
+      })
+      return typeof result?.result === 'string' ? result.result : `${action === 'stop' ? 'stopped' : 'launched'} ${packageName}`
+    }
+    this.#requireAdb(serial, 'App management')
     if (action === 'stop') {
       await this.shell(serial, `am force-stop ${packageName}`)
       return `stopped ${packageName}`
@@ -1291,6 +1792,7 @@ export class AndroidController {
    * @returns {Promise<{ on: boolean, value: string }>}
    */
   async readStayAwake(serial) {
+    this.#requireAdb(serial, 'Stay-awake settings')
     const result = await this.tryShell(serial, `settings get global ${STAY_ON_SETTING}`)
     if (!result.ok) throw new Error(result.output || `failed to read ${STAY_ON_SETTING}`)
     const parsed = parseStayOnSetting(result.output)
@@ -1306,6 +1808,7 @@ export class AndroidController {
    * @returns {Promise<{ requested: boolean, applied: boolean, on: boolean|null, value: string|null, detail?: string }>}
    */
   async setStayAwake(serial, on) {
+    this.#requireAdb(serial, 'Stay-awake settings')
     const requested = on === true
     const desired = requested ? STAY_ON_MASK : 0
     const details = []
@@ -1334,12 +1837,85 @@ export class AndroidController {
   }
 
   /**
+   * Screen operations on a paired APP device. Device-side operations perform
+   * the same bounded shell-equivalent actions through Shizuku; this method
+   * only shapes the model-facing result consistently with the adb transport.
+   * @param {string} serial
+   * @param {string} action
+   * @param {{ value?: number }} [options]
+   */
+  async #appScreenControl(serial, action, options = {}) {
+    const call = (method, params = {}, timeoutMs = 25_000) => this.#appRequest(serial, method, params, {
+      scopes: ['input'],
+      timeoutMs,
+    })
+    switch (action) {
+      case 'wake':
+        await call('screen.wake', {}, 12_000)
+        return { screen: 'awake' }
+      case 'unlock':
+        await call('screen.unlock', {}, 12_000)
+        return { screen: 'awake', note: 'a secure PIN/password cannot be dismissed remotely' }
+      case 'sleep':
+        await call('screen.sleep', {}, 12_000)
+        return { screen: 'off', note: 'screenshots return a black frame until the phone wakes' }
+      case 'stay-awake': {
+        const on = options.value !== 0
+        const result = await call('screen.stayAwake', { on })
+        const applied = result?.applied === true
+        return {
+          requested: on ? 'on' : 'off',
+          applied,
+          ...applied ? {} : {
+            note: `Could not change Developer options "Stay awake while charging" (${result?.detail ?? 'unknown error'}). The agent wakes the screen before every action instead, so the phone sleeps between calls.`,
+          },
+        }
+      }
+      case 'brightness': {
+        const percent = Math.max(0, Math.min(100, Math.round(options.value ?? 0)))
+        const result = await call('screen.brightness', { value: percent })
+        const changed = result?.applied === true
+        return {
+          requestedPercent: percent,
+          before: String(result?.before ?? ''),
+          after: String(result?.after ?? ''),
+          applied: changed,
+          ...changed ? {} : {
+            note: 'This ROM ignores "cmd display set-brightness" for the shell user and blocks Settings writes (ColorOS/Android 14). Dimming needs root, scrcpy display power-off, or a manual change on the phone.',
+          },
+        }
+      }
+      case 'headless': {
+        const result = await call('screen.headless', {}, 30_000)
+        const dimmed = result?.dimmed === true
+        return {
+          dimmed,
+          ...dimmed ? {
+            note: 'Headless mode active: the display stays composed for screenshots at minimum brightness. Call android_screen action "restore" to put the backlight back.',
+          } : {
+            note: 'This ROM refused the brightness change, so the panel cannot be dimmed remotely.',
+          },
+        }
+      }
+      case 'restore': {
+        const result = await call('screen.restore')
+        if (result?.restored !== true) return { restored: false, note: 'nothing to restore' }
+        return { restored: true, brightness: result.brightness }
+      }
+      default:
+        throw new Error(`unknown screen action: ${action}`)
+    }
+  }
+
+  /**
    * @param {string} serial
    * @param {string} action
    * @param {{ value?: number }} [options]
    * @returns {Promise<string>}
    */
   async screenControl(serial, action, options = {}) {
+    if (this.#isAppSerial(serial)) return this.#appScreenControl(serial, action, options)
+    this.#requireAdb(serial, 'Screen control')
     switch (action) {
       case 'wake':
         await this.shell(serial, 'input keyevent KEYCODE_WAKEUP')
@@ -1347,7 +1923,7 @@ export class AndroidController {
         return { screen: 'awake' }
       case 'unlock':
         await this.shell(serial, 'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
-        return { screen: 'awake', note: 'a secure PIN/password cannot be dismissed from adb' }
+        return { screen: 'awake', note: 'a secure PIN/password cannot be dismissed remotely' }
       case 'sleep':
         await this.shell(serial, 'input keyevent KEYCODE_SLEEP')
         return { screen: 'off', note: 'screenshots return a black frame until the phone wakes' }

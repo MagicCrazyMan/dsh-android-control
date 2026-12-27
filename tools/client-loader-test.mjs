@@ -70,7 +70,7 @@ assert.equal(registered.length, 0, 'factory evaluation must stay free of slot si
 const ctx = {
   slots: {
     inject(name, callback) {
-      assert.equal(name, 'shell.overlay')
+      assert.ok(['shell.overlay', 'settings.section'].includes(name), `unexpected slot ${name}`)
       return callback()
     },
     register(options, component) {
@@ -86,6 +86,7 @@ assert.deepEqual(registered.map(item => [item.options.id, item.options.order]), 
   ['android-details', 92],
   ['android-files', 93],
   ['android-clipboard', 94],
+  ['android-devices', 60],
 ])
 assert.ok(registered.every(item => typeof item.component === 'function'))
 assert.equal(styles.length, 1, 'apply must inject exactly one shared stylesheet')

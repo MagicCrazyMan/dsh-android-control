@@ -229,7 +229,7 @@ const renderDeviceOptions = (titleText) => h('div', {
       title: transport.state === 'device' ? `切换到 ${transport.serial}` : `设备状态：${transport.state}`,
       onClick: () => { if (transport.state === 'device') void selectDevice(transport.serial) },
     },
-      h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : 'Wi-Fi'),
+            h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : transport.transport === 'app' ? 'APP' : 'Wi-Fi'),
       h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, transport.serial),
       transport.state === 'device'
         ? (transport.active ? h('span', { style: { flex: 'none', opacity: 0.7 } }, '使用中') : null)

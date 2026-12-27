@@ -10,7 +10,7 @@
  */
 
 import { constants as fsConstants, createWriteStream } from 'node:fs'
-import { copyFile, link, lstat, mkdir, rename, rm, stat, unlink } from 'node:fs/promises'
+import { copyFile, link, lstat, mkdir, open, rename, rm, stat, unlink } from 'node:fs/promises'
 import { dirname as hostDirname, join, posix } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { Transform } from 'node:stream'
@@ -26,6 +26,10 @@ const DEFAULT_TIMEOUT_MS = 30 * 60_000
 export const MAX_LIST_ENTRIES = 5000
 /** How long resolved remote roots stay cached per device serial. */
 const ROOT_CACHE_MS = 60_000
+/** One APP files.read RPC returns at most this many bytes. */
+const APP_READ_CHUNK_BYTES = 4 * 1024 * 1024
+/** One APP files.writeChunk RPC carries at most this many raw bytes. */
+const APP_WRITE_CHUNK_BYTES = 160 * 1024
 
 /** Error codes mapped to stable HTTP statuses and UI copy. */
 const STATUS_BY_CODE = {
@@ -316,6 +320,54 @@ export class FileTransferManager {
     return { serial: device.serial, transport: device.transport }
   }
 
+  /** @param {string} serial */
+  #isAppSerial(serial) {
+    return typeof serial === 'string' && serial.startsWith('app:')
+  }
+
+  /**
+   * Translate APP device errors into the stable file-transfer error codes.
+   * @param {unknown} error
+   * @param {AbortSignal|undefined} signal
+   */
+  #mapAppError(error, signal) {
+    if (signal?.aborted) return new FileTransferError('ABORTED', 'transfer cancelled')
+    if (error instanceof FileTransferError) return error
+    const code = typeof error?.code === 'string' ? error.code : ''
+    const message = String(error?.message ?? error)
+    switch (code) {
+      case 'file-not-found':
+      case 'file-not-directory': return new FileTransferError('NOT_FOUND', message)
+      case 'file-not-regular': return new FileTransferError('NOT_FILE', message)
+      case 'file-exists': return new FileTransferError('ALREADY_EXISTS', message)
+      case 'invalid-path':
+      case 'invalid-read':
+      case 'invalid-write': return new FileTransferError('INVALID_PATH', message)
+      case 'file-write-too-large': return new FileTransferError('TOO_LARGE', message)
+      case 'scope-denied':
+      case 'missing-scope': return new FileTransferError('PERMISSION_DENIED', 'APP device has not granted the files scope')
+      case 'timeout': return new FileTransferError('TIMEOUT', 'APP file transfer timed out')
+      case 'cancelled': return new FileTransferError('ABORTED', 'transfer cancelled')
+      default: return new FileTransferError('ADB_FAILED', message || 'APP file operation failed')
+    }
+  }
+
+  /**
+   * Invoke one controller file RPC with abort checking and error mapping.
+   * @template T
+   * @param {AbortSignal|undefined} signal
+   * @param {() => Promise<T>} task
+   * @returns {Promise<T>}
+   */
+  async #appFile(signal, task) {
+    throwIfAborted(signal)
+    try {
+      return await task()
+    } catch (error) {
+      throw this.#mapAppError(error, signal)
+    }
+  }
+
   /**
    * Execute one adb invocation with the transfer timeout and abort signal.
    * @param {string} serial
@@ -355,17 +407,34 @@ export class FileTransferManager {
     if (cached !== undefined && cached.key === cacheKey && cached.expiresAt > Date.now()) {
       return cached.context
     }
-    const loop = configured.map(root => shellQuote(root)).join(' ')
-    const script = `for r in ${loop}; do if [ -d "$r" ]; then printf '%s\\000%s\\000' "$r" "$(cd "$r" 2>/dev/null && pwd -P)"; fi; done`
-    const output = await this.#execOut(serial, script, { signal, maxBytes: 64 * 1024 })
-    const fields = output.toString('utf8').split('\0')
     const roots = []
-    for (let index = 0; index + 1 < fields.length; index += 2) {
-      const alias = fields[index]
-      const canonical = fields[index + 1]
-      if (!alias || !canonical?.startsWith('/') || !alias.startsWith('/')) continue
-      if (roots.some(root => root.canonical === canonical && root.alias === alias)) continue
-      roots.push({ alias, canonical })
+    if (this.#isAppSerial(serial)) {
+      for (const root of configured) {
+        throwIfAborted(signal)
+        try {
+          const resolved = await this.#appFile(signal, () => this.controller.fileRealpath(serial, root))
+          const canonical = String(resolved?.path ?? '')
+          if (!canonical.startsWith('/')) continue
+          if (roots.some(item => item.canonical === canonical && item.alias === root)) continue
+          roots.push({ alias: root, canonical })
+        } catch (error) {
+          if (error instanceof FileTransferError
+            && (error.code === 'NOT_FOUND' || error.code === 'INVALID_PATH')) continue
+          throw error
+        }
+      }
+    } else {
+      const loop = configured.map(root => shellQuote(root)).join(' ')
+      const script = `for r in ${loop}; do if [ -d "$r" ]; then printf '%s\\000%s\\000' "$r" "$(cd "$r" 2>/dev/null && pwd -P)"; fi; done`
+      const output = await this.#execOut(serial, script, { signal, maxBytes: 64 * 1024 })
+      const fields = output.toString('utf8').split('\0')
+      for (let index = 0; index + 1 < fields.length; index += 2) {
+        const alias = fields[index]
+        const canonical = fields[index + 1]
+        if (!alias || !canonical?.startsWith('/') || !alias.startsWith('/')) continue
+        if (roots.some(root => root.canonical === canonical && root.alias === alias)) continue
+        roots.push({ alias, canonical })
+      }
     }
     if (roots.length === 0) {
       throw new FileTransferError('OUTSIDE_ROOTS', `none of the configured file roots exists on the phone: ${configured.join(', ')}`)
@@ -392,12 +461,28 @@ export class FileTransferManager {
   /** Resolve a remote directory through its real path and check the roots. */
   async #resolveDirectory(serial, rawPath, rootCtx, signal) {
     const normalized = normalizeRemotePath(rawPath, { allowRoot: true })
-    const result = await this.#adb(serial, [
-      'exec-out',
-      `cd ${shellQuote(normalized)} 2>/dev/null && pwd -P`,
-    ], { signal, maxBytes: 16 * 1024 })
-    const canonical = result.stdout.toString('utf8').replace(/\r?\n$/, '')
-    if (result.code !== 0 || canonical === '' || !canonical.startsWith('/')) {
+    let canonical
+    if (this.#isAppSerial(serial)) {
+      try {
+        const resolved = await this.#appFile(signal, () => this.controller.fileRealpath(serial, normalized))
+        canonical = String(resolved?.path ?? '')
+      } catch (error) {
+        if (error instanceof FileTransferError && error.code === 'NOT_FOUND') {
+          throw new FileTransferError('NOT_FOUND', `directory not found: ${normalized}`)
+        }
+        throw error
+      }
+    } else {
+      const result = await this.#adb(serial, [
+        'exec-out',
+        `cd ${shellQuote(normalized)} 2>/dev/null && pwd -P`,
+      ], { signal, maxBytes: 16 * 1024 })
+      canonical = result.stdout.toString('utf8').replace(/\r?\n$/, '')
+      if (result.code !== 0 || canonical === '' || !canonical.startsWith('/')) {
+        throw new FileTransferError('NOT_FOUND', `directory not found: ${normalized}`)
+      }
+    }
+    if (canonical === '' || !canonical.startsWith('/')) {
       throw new FileTransferError('NOT_FOUND', `directory not found: ${normalized}`)
     }
     if (!rootCtx.rootFor(canonical)) {
@@ -434,6 +519,19 @@ export class FileTransferManager {
 
   /** Query a canonical remote path without following a final symlink. */
   async #statRemote(serial, canonicalPath, signal) {
+    if (this.#isAppSerial(serial)) {
+      const info = await this.#appFile(signal, () => this.controller.fileStat(serial, canonicalPath))
+      const kind = typeof info?.kind === 'string' ? info.kind : 'missing'
+      if (kind === 'file') {
+        const size = Number(info.size)
+        const mtime = Number(info.mtimeMs)
+        if (!Number.isFinite(size) || size < 0) {
+          throw new FileTransferError('ADB_FAILED', `could not read the size of ${canonicalPath}`)
+        }
+        return { kind, size, mtimeMs: Number.isFinite(mtime) ? mtime : 0 }
+      }
+      return { kind, size: 0, mtimeMs: 0 }
+    }
     const p = shellQuote(canonicalPath)
     const script = [
       `p=${p};`,
@@ -542,6 +640,10 @@ export class FileTransferManager {
 
   /** Run an adb push to a remote staging path, verify size and publish it. */
   async #pushHostFile(serial, hostFile, bytes, target, overwrite, signal) {
+    if (this.#isAppSerial(serial)) {
+      await this.#pushHostFileApp(serial, hostFile, bytes, target, overwrite, signal)
+      return
+    }
     const tempPath = posix.join(target.parentCanonical, `.dsh-part-${randomBytes(6).toString('hex')}`)
     let published = false
     try {
@@ -569,8 +671,103 @@ export class FileTransferManager {
     }
   }
 
+  /** APP-mode variant of #pushHostFile using chunked files.writeChunk RPCs. */
+  async #pushHostFileApp(serial, hostFile, bytes, target, overwrite, signal) {
+    const tempPath = posix.join(target.parentCanonical, `.dsh-part-${randomBytes(6).toString('hex')}`)
+    let published = false
+    let handle = null
+    try {
+      handle = await open(hostFile, 'r')
+      const buffer = Buffer.allocUnsafe(APP_WRITE_CHUNK_BYTES)
+      if (bytes === 0) {
+        await this.#appFile(signal, () => this.controller.fileWriteChunk(serial, tempPath, 0, ''))
+      }
+      let offset = 0
+      while (offset < bytes) {
+        throwIfAborted(signal)
+        const want = Math.min(buffer.length, bytes - offset)
+        const { bytesRead } = await handle.read(buffer, 0, want, offset)
+        if (bytesRead <= 0) {
+          throw new FileTransferError('ADB_FAILED', `local upload source ended after ${offset} of ${bytes} bytes`)
+        }
+        const encoded = buffer.subarray(0, bytesRead).toString('base64')
+        await this.#appFile(signal, () => this.controller.fileWriteChunk(serial, tempPath, offset, encoded))
+        offset += bytesRead
+      }
+      await handle.close()
+      handle = null
+      const staged = await this.#statRemote(serial, tempPath, signal)
+      if (staged.kind !== 'file' || staged.size !== bytes) {
+        throw new FileTransferError('ADB_FAILED', `phone received ${staged.size} of ${bytes} bytes; upload was incomplete`)
+      }
+      try {
+        const renamed = await this.#appFile(signal, () =>
+          this.controller.fileRename(serial, tempPath, target.canonical, overwrite))
+        if (renamed?.result !== 'moved') {
+          throw new FileTransferError('ADB_FAILED', `could not finalize remote file: ${target.display}`)
+        }
+      } catch (error) {
+        if (error instanceof FileTransferError && error.code === 'ALREADY_EXISTS') {
+          throw new FileTransferError('ALREADY_EXISTS', `remote file already exists: ${target.display}`)
+        }
+        throw error
+      }
+      published = true
+    } finally {
+      if (handle !== null) await handle.close().catch(() => {})
+      if (!published) await this.#removeRemote(serial, tempPath)
+    }
+  }
+
+  /** Copy one canonical remote file to a host staging path for either transport. */
+  async #pullRemoteFile(serial, remoteCanonical, hostFile, expectedSize, signal) {
+    if (!this.#isAppSerial(serial)) {
+      const pulled = await this.#adb(serial, ['pull', remoteCanonical, hostFile], {
+        signal,
+        maxBytes: 1024 * 1024,
+      })
+      if (pulled.code !== 0) throw classifyAdbFailure(pulled.stderr || pulled.stdout.toString('utf8'))
+      return
+    }
+    let handle = null
+    let completed = false
+    try {
+      handle = await open(hostFile, 'wx', 0o600)
+      let offset = 0
+      while (offset < expectedSize) {
+        throwIfAborted(signal)
+        const want = Math.min(APP_READ_CHUNK_BYTES, expectedSize - offset)
+        const result = await this.#appFile(signal, () =>
+          this.controller.fileRead(serial, remoteCanonical, offset, want))
+        const data = result?.binaryData
+        if (!Buffer.isBuffer(data) || data.length !== want) {
+          throw new FileTransferError('ADB_FAILED', `download chunk at ${offset} was incomplete (${data?.length ?? 0} of ${want} bytes)`)
+        }
+        const { bytesWritten } = await handle.write(data, 0, data.length, offset)
+        if (bytesWritten !== data.length) {
+          throw new FileTransferError('ADB_FAILED', `could not write host staging file at ${offset}`)
+        }
+        offset += data.length
+      }
+      await handle.close()
+      handle = null
+      completed = true
+    } finally {
+      if (handle !== null) await handle.close().catch(() => {})
+      if (!completed) await rm(hostFile, { force: true }).catch(() => {})
+    }
+  }
+
   /** Best-effort removal of a remote staging path. */
   async #removeRemote(serial, path) {
+    if (this.#isAppSerial(serial)) {
+      try {
+        await this.#appFile(undefined, () => this.controller.fileDelete(serial, path))
+      } catch {
+        // Staging files are hidden dotfiles; cleanup is best effort.
+      }
+      return
+    }
     try {
       await this.#adb(serial, ['exec-out', `rm -f ${shellQuote(path)}`], { timeoutMs: 10_000, maxBytes: 4096 })
     } catch {
@@ -636,15 +833,31 @@ export class FileTransferManager {
       "' sh {} +",
     ].join(' ')
     let parsed
-    try {
-      const output = await this.#execOut(serial, fastScript, { signal, maxBytes: 16 * 1024 * 1024 })
-      parsed = parseFindPrintfRecords(output)
-    } catch (error) {
-      if (error instanceof FileTransferError && error.code === 'ABORTED') throw error
-      if (error instanceof FileTransferError && error.code === 'TIMEOUT') throw error
-      throwIfAborted(signal)
-      const output = await this.#execOut(serial, fallbackScript, { signal, maxBytes: 16 * 1024 * 1024 })
-      parsed = parseListRecords(output)
+    let helperTruncated = false
+    if (this.#isAppSerial(serial)) {
+      const result = await this.#appFile(signal, () => this.controller.fileList(serial, canonicalDir, includeHidden))
+      helperTruncated = result?.truncated === true
+      const items = Array.isArray(result?.entries) ? result.entries : []
+      parsed = items.map((entry) => {
+        const kind = entry?.kind
+        return {
+          name: String(entry?.name ?? ''),
+          type: kind === 'file' ? 'f' : kind === 'dir' ? 'd' : kind === 'symlink' ? 'l' : 'o',
+          size: Number(entry?.size) || 0,
+          mtimeMs: Number(entry?.mtimeMs) || 0,
+        }
+      })
+    } else {
+      try {
+        const output = await this.#execOut(serial, fastScript, { signal, maxBytes: 16 * 1024 * 1024 })
+        parsed = parseFindPrintfRecords(output)
+      } catch (error) {
+        if (error instanceof FileTransferError && error.code === 'ABORTED') throw error
+        if (error instanceof FileTransferError && error.code === 'TIMEOUT') throw error
+        throwIfAborted(signal)
+        const output = await this.#execOut(serial, fallbackScript, { signal, maxBytes: 16 * 1024 * 1024 })
+        parsed = parseListRecords(output)
+      }
     }
     let entries = parsed
       .filter(entry => includeHidden || !entry.name.startsWith('.'))
@@ -660,7 +873,7 @@ export class FileTransferManager {
       if (a.kind !== 'dir' && b.kind === 'dir') return 1
       return a.name < b.name ? -1 : a.name > b.name ? 1 : 0
     })
-    const truncated = entries.length > MAX_LIST_ENTRIES
+    const truncated = helperTruncated || entries.length > MAX_LIST_ENTRIES
     if (truncated) entries = entries.slice(0, MAX_LIST_ENTRIES)
     const parentCanonical = posix.dirname(canonicalDir)
     const parent = parentCanonical !== canonicalDir && rootCtx.rootFor(parentCanonical)
@@ -791,8 +1004,7 @@ export class FileTransferManager {
     const hostTemp = join(this.tempDir, `download-${randomUUID()}.part`)
     try {
       await this.#enqueue(serial, signal, async jobSignal => {
-        const pulled = await this.#adb(serial, ['pull', target.canonical, hostTemp], { signal: jobSignal, maxBytes: 1024 * 1024 })
-        if (pulled.code !== 0) throw classifyAdbFailure(pulled.stderr || pulled.stdout.toString('utf8'))
+        await this.#pullRemoteFile(serial, target.canonical, hostTemp, remoteInfo.size, jobSignal)
         const info = await stat(hostTemp).catch(() => null)
         if (!info?.isFile() || info.size !== remoteInfo.size) {
           throw new FileTransferError('ADB_FAILED', `download was incomplete (${info?.size ?? 0} of ${remoteInfo.size} bytes)`)
@@ -851,8 +1063,7 @@ export class FileTransferManager {
     let published = false
     try {
       await this.#enqueue(serial, signal, async jobSignal => {
-        const pulled = await this.#adb(serial, ['pull', target.canonical, hostStage], { signal: jobSignal, maxBytes: 1024 * 1024 })
-        if (pulled.code !== 0) throw classifyAdbFailure(pulled.stderr || pulled.stdout.toString('utf8'))
+        await this.#pullRemoteFile(serial, target.canonical, hostStage, remoteInfo.size, jobSignal)
         const info = await lstat(hostStage).catch(() => null)
         if (!info?.isFile() || info.size !== remoteInfo.size) {
           throw new FileTransferError('ADB_FAILED', `download was incomplete (${info?.size ?? 0} of ${remoteInfo.size} bytes)`)

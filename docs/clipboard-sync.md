@@ -12,7 +12,7 @@
 Android 10+ 限制后台读取剪贴板。AOSP Android 14 的 `ClipboardService` 对
 `OP_READ_CLIPBOARD` 只放行持有 `READ_CLIPBOARD_IN_BACKGROUND` 的调用方、默认输入法、
 当前拥有窗口焦点的 UID，以及少数系统服务；普通 `AccessibilityService` 不在豁免内。
-因此字段读取助手（`com.magiccrazyman.dsh.fieldhelper`）在别的 App 位于前台时调用
+因此字段读取助手（`com.magiccrazyman.dsh.androidcontrol`）在别的 App 位于前台时调用
 `getPrimaryClip()` / 监听复制都会得到空数据。把助手改成输入法或弹出透明 Activity
 抢焦点会改变输入法或打断用户，也不符合这里的同步模型。
 

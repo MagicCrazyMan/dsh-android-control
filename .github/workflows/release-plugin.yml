@@ -1,0 +1,161 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  plugin-release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Validate plugin version, tag and helper version
+        id: version
+        run: |
+          set -euo pipefail
+          PLUGIN_VERSION=$(node -p "require('./package.json').version")
+          NESTED_VERSION=$(node -p "require('./plugin/package.json').version")
+          if [ "$PLUGIN_VERSION" != "$NESTED_VERSION" ]; then
+            echo "Root and plugin package versions differ: ${PLUGIN_VERSION} vs ${NESTED_VERSION}" >&2
+            exit 1
+          fi
+          if [ "v${PLUGIN_VERSION}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match package version v${PLUGIN_VERSION}" >&2
+            exit 1
+          fi
+          HELPER_VERSION=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'/\1/p" helper/build.gradle | head -n1)
+          HELPER_VERSION_CODE=$(sed -n "s/^[[:space:]]*versionCode \([0-9][0-9]*\)/\1/p" helper/build.gradle | head -n1)
+          if [ -z "$HELPER_VERSION" ] || [ -z "$HELPER_VERSION_CODE" ]; then
+            echo "Cannot read helper versionName/versionCode from helper/build.gradle" >&2
+            exit 1
+          fi
+          echo "plugin_version=${PLUGIN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "helper_version=${HELPER_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "helper_version_code=${HELPER_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Download and verify helper release assets
+        env:
+          HELPER_VERSION: ${{ steps.version.outputs.helper_version }}
+          HELPER_VERSION_CODE: ${{ steps.version.outputs.helper_version_code }}
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/helper-release"
+          mkdir -p "$OUT"
+          if ! gh release view "helper-v${HELPER_VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Missing helper release helper-v${HELPER_VERSION}; publish the helper tag first." >&2
+            exit 1
+          fi
+          gh release download "helper-v${HELPER_VERSION}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "dsh-android-control-helper-${HELPER_VERSION}.apk" \
+            --pattern "helper-manifest.json" \
+            --pattern "SHA256SUMS" \
+            --dir "$OUT"
+          APK="$OUT/dsh-android-control-helper-${HELPER_VERSION}.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$APK"
+          node tools/helper-release.mjs verify \
+            --apk "$APK" \
+            --manifest "$OUT/helper-manifest.json" \
+            --application-id com.magiccrazyman.dsh.androidcontrol \
+            --version-name "$HELPER_VERSION" \
+            --version-code "$HELPER_VERSION_CODE"
+          (cd "$OUT" && sha256sum -c SHA256SUMS)
+          install -m 0644 "$APK" plugin/assets/dsh-android-control-helper.apk
+          install -m 0644 "$OUT/helper-manifest.json" plugin/assets/helper-manifest.json
+          echo "Bundled helper ${HELPER_VERSION} (versionCode ${HELPER_VERSION_CODE})"
+
+      - name: Install Node dependencies
+        run: npm ci
+
+      - name: Run checks and offline tests
+        run: |
+          set -euo pipefail
+          npm run check:client
+          for test in validate buffer-test files-test app-files-test device-pairing-test device-channel-test app-device-routing-test device-protocol-interop-test channel-test panel-ws-test client-loader-test client-modules-test; do
+            echo "== ${test} =="
+            node "tools/${test}.mjs"
+          done
+
+      - name: Verify npm package contents
+        run: |
+          set -euo pipefail
+          npm pack --dry-run --json > "$RUNNER_TEMP/npm-pack.json"
+          node -e '
+            const fs = require("node:fs")
+            const data = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/npm-pack.json", "utf8"))
+            const pkg = Array.isArray(data) ? data[0] : Object.values(data)[0]
+            const files = new Set((pkg?.files ?? []).map(file => file.path))
+            for (const path of ["plugin/assets/dsh-android-control-helper.apk", "plugin/assets/helper-manifest.json"]) {
+              if (!files.has(path)) {
+                console.error("Missing from npm package: " + path)
+                process.exit(1)
+              }
+            }
+            console.log("npm package contains helper APK and manifest")
+          '
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PLUGIN_VERSION: ${{ steps.version.outputs.plugin_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "Missing secret NPM_TOKEN" >&2
+            exit 1
+          fi
+          if [ "$(npm view "dsh-android-control@${PLUGIN_VERSION}" version --registry=https://registry.npmjs.org 2>/dev/null || true)" = "$PLUGIN_VERSION" ]; then
+            echo "dsh-android-control@${PLUGIN_VERSION} is already published; skipping npm publish."
+          else
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NODE_AUTH_TOKEN" > "$HOME/.npmrc"
+            chmod 600 "$HOME/.npmrc"
+            npm publish --registry=https://registry.npmjs.org
+          fi
+
+      - name: Create plugin GitHub Release
+        env:
+          PLUGIN_VERSION: ${{ steps.version.outputs.plugin_version }}
+          HELPER_VERSION: ${{ steps.version.outputs.helper_version }}
+        run: |
+          set -euo pipefail
+          TAG="v${PLUGIN_VERSION}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it unchanged."
+            exit 0
+          fi
+          NOTES=$(cat <<EOF
+          dsh-android-control ${PLUGIN_VERSION} (npm: https://www.npmjs.com/package/dsh-android-control/v/${PLUGIN_VERSION}).
+
+          Bundled helper APK: helper-v${HELPER_VERSION}
+          (https://github.com/${GITHUB_REPOSITORY}/releases/tag/helper-v${HELPER_VERSION}).
+          The npm package includes plugin/assets/dsh-android-control-helper.apk and helper-manifest.json, verified against the helper release sha256.
+          EOF
+          )
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "dsh-android-control ${PLUGIN_VERSION}" \
+            --notes "$NOTES"

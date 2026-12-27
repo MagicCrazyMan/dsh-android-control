@@ -157,8 +157,7 @@ helper 控件：
 - [ ] 更新 `CHANGELOG.md` 的 `[未发布]` 小节。
 - [ ] 运行 `node --check plugin/client.js` 与 `node tools/validate.mjs`。
 - [ ] Web 改动：重载插件并 Ctrl+F5 实机验证（浅色 + 深色主题各看一次）。
-- [ ] helper 资源改动：在有 Android SDK 的机器执行 `bash helper/build.sh` 重新打包
-      `plugin/assets/dsh-field-helper.apk`，再验证日/夜界面。
+- [ ] helper 资源改动：通过 `helper-v*` 发布流程生成签名 APK 并验证日/夜界面；本地只构建 debug/未签名变体，debug 包不得作为发布资产（见 [release.md](release.md)）。
 
 ## 8. 参考
 

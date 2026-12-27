@@ -172,6 +172,21 @@ git branch -d feat/panel-drag
 - 提交前跑：`npm run check:client`、`node tools/validate.mjs`、相关离线测试，以及至少一次 `node tools/smoke.mjs`
 - 不提交：`node_modules/`、`shots/`、`state-*`、日志（见 `.gitignore`）
 
+APP 连接（配对式 helper）相关离线检查：
+
+```bash
+node tools/device-pairing-test.mjs          # 配对、审批、撤销、票据与注册表
+node tools/device-channel-test.mjs          # WSS 准入、scope 交集、二进制结果、撤销连接
+node tools/app-device-routing-test.mjs      # APP 设备选择、工具路由、scope 与不支持操作的拒绝
+node tools/device-protocol-interop-test.mjs # Node↔Java 签名文本、密钥 ID 与双向验签
+node tools/app-files-test.mjs                # APP 文件浏览/上传/下载与路径边界
+./helper/gradlew -p helper testDebugUnitTest assembleDebug
+```
+
+真机（KB2000）验证项、当前已实现的操作范围与部署前提见 `docs/app-connection.md`。在
+真机验证前不要把 debug APK 复制为 `plugin/assets/dsh-android-control-helper.apk`；发布资产由
+GitHub Actions 构建并注入 npm 包，详见 [docs/release.md](release.md)。
+
 ## 发布到 profile
 
 仓库本身就是被 profile 链接的源目录，因此提交/切换分支后无需重新安装；

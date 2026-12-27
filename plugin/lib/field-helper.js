@@ -12,7 +12,7 @@ import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 
-export const FIELD_HELPER_PACKAGE = 'com.magiccrazyman.dsh.fieldhelper'
+export const FIELD_HELPER_PACKAGE = 'com.magiccrazyman.dsh.androidcontrol'
 export const FIELD_HELPER_PORT = 17321
 const ACTION_SET_TOKEN = `${FIELD_HELPER_PACKAGE}.SET_TOKEN`
 

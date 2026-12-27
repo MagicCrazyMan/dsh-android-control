@@ -316,8 +316,8 @@ window.__ModuleLoader__.load({
             this.expiryTimer = null;
           }
           if (this.epoch === null) return;
-          const remaining = GESTURE_WINDOW_MS - (this._now() - this.lastGestureAt);
-          if (remaining <= 0) {
+          const remaining2 = GESTURE_WINDOW_MS - (this._now() - this.lastGestureAt);
+          if (remaining2 <= 0) {
             this._stopEpoch("waiting", "等待新的页面手势");
             return;
           }
@@ -325,7 +325,7 @@ window.__ModuleLoader__.load({
           this.expiryTimer = this.deps.setTimeout(() => {
             this.expiryTimer = null;
             if (this.epoch === epoch) this._stopEpoch("waiting", "手势已过期，等待新的页面手势");
-          }, remaining);
+          }, remaining2);
         }
         handleEnvironmentChange() {
           if (!this.enabled || this.epoch === null) return;
@@ -2346,6 +2346,448 @@ window.__ModuleLoader__.load({
         );
       }
 
+      // plugin/lib/device-paths.js
+      var APP_OWNER_PATHS = Object.freeze({
+        createInvitation: "/android/app/pairing/invite",
+        cancelInvitation: "/android/app/pairing/cancel",
+        pending: "/android/app/pairing/pending",
+        decide: "/android/app/pairing/decide",
+        devices: "/android/app/devices",
+        updateDevice: "/android/app/devices/update",
+        revokeDevice: "/android/app/devices/revoke"
+      });
+      var APP_DEVICE_PATHS = Object.freeze({
+        host: "/android/device/host",
+        claim: "/android/device/pairing/claim",
+        status: "/android/device/pairing/status",
+        challenge: "/android/device/session/challenge",
+        session: "/android/device/session",
+        ws: "/android/device/ws"
+      });
+
+      // src/client/pairing/DevicePairingSettings.js
+      var SCOPES = [
+        { id: "observe", label: "观察", detail: "截图、应用列表与无障碍界面树" },
+        { id: "input", label: "控制", detail: "点击、滑动、按键和文字输入" },
+        { id: "files", label: "文件", detail: "在允许的目录内浏览、上传和下载" },
+        { id: "clipboard", label: "剪贴板", detail: "读写手机剪贴板，默认不启用" },
+        { id: "shell", label: "Shell", detail: "以 Shizuku 的 shell 身份执行命令，风险最高" }
+      ];
+      var SCOPE_LABELS = Object.fromEntries(SCOPES.map((scope) => [scope.id, scope.label]));
+      var DEFAULT_SCOPES = ["observe"];
+      var POLL_MS = 3e3;
+      async function requestJson(path, options = {}) {
+        let response;
+        try {
+          response = await fetch(path, {
+            method: options.method ?? "GET",
+            credentials: "same-origin",
+            headers: options.body === void 0 ? {} : { "content-type": "application/json" },
+            body: options.body === void 0 ? void 0 : JSON.stringify(options.body)
+          });
+        } catch {
+          throw new Error("网络请求失败，请确认 DSH 仍在运行");
+        }
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+        }
+        if (!response.ok || payload?.ok === false) {
+          const error = new Error(payload?.error?.message ?? `请求失败（HTTP ${response.status}）`);
+          error.code = payload?.error?.code ?? null;
+          throw error;
+        }
+        return payload ?? { ok: true };
+      }
+      function formatTime(ms) {
+        if (!Number.isFinite(ms)) return "—";
+        try {
+          return new Date(ms).toLocaleString("zh-CN", {
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+            hour12: false
+          });
+        } catch {
+          return new Date(ms).toISOString();
+        }
+      }
+      function remaining(ms, now) {
+        if (!Number.isFinite(ms)) return "";
+        const seconds = Math.max(0, Math.ceil((ms - now) / 1e3));
+        if (seconds === 0) return "已过期";
+        const minutes = Math.floor(seconds / 60);
+        return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+      }
+      function scopeText(scopes) {
+        return scopes.length === 0 ? "无" : scopes.map((scope) => SCOPE_LABELS[scope] ?? scope).join("、");
+      }
+      function deviceSummary(device) {
+        return [device.model, device.manufacturer, device.androidVersion === "" ? "" : `Android ${device.androidVersion}`].filter(Boolean).join(" · ") || "设备信息未上报";
+      }
+      function ScopePicker({ allowed, value, onChange, disabled = false, compact = false, labelledBy }) {
+        const choices = SCOPES.filter((scope) => allowed.includes(scope.id));
+        return h("div", { className: `dsh-ac-scopes${compact ? " is-compact" : ""}`, role: "group", "aria-labelledby": labelledBy }, choices.map((scope) => {
+          const checked = value.includes(scope.id);
+          return h("label", { key: scope.id, className: `dsh-ac-scope${checked ? " is-checked" : ""}` }, [
+            h("input", {
+              key: "input",
+              type: "checkbox",
+              checked,
+              disabled,
+              onChange: (event) => {
+                const next = event.currentTarget.checked ? SCOPES.map((item) => item.id).filter((id) => value.includes(id) || id === scope.id) : value.filter((id) => id !== scope.id);
+                onChange(next);
+              }
+            }),
+            h("span", { key: "body", className: "dsh-ac-scope-body" }, [
+              h("span", { key: "label", className: "dsh-ac-scope-label" }, [
+                scope.label,
+                scope.id === "shell" ? h("span", { key: "warning", className: "dsh-ac-scope-warning" }, "高风险") : null
+              ]),
+              h("span", { key: "detail", className: "dsh-ac-scope-detail" }, scope.detail)
+            ])
+          ]);
+        }));
+      }
+      function PendingCard({ request, now, busy, onDecide }) {
+        const [selected, setSelected] = import_react.default.useState(request.allowedScopes);
+        const expired = request.expiresAt <= now;
+        const approvalDisabled = busy || expired || selected.length === 0;
+        const id = `pair-${request.pendingId}`;
+        return h("article", { className: "dsh-ac-card" }, [
+          h("div", { key: "head", className: "dsh-ac-card-head" }, [
+            h("div", { key: "title" }, [
+              h("div", { key: "name", className: "dsh-ac-card-title", id }, request.device.name),
+              h("div", { key: "meta", className: "dsh-ac-muted" }, `${deviceSummary(request.device)} · 请求于 ${formatTime(request.createdAt)}`)
+            ]),
+            h("span", { key: "badge", className: `dsh-ac-badge${expired ? " is-danger" : " is-warn"}` }, expired ? "已过期" : `等待批准 ${remaining(request.expiresAt, now)}`)
+          ]),
+          h("div", { key: "fingerprint", className: "dsh-ac-fingerprint" }, [
+            h("span", { key: "label", className: "dsh-ac-field-label" }, "设备公钥指纹"),
+            h("code", { key: "value" }, request.fingerprint)
+          ]),
+          h("div", { key: "scopes" }, [
+            h("div", { key: "label", className: "dsh-ac-field-label" }, "批准这些能力（不能超过邀请范围）"),
+            h(ScopePicker, {
+              key: "picker",
+              allowed: request.allowedScopes,
+              value: selected,
+              onChange: setSelected,
+              disabled: busy,
+              labelledBy: id
+            })
+          ]),
+          h("div", { key: "actions", className: "dsh-ac-actions" }, [
+            h("span", { key: "hint", className: "dsh-ac-hint" }, `邀请范围：${scopeText(request.allowedScopes)}`),
+            h("div", { key: "buttons", className: "dsh-ac-button-row" }, [
+              h("button", {
+                key: "deny",
+                type: "button",
+                className: "dsh-ac-button",
+                disabled: busy || expired,
+                onClick: () => onDecide(request, false, [])
+              }, "拒绝"),
+              h("button", {
+                key: "approve",
+                type: "button",
+                className: "dsh-ac-button is-primary",
+                disabled: approvalDisabled,
+                onClick: () => onDecide(request, true, selected)
+              }, "批准设备")
+            ])
+          ])
+        ]);
+      }
+      function DeviceCard({ device, busy, onUpdate, onRevoke }) {
+        const [name, setName] = import_react.default.useState(device.name);
+        const [scopes, setScopes] = import_react.default.useState(device.scopes);
+        import_react.default.useEffect(() => {
+          setName(device.name);
+          setScopes(device.scopes);
+        }, [device.deviceId, device.name, device.scopes.join(",")]);
+        const online = device.connection?.online === true;
+        const dirty = name.trim() !== device.name || scopes.join(",") !== device.scopes.join(",");
+        const invalid = name.trim().length === 0 || scopes.length === 0;
+        return h("article", { className: `dsh-ac-card${online ? " is-online" : ""}` }, [
+          h("div", { key: "head", className: "dsh-ac-card-head" }, [
+            h("div", { key: "title" }, [
+              h("div", { key: "name", className: "dsh-ac-card-title" }, device.name),
+              h("div", { key: "meta", className: "dsh-ac-muted" }, `${deviceSummary(device)} · App ${device.appVersion || "—"}`)
+            ]),
+            h("span", { key: "badge", className: `dsh-ac-badge${online ? " is-online" : ""}` }, online ? "在线" : "离线")
+          ]),
+          h("div", { key: "fingerprint", className: "dsh-ac-fingerprint" }, [
+            h("span", { key: "label", className: "dsh-ac-field-label" }, "设备公钥指纹"),
+            h("code", { key: "value" }, device.fingerprint)
+          ]),
+          h("div", { key: "live", className: "dsh-ac-kv-row" }, [
+            h("span", { key: "label", className: "dsh-ac-field-label" }, "当前连接"),
+            h("span", { key: "value" }, online ? `会话权限：${scopeText(device.connection.scopes)}${device.connection.appVersion ? ` · App ${device.connection.appVersion}` : ""}` : `最后使用：${device.lastSeenAt === null ? "尚未连接" : formatTime(device.lastSeenAt)}`)
+          ]),
+          h("div", { key: "edit", className: "dsh-ac-device-edit" }, [
+            h("label", { key: "name", className: "dsh-ac-input-wrap" }, [
+              h("span", { key: "label", className: "dsh-ac-field-label" }, "显示名称"),
+              h("input", {
+                key: "input",
+                className: "dsh-ac-input",
+                type: "text",
+                value: name,
+                maxLength: 64,
+                disabled: busy,
+                onChange: (event) => setName(event.currentTarget.value)
+              })
+            ]),
+            h("div", { key: "scopes" }, [
+              h("div", { key: "label", className: "dsh-ac-field-label" }, "授权能力"),
+              h(ScopePicker, {
+                key: "picker",
+                compact: true,
+                allowed: SCOPES.map((scope) => scope.id),
+                value: scopes,
+                onChange: setScopes,
+                disabled: busy
+              })
+            ])
+          ]),
+          h("div", { key: "actions", className: "dsh-ac-actions" }, [
+            h("span", { key: "hint", className: "dsh-ac-hint" }, "修改权限或撤销会立即断开当前连接"),
+            h("div", { key: "buttons", className: "dsh-ac-button-row" }, [
+              h("button", {
+                key: "revoke",
+                type: "button",
+                className: "dsh-ac-button is-danger",
+                disabled: busy,
+                onClick: () => {
+                  if (window.confirm(`撤销“${device.name}”的访问权？该手机需要重新配对才能再次连接。`)) onRevoke(device);
+                }
+              }, "撤销设备"),
+              h("button", {
+                key: "save",
+                type: "button",
+                className: "dsh-ac-button is-primary",
+                disabled: busy || !dirty || invalid,
+                onClick: () => onUpdate(device, { name: name.trim(), scopes })
+              }, "保存更改")
+            ])
+          ])
+        ]);
+      }
+      function DevicePairingSettings() {
+        const [invite, setInvite] = import_react.default.useState(null);
+        const [selectedScopes, setSelectedScopes] = import_react.default.useState(DEFAULT_SCOPES);
+        const [pending, setPending] = import_react.default.useState([]);
+        const [devices, setDevices] = import_react.default.useState([]);
+        const [now, setNow] = import_react.default.useState(() => Date.now());
+        const [busy, setBusy] = import_react.default.useState("");
+        const [error, setError] = import_react.default.useState("");
+        const [notice, setNotice] = import_react.default.useState("");
+        const [loaded, setLoaded] = import_react.default.useState(false);
+        const alive = import_react.default.useRef(false);
+        const refreshing = import_react.default.useRef(false);
+        const inviteTimer = import_react.default.useRef(null);
+        const refresh = import_react.default.useCallback(async () => {
+          if (refreshing.current || !alive.current) return;
+          refreshing.current = true;
+          try {
+            const [pendingResult, devicesResult] = await Promise.all([
+              requestJson(APP_OWNER_PATHS.pending),
+              requestJson(APP_OWNER_PATHS.devices)
+            ]);
+            if (!alive.current) return;
+            setPending(pendingResult.requests ?? []);
+            setDevices(devicesResult.devices ?? []);
+            setError("");
+            setLoaded(true);
+          } catch (failure) {
+            if (alive.current) {
+              setLoaded(true);
+              setError(failure.message);
+            }
+          } finally {
+            refreshing.current = false;
+          }
+        }, []);
+        import_react.default.useEffect(() => {
+          alive.current = true;
+          void refresh();
+          const poll = window.setInterval(() => {
+            void refresh();
+          }, POLL_MS);
+          const tick = window.setInterval(() => {
+            setNow(Date.now());
+          }, 1e3);
+          return () => {
+            alive.current = false;
+            window.clearInterval(poll);
+            window.clearInterval(tick);
+          };
+        }, [refresh]);
+        import_react.default.useEffect(() => () => {
+          if (inviteTimer.current !== null) window.clearTimeout(inviteTimer.current);
+        }, []);
+        const showNotice = (text) => {
+          setNotice(text);
+          if (inviteTimer.current !== null) window.clearTimeout(inviteTimer.current);
+          inviteTimer.current = window.setTimeout(() => {
+            if (alive.current) setNotice("");
+          }, 6e3);
+        };
+        const act = async (key, work) => {
+          if (busy !== "") return;
+          setBusy(key);
+          setError("");
+          try {
+            await work();
+            await refresh();
+          } catch (failure) {
+            setError(failure.message);
+          } finally {
+            setBusy("");
+          }
+        };
+        const createInvitation = () => act("invite", async () => {
+          if (selectedScopes.length === 0) throw new Error("至少选择一项能力");
+          const result = await requestJson(APP_OWNER_PATHS.createInvitation, {
+            method: "POST",
+            body: { scopes: selectedScopes, ttlMs: 5 * 6e4 }
+          });
+          setInvite(result);
+          setNow(Date.now());
+          showNotice("邀请已创建。匹配码只显示这一次，请在有效期内到手机上使用。");
+        });
+        const cancelInvitation = () => act("cancel-invite", async () => {
+          if (invite === null) return;
+          try {
+            await requestJson(APP_OWNER_PATHS.cancelInvitation, {
+              method: "POST",
+              body: { invitationId: invite.invitationId }
+            });
+          } catch (failure) {
+            if (failure.code === "invitation-claimed") {
+              setInvite(null);
+              showNotice("手机已经提交了这份邀请，请在下方待批准请求中处理。");
+              return;
+            }
+            throw failure;
+          }
+          setInvite(null);
+          showNotice("邀请已取消。");
+        });
+        const decide = (request, approve, scopes) => act(`decide-${request.pendingId}`, async () => {
+          await requestJson(APP_OWNER_PATHS.decide, {
+            method: "POST",
+            body: { pendingId: request.pendingId, approve, scopes: approve ? scopes : void 0 }
+          });
+          showNotice(approve ? `已批准“${request.device.name}”。` : `已拒绝“${request.device.name}”的配对请求。`);
+        });
+        const updateDevice = (device, patch) => act(`update-${device.deviceId}`, async () => {
+          await requestJson(APP_OWNER_PATHS.updateDevice, {
+            method: "POST",
+            body: { deviceId: device.deviceId, ...patch }
+          });
+          showNotice("设备信息已更新。权限变化会立即断开现有会话。");
+        });
+        const revokeDevice = (device) => act(`revoke-${device.deviceId}`, async () => {
+          await requestJson(APP_OWNER_PATHS.revokeDevice, {
+            method: "POST",
+            body: { deviceId: device.deviceId }
+          });
+          showNotice(`已撤销“${device.name}”。当前连接已断开。`);
+        });
+        const inviteExpired = invite !== null && invite.expiresAt <= now;
+        const origin = typeof window === "undefined" ? "" : window.location.origin;
+        return h("section", { className: "dsh-android-ui dsh-ac-pairing", "aria-label": "Android 设备配对" }, [
+          h("header", { key: "header", className: "dsh-ac-pair-header" }, [
+            h("h2", { key: "title", className: "dsh-ac-pair-title" }, "Android 设备"),
+            h("p", { key: "intro", className: "dsh-ac-muted" }, "为安装了 helper App 的手机建立不依赖 adb 的远程通道。先在这里生成一次性邀请，手机提交后，还需要你在本页明确批准；未批准或已撤销的设备没有控制权限。")
+          ]),
+          error === "" ? null : h("div", { key: "error", className: "dsh-ac-banner is-error", role: "alert" }, error),
+          notice === "" ? null : h("div", { key: "notice", className: "dsh-ac-banner is-success", role: "status" }, notice),
+          h("div", { key: "invite", className: "dsh-ac-pair-block" }, [
+            h("div", { key: "head", className: "dsh-ac-section-head" }, [
+              h("h3", { key: "title", className: "dsh-ac-section-title" }, "1. 生成配对邀请"),
+              h("span", { key: "hint", className: "dsh-ac-muted" }, "5 分钟内有效 · 仅可使用一次")
+            ]),
+            h("p", { key: "privacy", className: "dsh-ac-muted dsh-ac-small" }, "邀请能力只是上限。手机端还会显示并再次确认它愿意接受的能力；实际会话权限取双方的交集。除查看外的能力默认不勾选。"),
+            h(ScopePicker, {
+              key: "scopes",
+              allowed: SCOPES.map((scope) => scope.id),
+              value: selectedScopes,
+              onChange: setSelectedScopes,
+              disabled: busy !== "",
+              labelledBy: "ac-invite-scopes"
+            }),
+            h("div", { key: "create-row", className: "dsh-ac-actions" }, [
+              h("span", { key: "hint", className: "dsh-ac-hint" }, selectedScopes.length === 0 ? "至少选择一项能力" : `将允许：${scopeText(selectedScopes)}`),
+              h("button", {
+                key: "create",
+                type: "button",
+                className: "dsh-ac-button is-primary",
+                disabled: busy !== "" || selectedScopes.length === 0,
+                onClick: createInvitation
+              }, busy === "invite" ? "正在创建…" : "创建配对邀请")
+            ]),
+            invite === null ? null : h("div", { key: "result", className: `dsh-ac-invite-result${inviteExpired ? " is-expired" : ""}` }, [
+              h("div", { key: "code-row", className: "dsh-ac-invite-code-row" }, [
+                h("div", { key: "code" }, [
+                  h("div", { key: "label", className: "dsh-ac-field-label" }, "手机端填写"),
+                  h("div", { key: "value", className: "dsh-ac-pair-code", "aria-label": "一次性配对码" }, invite.code)
+                ]),
+                h("div", { key: "expiry", className: "dsh-ac-invite-expiry" }, inviteExpired ? "已过期" : `剩余 ${remaining(invite.expiresAt, now)}`)
+              ]),
+              h("dl", { key: "details", className: "dsh-ac-dl" }, [
+                h("div", { key: "origin" }, [h("dt", { key: "dt" }, "DSH 地址"), h("dd", { key: "dd" }, [h("code", { key: "code" }, origin)])]),
+                h("div", { key: "fingerprint" }, [h("dt", { key: "dt" }, "主机指纹"), h("dd", { key: "dd" }, [h("code", { key: "code" }, invite.host?.fingerprint ?? "—")])]),
+                h("div", { key: "scopes" }, [h("dt", { key: "dt" }, "允许的能力"), h("dd", { key: "dd" }, scopeText(invite.allowedScopes ?? []))]),
+                h("div", { key: "expires" }, [h("dt", { key: "dt" }, "过期时间"), h("dd", { key: "dd" }, formatTime(invite.expiresAt))])
+              ]),
+              h("p", { key: "help", className: "dsh-ac-muted dsh-ac-small" }, "在手机 helper App 中填写上面的 DSH 地址和配对码，核对主机指纹与能力范围后提交。若通过反向代理或桌面端打开本页，手机端需填写实际能访问的 HTTPS 地址。"),
+              h("div", { key: "actions", className: "dsh-ac-button-row" }, [
+                h("button", {
+                  key: "cancel",
+                  type: "button",
+                  className: "dsh-ac-button",
+                  disabled: busy !== "" || inviteExpired,
+                  onClick: cancelInvitation
+                }, "取消邀请")
+              ])
+            ])
+          ]),
+          h("div", { key: "pending", className: "dsh-ac-pair-block" }, [
+            h("div", { key: "head", className: "dsh-ac-section-head" }, [
+              h("h3", { key: "title", className: "dsh-ac-section-title" }, "2. 待批准的设备"),
+              h("span", { key: "count", className: "dsh-ac-muted" }, pending.length === 0 ? "没有待处理请求" : `${pending.length} 个待处理`)
+            ]),
+            h("p", { key: "hint", className: "dsh-ac-muted dsh-ac-small" }, "请与手机屏幕上显示的公钥指纹核对后再批准。不要批准自己尚未发起或无法核对的请求。"),
+            pending.length === 0 ? h("div", { key: "empty", className: "dsh-ac-empty" }, loaded ? "手机提交邀请后会出现在这里。" : "正在读取…") : pending.map((request) => h(PendingCard, {
+              key: request.pendingId,
+              request,
+              now,
+              busy: busy !== "",
+              onDecide: decide
+            }))
+          ]),
+          h("div", { key: "devices", className: "dsh-ac-pair-block" }, [
+            h("div", { key: "head", className: "dsh-ac-section-head" }, [
+              h("h3", { key: "title", className: "dsh-ac-section-title" }, "3. 已配对的设备"),
+              h("span", { key: "count", className: "dsh-ac-muted" }, devices.length === 0 ? "尚未配对设备" : `${devices.length} 台设备`)
+            ]),
+            devices.length === 0 ? h("div", { key: "empty", className: "dsh-ac-empty" }, "完成配对批准后会出现在这里。撤销权限会立即关闭现有连接。") : devices.map((device) => h(DeviceCard, {
+              key: device.deviceId,
+              device,
+              busy: busy !== "",
+              onUpdate: updateDevice,
+              onRevoke: revokeDevice
+            }))
+          ]),
+          h("p", { key: "limits", className: "dsh-ac-muted dsh-ac-small dsh-ac-pair-footer" }, "配对只建立控制通道。手机必须正在运行常驻服务、授予 Shizuku/无障碍等所需权限，并接受相应能力；本功能不会绕过锁屏、系统截屏保护或后台限制。")
+        ]);
+      }
+
       // src/client/platform/inputCapabilities.js
       function mediaMatches(query) {
         try {
@@ -3484,7 +3926,7 @@ window.__ModuleLoader__.load({
                   if (transport.state === "device") void selectDevice(transport.serial);
                 }
               },
-              h("span", { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === "usb" ? "USB" : "Wi-Fi"),
+              h("span", { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === "usb" ? "USB" : transport.transport === "app" ? "APP" : "Wi-Fi"),
               h("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, transport.serial),
               transport.state === "device" ? transport.active ? h("span", { style: { flex: "none", opacity: 0.7 } }, "使用中") : null : h("span", { style: { flex: "none", opacity: 0.6 } }, transport.state)
             ))
@@ -9188,7 +9630,7 @@ window.__ModuleLoader__.load({
       }
 
       // client-css-text:/mnt/nvme1t/magiccrazyman/dsh_control_android/src/client/styles/panel.css
-      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of\n   the rail clipboard button. Fixed at the panel root so the scrolling rail\n   cannot clip it; coordinates are clamped in useClipboardShortcuts. */\n.dsh-android-clipboard-flyout {\n  position: fixed;\n  z-index: 9;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n  width: 32px;\n  pointer-events: auto;\n  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout.is-closing {\n  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;\n  pointer-events: none;\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn {\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: 1px;\n}\n@keyframes dsh-android-flyout-in {\n  from { opacity: 0; transform: translateX(6px) scale(0.96); }\n  to { opacity: 1; transform: none; }\n}\n@keyframes dsh-android-flyout-out {\n  from { opacity: 1; transform: none; }\n  to { opacity: 0; transform: translateX(6px) scale(0.96); }\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island,\n  .dsh-android-clipboard-flyout,\n  .dsh-android-clipboard-flyout.is-closing { animation: none; }\n}\n';
+      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n\n/* Owner-facing device pairing page (DSH settings.section). The outer\n   `.dsh-android-ui` supplies the same theme variables as the floating panel. */\n.dsh-ac-pairing {\n  display: flex;\n  flex-direction: column;\n  gap: 18px;\n  width: 100%;\n  max-width: 840px;\n  box-sizing: border-box;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-body);\n  line-height: 1.55;\n}\n.dsh-ac-pairing * { box-sizing: border-box; }\n.dsh-ac-pair-header { display: flex; flex-direction: column; gap: 6px; }\n.dsh-ac-pair-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-pair-block {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 16px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-md);\n  background: var(--ac-surface);\n}\n.dsh-ac-section-head {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-section-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-muted { color: var(--ac-text-tertiary); }\n.dsh-ac-small { font-size: var(--ac-font-small); margin: 0; }\n.dsh-ac-pairing p { margin: 0; }\n.dsh-ac-banner {\n  padding: 10px 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  font-size: var(--ac-font-small);\n  overflow-wrap: anywhere;\n}\n.dsh-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 45%, transparent);\n  color: var(--ac-danger);\n  background: color-mix(in srgb, var(--ac-danger) 9%, transparent);\n}\n.dsh-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ac-success) 40%, transparent);\n  color: var(--ac-success);\n  background: color-mix(in srgb, var(--ac-success) 8%, transparent);\n}\n.dsh-ac-scopes {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));\n  gap: 8px;\n}\n.dsh-ac-scopes.is-compact { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }\n.dsh-ac-scope {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 9px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  cursor: pointer;\n}\n.dsh-ac-scope.is-checked {\n  border-color: color-mix(in srgb, var(--ac-accent) 55%, var(--ac-border));\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-scope input { margin: 3px 0 0; accent-color: var(--ac-accent); flex: none; }\n.dsh-ac-scope-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dsh-ac-scope-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--ac-font-small); font-weight: 600; color: var(--ac-text); }\n.dsh-ac-scope-detail { font-size: 11px; line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-ac-scope-warning {\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: color-mix(in srgb, var(--ac-danger) 14%, transparent);\n  color: var(--ac-danger);\n  font-size: 10px;\n  font-weight: 600;\n}\n.dsh-ac-field-label { display: block; margin-bottom: 4px; font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); letter-spacing: 0.02em; }\n.dsh-ac-fingerprint {\n  padding: 8px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-fingerprint code, .dsh-ac-dl code {\n  display: block;\n  color: var(--ac-text-secondary);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n  white-space: normal;\n}\n.dsh-ac-card {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-card.is-online { border-color: color-mix(in srgb, var(--ac-success) 35%, var(--ac-border)); }\n.dsh-ac-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }\n.dsh-ac-card-title { font-size: 13px; font-weight: 600; color: var(--ac-text); overflow-wrap: anywhere; }\n.dsh-ac-badge {\n  flex: none;\n  padding: 2px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  color: var(--ac-text-tertiary);\n  font-size: 11px;\n  white-space: nowrap;\n}\n.dsh-ac-badge.is-online { border-color: color-mix(in srgb, var(--ac-success) 40%, transparent); color: var(--ac-success); }\n.dsh-ac-badge.is-warn { border-color: color-mix(in srgb, var(--ac-warn) 40%, transparent); color: var(--ac-warn); }\n.dsh-ac-badge.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-actions {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-hint { color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }\n.dsh-ac-button-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }\n.dsh-ac-button {\n  min-height: 30px;\n  padding: 5px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n  cursor: pointer;\n}\n.dsh-ac-button:hover:not(:disabled) { background: var(--ac-hover); }\n.dsh-ac-button:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-ac-button:disabled { opacity: 0.45; cursor: default; }\n.dsh-ac-button.is-primary {\n  border-color: var(--ac-accent);\n  background: var(--ac-accent);\n  color: #fff;\n}\n.dsh-ac-button.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-accent) 85%, #fff); }\n.dsh-ac-button.is-danger { color: var(--ac-danger); border-color: color-mix(in srgb, var(--ac-danger) 40%, var(--ac-border)); }\n.dsh-ac-button.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-danger) 10%, transparent); }\n.dsh-ac-empty {\n  padding: 18px 12px;\n  border: 1px dashed var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  text-align: center;\n}\n.dsh-ac-invite-result {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid color-mix(in srgb, var(--ac-accent) 40%, var(--ac-border));\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-invite-result.is-expired { opacity: 0.65; }\n.dsh-ac-invite-code-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }\n.dsh-ac-pair-code {\n  color: var(--ac-text);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 24px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  line-height: 1.3;\n  user-select: all;\n  overflow-wrap: anywhere;\n}\n.dsh-ac-invite-expiry { color: var(--ac-warn); font-size: var(--ac-font-small); font-variant-numeric: tabular-nums; }\n.dsh-ac-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 16px; margin: 0; }\n.dsh-ac-dl dt { font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); margin-bottom: 3px; }\n.dsh-ac-dl dd { margin: 0; color: var(--ac-text-secondary); font-size: var(--ac-font-small); overflow-wrap: anywhere; }\n.dsh-ac-dl dd code { color: var(--ac-text-secondary); }\n.dsh-ac-kv-row { display: flex; flex-direction: column; gap: 2px; font-size: var(--ac-font-small); color: var(--ac-text-secondary); }\n.dsh-ac-kv-row .dsh-ac-field-label { margin-bottom: 0; }\n.dsh-ac-device-edit { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr); gap: 12px; align-items: start; }\n.dsh-ac-input-wrap { display: flex; flex-direction: column; min-width: 0; }\n.dsh-ac-input {\n  width: 100%;\n  min-height: 32px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n}\n.dsh-ac-input:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-ac-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }\n.dsh-ac-chip {\n  padding: 1px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  font-size: 11px;\n  color: var(--ac-text-secondary);\n}\n.dsh-ac-chip.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-pair-footer { padding-top: 4px; }\n@media (max-width: 620px) {\n  .dsh-ac-device-edit { grid-template-columns: 1fr; }\n  .dsh-ac-pair-code { font-size: 20px; }\n  .dsh-ac-button-row { margin-left: 0; justify-content: flex-start; }\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of\n   the rail clipboard button. Fixed at the panel root so the scrolling rail\n   cannot clip it; coordinates are clamped in useClipboardShortcuts. */\n.dsh-android-clipboard-flyout {\n  position: fixed;\n  z-index: 9;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n  width: 32px;\n  pointer-events: auto;\n  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout.is-closing {\n  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;\n  pointer-events: none;\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn {\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: 1px;\n}\n@keyframes dsh-android-flyout-in {\n  from { opacity: 0; transform: translateX(6px) scale(0.96); }\n  to { opacity: 1; transform: none; }\n}\n@keyframes dsh-android-flyout-out {\n  from { opacity: 1; transform: none; }\n  to { opacity: 0; transform: translateX(6px) scale(0.96); }\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island,\n  .dsh-android-clipboard-flyout,\n  .dsh-android-clipboard-flyout.is-closing { animation: none; }\n}\n';
 
       // src/client/ui/styles.js
       function ensurePanelStyles() {
@@ -9356,6 +9798,14 @@ window.__ModuleLoader__.load({
         const mouseHoverRef = import_react.default.useRef({ pending: null, timer: null, lastSentAt: 0 });
         const mouseBackendRef = import_react.default.useRef({ state: "idle", mode: null, token: 0 });
         const [info, setInfo] = import_react.default.useState(null);
+        const lastTransportRef = import_react.default.useRef(null);
+        import_react.default.useEffect(() => {
+          const transport = info?.transport ?? null;
+          if (transport !== lastTransportRef.current) {
+            if (transport === "app" && info?.videoStreamAvailable !== true) setView(VIEW.image);
+            lastTransportRef.current = transport;
+          }
+        }, [info]);
         const [debugOn, setDebugOn] = import_react.default.useState(false);
         const [stayAwakeBusy, setStayAwakeBusy] = import_react.default.useState(false);
         const [bitrate, setBitrate] = import_react.default.useState(0);
@@ -9426,7 +9876,7 @@ window.__ModuleLoader__.load({
         const activeGroup = devices.find((group) => group.transports.some((transport) => transport.active === true)) ?? null;
         const activeTransport = activeGroup === null ? void 0 : activeGroup.transports.find((transport) => transport.active === true) ?? activeGroup.transports.find((transport) => transport.state === "device");
         const activeDevice = activeGroup === null || activeTransport === void 0 ? null : { ...activeTransport, model: activeGroup.model };
-        const deviceLabel = activeDevice === null ? "未连接" : `${activeDevice.model ? `${activeDevice.model} · ` : ""}${activeDevice.transport === "usb" ? "USB" : "Wi-Fi"}`;
+        const deviceLabel = activeDevice === null ? "未连接" : `${activeDevice.model ? `${activeDevice.model} · ` : ""}${activeDevice.transport === "usb" ? "USB" : activeDevice.transport === "app" ? "APP" : "Wi-Fi"}`;
         const stayAwakeOn = info !== null && typeof info.stayAwake === "boolean" ? info.stayAwake : null;
         const inputBarVisible = inputOpen && mode === MODE.ready && !keyboardOpen;
         const infoAspect = info !== null && Number.isFinite(Number(info.deviceWidth)) && Number.isFinite(Number(info.deviceHeight)) && Number(info.deviceWidth) > 0 && Number(info.deviceHeight) > 0 ? Number(info.deviceWidth) / Number(info.deviceHeight) : null;
@@ -10700,6 +11150,12 @@ window.__ModuleLoader__.load({
             id: "android-clipboard",
             order: 94
           }, AndroidClipboard));
+          ctx.slots.inject("settings.section", () => ctx.slots.register({
+            name: "settings.section",
+            id: "android-devices",
+            order: 60,
+            label: () => "Android 设备"
+          }, DevicePairingSettings));
         }
       };
       var index_default = clientPlugin;

@@ -371,7 +371,8 @@ export class StreamBuffer {
     if (streamState !== undefined && streamState !== 'streaming') {
       throw new Error(`video stream is ${streamState}`)
     }
-    const hostSerial = this.controller?.state?.serial
+    const state = this.controller?.state
+    const hostSerial = state?.appDeviceId ? `app:${state.appDeviceId}` : state?.serial
     if (this.serial && hostSerial && hostSerial !== this.serial) {
       throw new Error('active device changed since the video buffer started')
     }

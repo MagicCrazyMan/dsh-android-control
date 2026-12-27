@@ -160,7 +160,7 @@ secure` 写入；普通 `pm disable-user` 组件也受 Shell 权限限制，最�
 ### 5.1 形态
 
 - 一个独立的可选辅助 APK（名称/包名待定，如
-  `com.magiccrazyman.dsh.fieldhelper`），不属于插件强制依赖；未安装/未启用
+  `com.magiccrazyman.dsh.androidcontrol`），不属于插件强制依赖；未安装/未启用
   时插件自动回退到当前 `uiautomator dump`，再失败则兼容输入。
 - 只声明一个 `AccessibilityService`，不申请无障碍模拟点击、不抓屏、不做悬浮窗、
   不监听全局按键。权限尽可能少：`BIND_ACCESSIBILITY_SERVICE`；

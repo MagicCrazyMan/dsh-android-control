@@ -1,0 +1,800 @@
+package com.magiccrazyman.dsh.androidcontrol.remote;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.magiccrazyman.dsh.androidcontrol.R;
+
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import rikka.shizuku.Shizuku;
+
+/**
+ * Controller for the APP remote connection card in the helper activity.
+ * Pairing network calls run on a background executor; all visible state is
+ * updated on the main thread. The plaintext pairing code stays only in memory
+ * and is cleared from the field after a successful claim.
+ */
+public final class RemotePanel {
+    private static final String UI_PREFS = "remote_panel_ui";
+    private static final String KEY_ORIGIN = "last_origin";
+    private static final int REQUEST_SHIZUKU = 17325;
+    private static final int REQUEST_NOTIFICATIONS = 17326;
+    private static final Map<String, String> SCOPE_LABELS = new LinkedHashMap<>();
+
+    static {
+        SCOPE_LABELS.put("observe", "观察");
+        SCOPE_LABELS.put("input", "控制");
+        SCOPE_LABELS.put("files", "文件");
+        SCOPE_LABELS.put("clipboard", "剪贴板");
+        SCOPE_LABELS.put("shell", "Shell");
+    }
+
+    private final Activity activity;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService io;
+    private final SharedPreferences uiPrefs;
+    private final List<String> supportedLocalScopes = ShellDeviceOperations.supportedLocalScopes();
+    private final Map<String, CheckBox> scopeBoxes = new LinkedHashMap<>();
+    private final Shizuku.OnRequestPermissionResultListener shizukuListener =
+            (requestCode, grantResult) -> {
+                if (requestCode == REQUEST_SHIZUKU) updateUi();
+            };
+
+    private final TextView statusView;
+    private final TextView detailView;
+    private final TextView shizukuView;
+    private final Button shizukuAuthButton;
+    private final LinearLayout pairingSection;
+    private final EditText originInput;
+    private final EditText codeInput;
+    private final Button claimButton;
+    private final LinearLayout pendingSection;
+    private final TextView pendingInfo;
+    private final Button pollButton;
+    private final Button cancelPendingButton;
+    private final LinearLayout approvedSection;
+    private final TextView approvedInfo;
+    private final LinearLayout scopeContainer;
+    private final Button activateButton;
+    private final Button abandonButton;
+    private final LinearLayout pairedSection;
+    private final TextView pairedInfo;
+    private final Button enableButton;
+    private final Button pauseButton;
+    private final Button unpairButton;
+
+    private PendingPairing pending;
+    private PairedHost paired;
+    private String pendingStatus = "pending";
+    private List<String> grantedScopes = new ArrayList<>();
+    private String grantedKey = "";
+    private String busy = "";
+    private boolean polling;
+    private long lastPollAt;
+    private boolean active;
+    private boolean destroyed;
+    private boolean fingerprintLoading;
+    private volatile String ownFingerprint = "";
+    private volatile boolean startAfterNotification;
+    private String lastError = "";
+    private String notice = "";
+    private final Runnable ticker = new Runnable() {
+        @Override
+        public void run() {
+            if (!active || destroyed) return;
+            updateUi();
+            maybeAutoPoll();
+            handler.postDelayed(this, 1_000L);
+        }
+    };
+
+    public RemotePanel(Activity activity) {
+        this.activity = activity;
+        this.io = Executors.newSingleThreadExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "dsh-remote-panel");
+            thread.setDaemon(true);
+            return thread;
+        });
+        this.uiPrefs = activity.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+        statusView = activity.findViewById(R.id.remote_status);
+        detailView = activity.findViewById(R.id.remote_detail);
+        shizukuView = activity.findViewById(R.id.shizuku_status);
+        shizukuAuthButton = activity.findViewById(R.id.shizuku_auth_button);
+        pairingSection = activity.findViewById(R.id.remote_pairing_section);
+        originInput = activity.findViewById(R.id.remote_origin);
+        codeInput = activity.findViewById(R.id.remote_code);
+        claimButton = activity.findViewById(R.id.remote_claim_button);
+        pendingSection = activity.findViewById(R.id.remote_pending_section);
+        pendingInfo = activity.findViewById(R.id.remote_pending_info);
+        pollButton = activity.findViewById(R.id.remote_poll_button);
+        cancelPendingButton = activity.findViewById(R.id.remote_cancel_pending_button);
+        approvedSection = activity.findViewById(R.id.remote_approved_section);
+        approvedInfo = activity.findViewById(R.id.remote_approved_info);
+        scopeContainer = activity.findViewById(R.id.remote_scope_container);
+        activateButton = activity.findViewById(R.id.remote_activate_button);
+        abandonButton = activity.findViewById(R.id.remote_abandon_button);
+        pairedSection = activity.findViewById(R.id.remote_paired_section);
+        pairedInfo = activity.findViewById(R.id.remote_paired_info);
+        enableButton = activity.findViewById(R.id.remote_enable_button);
+        pauseButton = activity.findViewById(R.id.remote_pause_button);
+        unpairButton = activity.findViewById(R.id.remote_unpair_button);
+
+        originInput.setText(uiPrefs.getString(KEY_ORIGIN, ""));
+        originInput.setSelectAllOnFocus(false);
+        claimButton.setOnClickListener(view -> beginClaim());
+        shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
+        pollButton.setOnClickListener(view -> pollPending(true));
+        cancelPendingButton.setOnClickListener(view -> cancelLocalPending());
+        activateButton.setOnClickListener(view -> activatePending());
+        abandonButton.setOnClickListener(view -> abandonApproved());
+        enableButton.setOnClickListener(view -> enableService());
+        pauseButton.setOnClickListener(view -> {
+            notice = "已请求暂停常驻连接。";
+            RemoteDeviceService.pause(activity);
+            updateUi();
+        });
+        unpairButton.setOnClickListener(view -> confirmUnpair());
+        try {
+            Shizuku.addRequestPermissionResultListener(shizukuListener);
+        } catch (Throwable ignored) {
+            // Shizuku is optional; the UI reports its unavailability.
+        }
+    }
+
+    public void onResume() {
+        active = true;
+        reloadStoreState();
+        loadOwnFingerprint();
+        handler.removeCallbacks(ticker);
+        handler.post(ticker);
+    }
+
+    public void onPause() {
+        active = false;
+        handler.removeCallbacks(ticker);
+    }
+
+    public void onDestroy() {
+        destroyed = true;
+        active = false;
+        handler.removeCallbacks(ticker);
+        try {
+            Shizuku.removeRequestPermissionResultListener(shizukuListener);
+        } catch (Throwable ignored) {
+            // Shizuku may not have been loaded.
+        }
+        io.shutdownNow();
+    }
+
+    public void onRequestPermissionsResult(int requestCode, int[] grantResults) {
+        if (requestCode != REQUEST_NOTIFICATIONS) return;
+        boolean start = startAfterNotification;
+        startAfterNotification = false;
+        if (start) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (!granted) {
+                notice = "未授予通知权限；常驻服务仍可运行，但状态可能只在系统任务管理器中可见。";
+            }
+            RemoteDeviceService.enable(activity);
+            updateUi();
+        }
+    }
+
+    private void reloadStoreState() {
+        PairedHost storedPaired = RemoteStore.loadPaired(activity);
+        paired = storedPaired;
+        PendingPairing storedPending = RemoteStore.loadPending(activity);
+        if (paired != null && storedPending != null) {
+            RemoteStore.clearPending(activity);
+            storedPending = null;
+        }
+        if (storedPending == null) {
+            pending = null;
+            pendingStatus = "pending";
+            grantedScopes = new ArrayList<>();
+            grantedKey = "";
+            polling = false;
+        } else if (pending == null || !pending.pendingId.equals(storedPending.pendingId)) {
+            pending = storedPending;
+            pendingStatus = "pending";
+            grantedScopes = new ArrayList<>();
+            grantedKey = "";
+            polling = false;
+            lastPollAt = 0L;
+            lastError = "";
+        }
+    }
+
+    private void maybeAutoPoll() {
+        if (pending == null || paired != null || !"pending".equals(pendingStatus)) return;
+        if (!busy.isEmpty() || polling) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPollAt >= 2_500L) pollPending(false);
+    }
+
+    private void beginClaim() {
+        if (!busy.isEmpty() || pending != null || paired != null) return;
+        final String origin = originInput.getText().toString().trim();
+        final String code = codeInput.getText().toString().trim();
+        try {
+            HostApi.normalizeOrigin(origin);
+            DeviceProtocol.normalizePairingCode(code);
+        } catch (IllegalArgumentException error) {
+            setError("请填写正确的 DSH HTTPS 地址和 12 位配对码");
+            return;
+        } catch (HostApi.ApiException error) {
+            setError(error.getMessage());
+            return;
+        }
+        if (code.length() > 24) {
+            setError("配对码格式不正确");
+            return;
+        }
+        busy = "fetch-host";
+        lastError = "";
+        notice = "";
+        updateUi();
+        io.execute(() -> {
+            try {
+                HostInfo host = PairingManager.fetchHost(origin);
+                post(() -> confirmHost(origin, code, host));
+            } catch (Exception error) {
+                post(() -> {
+                    busy = "";
+                    setError(friendlyError(error));
+                    updateUi();
+                });
+            }
+        });
+    }
+
+    private void confirmHost(String origin, String code, HostInfo host) {
+        if (destroyed || activity.isFinishing()) {
+            busy = "";
+            return;
+        }
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle("核对 DSH 主机")
+                .setMessage("地址：\n" + origin
+                        + "\n\n主机公钥指纹：\n" + host.fingerprint
+                        + "\n\n请确认它与 DSH 设置页显示的主机指纹一致，再提交配对请求。提交后仍需要 DSH 所有者在设置页批准，本机不会因此自动获得权限。\n\n"
+                        + activity.getString(R.string.remote_security_warning))
+                .setPositiveButton("提交配对请求", (ignored, which) -> submitClaim(origin, code, host))
+                .setNegativeButton("取消", (ignored, which) -> {
+                    busy = "";
+                    updateUi();
+                })
+                .setOnCancelListener(ignored -> {
+                    busy = "";
+                    updateUi();
+                })
+                .create();
+        dialog.show();
+    }
+
+    private void submitClaim(String origin, String code, HostInfo host) {
+        if (destroyed) return;
+        busy = "claim";
+        updateUi();
+        io.execute(() -> {
+            try {
+                PendingPairing created = PairingManager.claim(
+                        activity, origin, code, host, PairingManager.defaultDeviceName(activity));
+                post(() -> {
+                    busy = "";
+                    pending = created;
+                    paired = null;
+                    pendingStatus = "pending";
+                    grantedScopes = new ArrayList<>();
+                    grantedKey = "";
+                    polling = false;
+                    lastPollAt = 0L;
+                    lastError = "";
+                    notice = "配对请求已提交。请到 DSH 的“设置 → Android 设备”中核对指纹并批准。";
+                    codeInput.setText("");
+                    uiPrefs.edit().putString(KEY_ORIGIN, created.origin).apply();
+                    updateUi();
+                });
+            } catch (Exception error) {
+                post(() -> {
+                    busy = "";
+                    setError(friendlyError(error));
+                    updateUi();
+                });
+            }
+        });
+    }
+
+    private void pollPending(boolean manual) {
+        final PendingPairing snapshot = pending;
+        if (snapshot == null || paired != null || polling) return;
+        if (!manual && !"pending".equals(pendingStatus)) return;
+        polling = true;
+        lastPollAt = System.currentTimeMillis();
+        updateUi();
+        io.execute(() -> {
+            try {
+                PairingManager.PollResult result = PairingManager.poll(snapshot);
+                post(() -> {
+                    if (pending == null || !pending.pendingId.equals(snapshot.pendingId)) return;
+                    polling = false;
+                    applyPollResult(result, manual);
+                    updateUi();
+                });
+            } catch (Exception error) {
+                post(() -> {
+                    if (pending == null || !pending.pendingId.equals(snapshot.pendingId)) return;
+                    polling = false;
+                    if (isPermanentPollError(error)) {
+                        pendingStatus = "expired";
+                        setError(friendlyError(error));
+                    } else if (manual) {
+                        setError(friendlyError(error));
+                    } else {
+                        lastError = friendlyError(error);
+                    }
+                    updateUi();
+                });
+            }
+        });
+    }
+
+    private void applyPollResult(PairingManager.PollResult result, boolean manual) {
+        lastError = "";
+        pendingStatus = result.status;
+        if ("approved".equals(result.status)) {
+            grantedScopes = new ArrayList<>(result.scopes);
+            String key = String.join(",", grantedScopes);
+            if (!key.equals(grantedKey)) {
+                grantedKey = key;
+                rebuildScopeChoices();
+            }
+            notice = "";
+        } else if ("denied".equals(result.status)) {
+            notice = "";
+            lastError = "DSH 所有者拒绝了这次配对。请取消后重新创建邀请。";
+        } else if ("expired".equals(result.status)) {
+            notice = "";
+            lastError = "配对请求已过期或 DSH 已重启，请取消后重新配对。";
+        } else if (manual) {
+            notice = "";
+        }
+    }
+
+    /** Only terminal states keep captured scopes; auto retry is for the transient ones. */
+    private boolean isPermanentPollError(Exception error) {
+        if (!(error instanceof HostApi.ApiException)) return false;
+        HostApi.ApiException api = (HostApi.ApiException) error;
+        if ("network".equals(api.code) || "tls".equals(api.code) || "rate-limited".equals(api.code)) return false;
+        return api.httpStatus >= 400 && api.httpStatus < 500 || "host-changed".equals(api.code);
+    }
+
+    private void rebuildScopeChoices() {
+        scopeBoxes.clear();
+        scopeContainer.removeAllViews();
+        for (final String scope : grantedScopes) {
+            if (!supportedLocalScopes.contains(scope)) continue;
+            CheckBox box = new CheckBox(activity);
+            box.setText(scopeLabel(scope) + " — " + scopeDescription(scope));
+            box.setTextSize(13f);
+            box.setPadding(0, 0, 0, 0);
+            if (!"shell".equals(scope) && !"clipboard".equals(scope)) box.setChecked(true);
+            box.setOnCheckedChangeListener((button, checked) -> updateUi());
+            scopeBoxes.put(scope, box);
+            scopeContainer.addView(box);
+        }
+        if (scopeBoxes.isEmpty()) {
+            TextView text = new TextView(activity);
+            text.setText("DSH 批准的能力当前版本尚不支持，请放弃这次配对，升级 App 或让 DSH 重新授予“控制”后重试。");
+            text.setTextSize(12f);
+            text.setTextColor(activity.getColor(R.color.text_secondary));
+            scopeContainer.addView(text);
+        }
+    }
+
+    private List<String> selectedLocalScopes() {
+        List<String> selected = new ArrayList<>();
+        for (String scope : grantedScopes) {
+            CheckBox box = scopeBoxes.get(scope);
+            if (box != null && box.isChecked()) selected.add(scope);
+        }
+        return selected;
+    }
+
+    private void activatePending() {
+        if (!busy.isEmpty() || pending == null || !"approved".equals(pendingStatus)) return;
+        final PendingPairing snapshot = pending;
+        final List<String> selected = selectedLocalScopes();
+        if (selected.isEmpty()) {
+            setError("至少选择一项本机愿意接受的能力");
+            updateUi();
+            return;
+        }
+        busy = "activate";
+        lastError = "";
+        updateUi();
+        io.execute(() -> {
+            try {
+                PairedHost activated = PairingManager.activate(
+                        activity, snapshot, grantedScopes, selected,
+                        PairingManager.defaultDeviceName(activity));
+                post(() -> {
+                    busy = "";
+                    paired = activated;
+                    pending = null;
+                    pendingStatus = "pending";
+                    grantedScopes = new ArrayList<>();
+                    grantedKey = "";
+                    scopeBoxes.clear();
+                    scopeContainer.removeAllViews();
+                    notice = "本机已接受配对。正在启动常驻服务…";
+                    updateUi();
+                    startServiceWithNotificationPermission();
+                });
+            } catch (Exception error) {
+                post(() -> {
+                    busy = "";
+                    setError(friendlyError(error));
+                    updateUi();
+                });
+            }
+        });
+    }
+
+    private void cancelLocalPending() {
+        if (!busy.isEmpty()) return;
+        RemoteStore.clearPending(activity);
+        pending = null;
+        pendingStatus = "pending";
+        grantedScopes = new ArrayList<>();
+        grantedKey = "";
+        scopeBoxes.clear();
+        scopeContainer.removeAllViews();
+        polling = false;
+        lastError = "";
+        notice = "已取消本地等待。若 DSH 已批准，该记录将无法再被本机使用；可在 DSH 中撤销设备。";
+        updateUi();
+    }
+
+    private void abandonApproved() {
+        if (!busy.isEmpty()) return;
+        busy = "abandon";
+        lastError = "";
+        updateUi();
+        io.execute(() -> {
+            RemoteStore.unpair(activity);
+            post(() -> {
+                busy = "";
+                paired = null;
+                pending = null;
+                pendingStatus = "pending";
+                grantedScopes = new ArrayList<>();
+                grantedKey = "";
+                scopeBoxes.clear();
+                scopeContainer.removeAllViews();
+                polling = false;
+                notice = "已放弃这次配对并删除本机设备密钥。请在 DSH 中撤销或忽略该设备记录。";
+                updateUi();
+            });
+        });
+    }
+
+    private void enableService() {
+        if (!busy.isEmpty() || paired == null) return;
+        lastError = "";
+        notice = "正在启动常驻服务…";
+        updateUi();
+        startServiceWithNotificationPermission();
+    }
+
+    private void startServiceWithNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            startAfterNotification = true;
+            activity.requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+            return;
+        }
+        RemoteDeviceService.enable(activity);
+    }
+
+    private void confirmUnpair() {
+        if (paired == null || !busy.isEmpty()) return;
+        new AlertDialog.Builder(activity)
+                .setTitle("解除本机配对")
+                .setMessage("将停止常驻连接、删除本机设备密钥和配对记录。DSH 仍会保留已批准设备的记录，请同时到 DSH 的“设置 → Android 设备”中撤销它。")
+                .setPositiveButton("解除配对", (ignored, which) -> performUnpair())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void performUnpair() {
+        busy = "unpair";
+        lastError = "";
+        updateUi();
+        RemoteDeviceService.pause(activity);
+        io.execute(() -> {
+            RemoteStore.unpair(activity);
+            post(() -> {
+                busy = "";
+                paired = null;
+                pending = null;
+                pendingStatus = "pending";
+                grantedScopes = new ArrayList<>();
+                grantedKey = "";
+                scopeBoxes.clear();
+                scopeContainer.removeAllViews();
+                polling = false;
+                notice = "已解除本机配对并删除设备密钥。请同时在 DSH 中撤销设备记录。";
+                updateUi();
+            });
+        });
+    }
+
+    private void requestShizukuPermission() {
+        try {
+            if (!ShizukuShell.binderAlive()) {
+                setError("Shizuku 未运行。请先在手机上安装并用无线调试/ADB 启动 Shizuku。");
+            } else if (ShizukuShell.rootBacked()) {
+                setError("当前 Shizuku 使用 root 身份；本 App 只使用 ADB shell 身份，请改用无线调试/ADB 启动 Shizuku。");
+            } else {
+                Shizuku.requestPermission(REQUEST_SHIZUKU);
+                notice = "请在 Shizuku 弹窗中允许本 App。授权后回到本页，再启用并连接。";
+            }
+        } catch (Throwable error) {
+            setError("无法请求 Shizuku 授权；请确认 Shizuku 正在运行。");
+        }
+        updateUi();
+    }
+
+    private void updateUi() {
+        if (destroyed) return;
+        RemoteRuntime.Snapshot runtime = RemoteRuntime.snapshot();
+        boolean hasPaired = paired != null;
+        boolean hasPending = pending != null && !hasPaired;
+        boolean approved = hasPending && "approved".equals(pendingStatus);
+        if (ShizukuShell.canUse() && notice.startsWith("请在 Shizuku 弹窗中允许本 App")) {
+            notice = "";
+        }
+        if (hasPaired && RemoteRuntime.ONLINE.equals(runtime.phase)
+                && (notice.startsWith("正在启动常驻服务") || notice.startsWith("本机已接受配对"))) {
+            notice = "";
+        }
+
+        pairingSection.setVisibility((!hasPaired && !hasPending) ? View.VISIBLE : View.GONE);
+        pendingSection.setVisibility((hasPending && !approved) ? View.VISIBLE : View.GONE);
+        approvedSection.setVisibility(approved ? View.VISIBLE : View.GONE);
+        pairedSection.setVisibility(hasPaired ? View.VISIBLE : View.GONE);
+
+        String status;
+        String detail;
+        if (hasPaired) {
+            String phase = runtime.phase;
+            if (RemoteRuntime.ONLINE.equals(phase)) status = "远程连接：已连接 DSH";
+            else if (RemoteRuntime.CONNECTING.equals(phase)) status = "远程连接：正在连接";
+            else if (RemoteRuntime.RETRYING.equals(phase)) status = "远程连接：连接中断，正在重试";
+            else if (RemoteRuntime.NEEDS_PERMISSION.equals(phase)) status = "远程连接：需要 Shizuku 授权";
+            else if (RemoteRuntime.REVOKED.equals(phase)) status = "远程连接：配对已被 DSH 撤销";
+            else if (RemoteRuntime.INCOMPATIBLE.equals(phase)) status = "远程连接：版本不兼容";
+            else if (RemoteRuntime.SCOPES_MISMATCH.equals(phase)) status = "远程连接：权限范围不匹配";
+            else if (RemoteRuntime.CONFIG_ERROR.equals(phase)) status = "远程连接：连接配置需要检查";
+            else status = "远程连接：已配对，常驻服务未运行";
+            detail = runtime.detail == null || runtime.detail.isEmpty()
+                    ? (RemoteRuntime.ONLINE.equals(phase) ? "已连接 DSH 并等待控制请求。" : "常驻服务未运行。")
+                    : runtime.detail;
+        } else if (hasPending) {
+            if (approved) status = "远程连接：DSH 已批准，等待本机确认";
+            else if ("denied".equals(pendingStatus)) status = "远程连接：配对被拒绝";
+            else if ("expired".equals(pendingStatus)) status = "远程连接：配对请求已失效";
+            else status = "远程连接：等待 DSH 所有者批准";
+            detail = "配对尚未在本机启用，远程功能不可用。";
+        } else {
+            status = "远程连接：未配对";
+            detail = "先让 DSH 生成一次性配对邀请，再在本页填写地址和配对码。";
+        }
+        statusView.setText(status);
+        StringBuilder detailText = new StringBuilder(detail);
+        if (!notice.isEmpty()) detailText.append("\n").append(notice);
+        if (!lastError.isEmpty()) detailText.append("\n").append(lastError);
+        detailView.setText(detailText.toString());
+
+        boolean canInteract = busy.isEmpty() && !polling;
+        claimButton.setEnabled(canInteract);
+        originInput.setEnabled(canInteract);
+        codeInput.setEnabled(canInteract);
+        updateShizukuUi();
+
+        if (hasPending && !approved) {
+            StringBuilder text = new StringBuilder();
+            text.append("DSH：").append(pending.origin).append("\n");
+            text.append("主机指纹：").append(pending.host.fingerprint).append("\n");
+            text.append("本机设备指纹：").append(ownFingerprint.isEmpty() ? "计算中…" : ownFingerprint).append("\n");
+            text.append("邀请允许：").append(scopeLabels(pending.allowedScopes)).append("\n");
+            if ("denied".equals(pendingStatus)) {
+                text.append("状态：所有者已拒绝，请取消本地等待并重新配对。");
+            } else if ("expired".equals(pendingStatus)) {
+                text.append("状态：已过期或 DSH 无法找到请求，请取消后重新配对。");
+            } else {
+                long remaining = pending.expiresAt - System.currentTimeMillis();
+                text.append("状态：等待 DSH 所有者批准");
+                if (remaining > 0) {
+                    text.append("（").append(formatRemaining(remaining)).append("）");
+                } else {
+                    text.append("（即将过期）");
+                }
+            }
+            pendingInfo.setText(text.toString());
+            pollButton.setEnabled(canInteract && "pending".equals(pendingStatus));
+            cancelPendingButton.setEnabled(canInteract);
+        }
+
+        if (hasPending && approved) {
+            approvedInfo.setText("DSH 所有者已批准。\n已批准能力：" + scopeLabels(grantedScopes)
+                    + "\n本机只应选择你确实愿意让它远程执行的能力；启用后常驻服务会立即连接 DSH。");
+            boolean hasSelection = !selectedLocalScopes().isEmpty();
+            activateButton.setEnabled(canInteract && hasSelection);
+            abandonButton.setEnabled(canInteract);
+            for (CheckBox box : scopeBoxes.values()) box.setEnabled(canInteract);
+        }
+
+        if (hasPaired) {
+            StringBuilder text = new StringBuilder();
+            text.append("DSH：").append(paired.origin).append("\n");
+            text.append("主机指纹：").append(paired.host.fingerprint).append("\n");
+            text.append("DSH 批准：").append(scopeLabels(paired.hostScopes)).append("\n");
+            text.append("本机接受：").append(scopeLabels(paired.localScopes));
+            if (!runtime.scopes.isEmpty()) {
+                text.append("\n当前会话权限：").append(scopeLabels(runtime.scopes));
+            }
+            text.append("\n启用后需保持常驻通知；可在系统设置中允许后台运行/忽略电池优化以降低断连。重启手机或重启 Shizuku 后可能需要你手动重新启用。");
+            pairedInfo.setText(text.toString());
+            enableButton.setEnabled(canInteract);
+            pauseButton.setEnabled(canInteract && !RemoteRuntime.STOPPED.equals(runtime.phase));
+            unpairButton.setEnabled(canInteract);
+        }
+    }
+
+    private void loadOwnFingerprint() {
+        if (!ownFingerprint.isEmpty() || fingerprintLoading) return;
+        fingerprintLoading = true;
+        io.execute(() -> {
+            String fingerprint = "";
+            try {
+                fingerprint = DeviceProtocol.fingerprint(DeviceIdentity.publicKeyBase64Url());
+            } catch (Exception ignored) {
+                // The pending screen shows a placeholder if the key is unavailable.
+            }
+            final String value = fingerprint;
+            post(() -> {
+                ownFingerprint = value;
+                fingerprintLoading = false;
+                updateUi();
+            });
+        });
+    }
+
+    private void updateShizukuUi() {
+        boolean showAuth = false;
+        String text;
+        if (ShizukuShell.rootBacked()) {
+            text = "Shizuku：正在以 root 身份运行。本 App 只接受 ADB/无线调试启动的 shell 身份，不会使用 root 权限。";
+        } else if (!ShizukuShell.binderAlive()) {
+            text = "Shizuku：未运行或未安装。控制与 shell 能力需要先安装 Shizuku，并用无线调试/ADB 启动后授权本 App；首次授权必须由你在手机上确认。";
+        } else if (ShizukuShell.canUse()) {
+            text = "Shizuku：已授权，接口为 ADB shell 身份（非 root）。";
+        } else {
+            boolean granted = false;
+            try {
+                granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
+            } catch (Throwable ignored) {
+                // handled as not authorized below
+            }
+            if (granted) {
+                text = "Shizuku：接口版本或身份不受支持，需要从无线调试/ADB 启动的 Shizuku。";
+            } else {
+                text = "Shizuku：运行中，尚未授权本 App。控制与 shell 能力在授权前不可用。";
+                showAuth = true;
+            }
+        }
+        shizukuView.setText(text);
+        shizukuAuthButton.setVisibility(showAuth ? View.VISIBLE : View.GONE);
+        shizukuAuthButton.setEnabled(busy.isEmpty());
+    }
+
+    private static String scopeLabels(List<String> scopes) {
+        if (scopes.isEmpty()) return "无";
+        StringBuilder text = new StringBuilder();
+        for (String scope : scopes) {
+            if (text.length() > 0) text.append("、");
+            text.append(SCOPE_LABELS.getOrDefault(scope, scope));
+        }
+        return text.toString();
+    }
+
+    private static String scopeLabel(String scope) {
+        return SCOPE_LABELS.getOrDefault(scope, scope);
+    }
+
+    private static String scopeDescription(String scope) {
+        switch (scope) {
+            case "observe": return "截图、实时画面、应用列表、前台与无障碍界面树";
+            case "input": return "点击、滑动、按键和文本（非 ASCII 文本需要 ADBKeyboard）";
+            case "files": return "在允许的目录内浏览、上传和下载";
+            case "clipboard": return "读写手机剪贴板";
+            case "shell": return "以 Shizuku shell 身份执行命令，风险最高";
+            default: return "";
+        }
+    }
+
+    private static String formatRemaining(long millis) {
+        long seconds = Math.max(0L, TimeUnit.MILLISECONDS.toSeconds(millis));
+        return String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60);
+    }
+
+    private static String formatTime(long millis) {
+        if (millis <= 0) return "—";
+        return new SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(new Date(millis));
+    }
+
+    private void setError(String text) {
+        lastError = text == null ? "" : text;
+    }
+
+    private String friendlyError(Exception error) {
+        if (error instanceof HostApi.ApiException) {
+            HostApi.ApiException api = (HostApi.ApiException) error;
+            if ("invalid-invitation".equals(api.code)) {
+                return "配对码无效，或邀请已被使用/已过期。请在 DSH 中重新创建邀请。";
+            }
+            if ("invitation-used".equals(api.code)) {
+                return "这份邀请已被其他设备使用。请在 DSH 中重新创建邀请。";
+            }
+            if ("pending-limit".equals(api.code)) {
+                return "DSH 待处理配对请求过多，请稍后再试。";
+            }
+            if ("rate-limited".equals(api.code)) {
+                return "请求过于频繁，请稍后再试。";
+            }
+            if ("device-not-authorized".equals(api.code) || "ticket-invalid".equals(api.code)) {
+                return "DSH 已不再认可此设备，请重新配对。";
+            }
+            if (api.getMessage() != null && !api.getMessage().isEmpty()) return api.getMessage();
+            return "DSH 请求失败（" + api.code + "）";
+        }
+        if (error instanceof IllegalArgumentException) {
+            return error.getMessage() == null ? "输入无效" : error.getMessage();
+        }
+        return "操作失败，请检查网络后重试。";
+    }
+
+    private void post(Runnable runnable) {
+        handler.post(() -> {
+            if (!destroyed) runnable.run();
+        });
+    }
+}

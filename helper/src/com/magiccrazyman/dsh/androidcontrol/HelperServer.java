@@ -1,4 +1,4 @@
-package com.magiccrazyman.dsh.fieldhelper;
+package com.magiccrazyman.dsh.androidcontrol;
 
 import android.content.Context;
 import android.util.Log;

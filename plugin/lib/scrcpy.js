@@ -416,6 +416,7 @@ export class ScrcpyStream {
   async probeEncoders() {
     const device = await this.controller.resolve()
     const serial = device.serial
+    if (device.transport === 'app') return null
     const cached = this.encoderProbes.get(serial)
     if (cached !== undefined) return cached
     const probe = this.#runEncoderProbe(serial).then((result) => {
@@ -760,18 +761,25 @@ export class ScrcpyStream {
     // `scrcpy_%08x`, so the option value must already be hex text.
     const scid = Math.floor(Math.random() * 0x7fffffff).toString(16)
     const socketName = `scrcpy_${scid.padStart(8, '0')}`
+    const appMode = device.transport === 'app'
     // Each run gets its own CLASSPATH symlink: scrcpy-server unlinks that path
     // on startup, so two concurrent streams (browser + screenshot buffer) must
     // never share it.
-    const jarLink = `${DEVICE_JAR_PREFIX}-${scid}.jar`
-    await this.#pushJar(adbPath, env, serial, jarLink)
-    timings.push = phase() - timings.resolve - timings.wake
+    const jarLink = appMode ? null : `${DEVICE_JAR_PREFIX}-${scid}.jar`
+    if (!appMode) {
+      await this.#pushJar(adbPath, env, serial, jarLink)
+      timings.push = phase() - timings.resolve - timings.wake
+    }
 
     const session = {
       serial,
       scid,
       socketName,
       jarLink,
+      appMode,
+      appScid: scid.padStart(8, '0'),
+      appStarted: false,
+      codec: this.codec,
       audio: this.audio === true,
       socket: null,
       audioSocket: null,
@@ -803,6 +811,24 @@ export class ScrcpyStream {
     if (session.audio) session.audioParser = new AudioStreamParser()
     this.session = session
     try {
+      if (appMode) {
+        this.logger?.info?.(`[android-control] starting APP scrcpy bridge (scid=${session.appScid}, ${session.codec}${session.audio ? ', audio=opus' : ''})`)
+        if (this.session !== session) throw new Error('stream superseded')
+        await this.controller.scrcpyStart(serial, {
+          scid: session.appScid,
+          codec: session.codec,
+          maxSize: this.maxSize,
+          maxFps: this.maxFps,
+          videoBitRate: this.bitRate,
+          audio: session.audio,
+        })
+        session.appStarted = true
+        timings.start = phase()
+        await this.#connectApp(session, serial)
+        timings.connect = phase() - timings.start
+        await this.#handshake(session)
+        timings.handshake = phase() - timings.connect - timings.start
+      } else {
       this.logger?.info?.(`[android-control] starting scrcpy-server ${SCRCPY_VERSION} (scid=${scid}, ${this.codec}${session.audio ? ', audio=opus' : ''})`)
       session.server = spawn(adbPath, [
         '-s', serial, 'shell',
@@ -865,6 +891,7 @@ export class ScrcpyStream {
       session.controlSocket = await this.#connectControl(port)
       await this.#handshake(session)
       timings.handshake = phase() - timings.spawn - timings.bind - timings.connect
+      }
       if (this.session !== session) throw new Error('stream superseded')
 
       // Some encoders (or their first frame after a restart) only produce a key
@@ -875,7 +902,13 @@ export class ScrcpyStream {
           if (this.session !== session || session.keySeen) return
           this.logger?.info?.(`[android-control] no key frame after ${delay}ms, nudging the display`)
           this.#diag({ event: 'nudge', delay })
-          void exec(adbPath, ['-s', serial, 'shell', 'input swipe 540 1320 540 1248 60'], env, 10_000)
+          if (session.appMode) {
+            void this.controller.inputSwipe(serial, 540, 1320, 540, 1248, 60).catch((error) => {
+              this.logger?.debug?.(`[android-control] APP nudge failed: ${String(error?.message ?? error)}`)
+            })
+          } else {
+            void exec(adbPath, ['-s', serial, 'shell', 'input swipe 540 1320 540 1248 60'], env, 10_000)
+          }
         }, delay)
         timer.unref?.()
         session.nudgeTimers.push(timer)
@@ -1031,6 +1064,81 @@ export class ScrcpyStream {
     throw new Error(`cannot connect to scrcpy server: ${String(lastError?.message ?? lastError)}`)
   }
 
+  /**
+   * Open the video then control sockets through the paired APP WebSocket.
+   * The server expects video first and does not send its header until the
+   * control connection has also been accepted.
+   * @param {object} session
+   * @param {string} serial
+   */
+  async #connectApp(session, serial) {
+    let video
+    let lastError = null
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try {
+        if (this.session !== session) throw new Error('stream superseded')
+        video = await this.controller.openScrcpyStream(serial, { scid: session.appScid, kind: 'video' })
+        break
+      } catch (error) {
+        lastError = error
+        await sleep(100)
+      }
+    }
+    if (video === undefined) {
+      throw new Error(`cannot connect APP scrcpy video stream: ${String(lastError?.message ?? lastError)}`)
+    }
+    video.setNoDelay?.()
+    session.socket = video
+    video.on('data', (chunk) => {
+      if (this.session === session) this.#onData(session, chunk)
+    })
+    video.on('close', () => {
+      if (this.session === session) this.#onClose(session)
+    })
+    video.on('error', error => this.logger?.warn?.(`[android-control] scrcpy APP video stream: ${String(error?.message ?? error)}`))
+
+    if (session.audio) {
+      lastError = null
+      let audio
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        try {
+          if (this.session !== session) throw new Error('stream superseded')
+          audio = await this.controller.openScrcpyStream(serial, { scid: session.appScid, kind: 'audio' })
+          break
+        } catch (error) {
+          lastError = error
+          await sleep(100)
+        }
+      }
+      if (audio === undefined) {
+        throw new Error(`cannot connect APP scrcpy audio stream: ${String(lastError?.message ?? lastError)}`)
+      }
+      audio.setNoDelay?.()
+      session.audioSocket = audio
+      audio.on('data', (chunk) => {
+        if (this.session === session) this.#onAudioData(session, chunk)
+      })
+      audio.on('close', () => {
+        if (this.session === session) this.#onAudioClose(session)
+      })
+      audio.on('error', error => this.logger?.warn?.(`[android-control] scrcpy APP audio stream: ${String(error?.message ?? error)}`))
+      this.#diag({ event: 'audio-open', transport: 'app' })
+    }
+
+    lastError = null
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      try {
+        if (this.session !== session) throw new Error('stream superseded')
+        session.controlSocket = await this.controller.openScrcpyStream(serial, { scid: session.appScid, kind: 'control' })
+        return
+      } catch (error) {
+        lastError = error
+        await sleep(100)
+      }
+    }
+    throw new Error(`cannot connect APP scrcpy control stream: ${String(lastError?.message ?? lastError)}`)
+  }
+
   async #handshake(session) {
     const deadline = Date.now() + 10_000
     while (session.meta === null || session.meta.width <= 0 || session.meta.config === null) {
@@ -1083,7 +1191,7 @@ export class ScrcpyStream {
       if ((header[0] & 0x80) !== 0) {
         const width = header.readUInt32BE(4)
         const height = header.readUInt32BE(8)
-        session.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width, height, config: null }
+        session.meta ??= { codec: session.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width, height, config: null }
         session.meta.width = width
         session.meta.height = height
         session.buffer = session.buffer.subarray(12)
@@ -1116,9 +1224,9 @@ export class ScrcpyStream {
         }
       }
       if (event.config) {
-        session.meta ??= { codec: this.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
+        session.meta ??= { codec: session.codec === 'h265' ? 'hev1.1.6.L93.B0' : 'avc1.42E01E', width: 0, height: 0, config: null }
         session.meta.config = Buffer.from(payload)
-        if (this.codec === 'h265') {
+        if (session.codec === 'h265') {
           const codec = hevcCodecString(payload)
           if (codec !== null) session.meta.codec = codec
           session.meta.description = hvcCFromConfig(payload)
@@ -1251,6 +1359,14 @@ export class ScrcpyStream {
       session.socket.removeAllListeners('close')
       session.socket.destroy()
       session.socket = null
+    }
+    if (session.appMode === true && session.appStarted === true && serial) {
+      session.appStarted = false
+      try {
+        await this.controller.scrcpyStop(serial, session.appScid)
+      } catch (error) {
+        this.logger?.debug?.(`[android-control] APP scrcpy stop failed: ${String(error?.message ?? error)}`)
+      }
     }
     if (session.port !== null) {
       if (serial) await exec(adbPath, ['-s', serial, 'forward', '--remove', `tcp:${session.port}`], process.env, 10_000)

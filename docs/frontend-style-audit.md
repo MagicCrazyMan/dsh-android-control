@@ -276,8 +276,8 @@
   只决定插件自身浮窗之间的顺序（同时避免在数值上占用宿主的 60/65/70/71 档位）。
 - **helper 夜间按下态**：按下态改用 `@color/button_primary_pressed` /
   `@color/button_secondary_pressed`，`values` 与 `values-night` 各一套色值。
-  **注意**：当前机器没有 Android SDK build-tools，`plugin/assets/dsh-field-helper.apk`
-  尚未重建；发布前需在有 SDK 的环境执行 `bash helper/build.sh` 覆盖该 APK。
+  **注意**：历史审计时 helper APK 未重建；当前发布资产由 GitHub Actions 构建并注入 npm 包，
+  不再提交到 git（见 [release.md](release.md)）。
 
 ---
 
@@ -319,6 +319,5 @@
   Web `--ac-accent` 的回退值也改为 `#4176E6`（DSH 变量优先）。
 - **规范文档**：新增 `docs/style-guide.md`，固化 token、字体、圆角、层级、控件原语、
   图标来源与实现检查清单。
-- **注意**：helper 资源改动后需要再次执行 `helper/build.sh` 重建
-  `plugin/assets/dsh-field-helper.apk`；当前工作区的 APK 是 P0/P1 时期的构建，尚未包含
-  P2 的图标/配色。
+- **注意**：helper 资源改动后需要通过 helper 发布 workflow 重建签名 APK（发布资产不再提交到
+  git）；P2 的图标/配色在后续发布中验证。

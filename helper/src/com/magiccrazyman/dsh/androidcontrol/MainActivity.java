@@ -1,4 +1,4 @@
-package com.magiccrazyman.dsh.fieldhelper;
+package com.magiccrazyman.dsh.androidcontrol;
 
 import android.app.Activity;
 import android.content.ComponentName;
@@ -12,6 +12,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
+import com.magiccrazyman.dsh.androidcontrol.remote.RemotePanel;
+
 /**
  * Small Shizuku-style status page for the optional accessibility helper.
  */
@@ -20,6 +22,7 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
     private TextView serviceStatus;
     private TextView serverStatus;
     private TextView pairStatus;
+    private RemotePanel remotePanel;
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -43,6 +46,8 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
 
         Button refresh = findViewById(R.id.refresh_button);
         refresh.setOnClickListener(this);
+
+        remotePanel = new RemotePanel(this);
     }
 
     @Override
@@ -69,12 +74,26 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
         super.onResume();
         handler.removeCallbacks(this);
         handler.post(this);
+        if (remotePanel != null) remotePanel.onResume();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
         handler.removeCallbacks(this);
+        if (remotePanel != null) remotePanel.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (remotePanel != null) remotePanel.onDestroy();
+        super.onDestroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (remotePanel != null) remotePanel.onRequestPermissionsResult(requestCode, grantResults);
     }
 
     @Override
@@ -99,10 +118,10 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
         ComponentName component = new ComponentName(this, FieldAccessibilityService.class);
         String full = component.flattenToString();
         String shortName = component.flattenToShortString();
-        String className = FieldAccessibilityService.class.getName();
         for (String item : enabled.split(":")) {
-            if (item.equalsIgnoreCase(full) || item.equalsIgnoreCase(shortName)
-                    || item.contains(className)) {
+            // Do not match by class name alone: debug and release variants
+            // share class names and must not inherit each other's enabled state.
+            if (item.equalsIgnoreCase(full) || item.equalsIgnoreCase(shortName)) {
                 return true;
             }
         }
@@ -127,7 +146,10 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
         }
         statusDot.getBackground().setTint(dotColor);
 
-        if (listening) {
+        if (getPackageName().endsWith(".dev")) {
+            serverStatus.setText("本地服务：开发版不启用旧 adb 字段通道");
+            serverStatus.setTextColor(getColor(R.color.text_secondary));
+        } else if (listening) {
             serverStatus.setText("本地服务：运行中 · 127.0.0.1:" + HelperServer.PORT);
             serverStatus.setTextColor(getColor(R.color.status_green));
         } else if (HelperServer.getLastError().isEmpty()) {

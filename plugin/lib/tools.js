@@ -155,16 +155,17 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_connect',
-      description: 'Inspect the phone transports adb can see (USB and discovered Wi-Fi endpoints) or force a wireless reconnect. "reconnect" dials the endpoints remembered for known phones, then mDNS services that name one of them, and only reports success when a Wi-Fi transport actually comes up (a USB cable does not count).',
+      description: 'Inspect adb transports (USB and discovered Wi-Fi endpoints), paired APP devices, or select the active transport. "reconnect" dials remembered/discovered Wi-Fi endpoints (a USB cable does not count). "select" pins an adb serial or an "app:<id>" serial returned by "list" and never falls back silently to another transport.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         properties: {
           action: {
             type: 'string',
-            enum: ['list', 'reconnect'],
-            description: 'list (default): show adb devices, remembered endpoints and mDNS endpoints. reconnect: re-establish the remembered wireless transports.',
+            enum: ['list', 'reconnect', 'select'],
+            description: 'list (default): show adb devices and paired APP devices. reconnect: re-establish remembered wireless transports. select: make the transport named by serial active.',
           },
+          serial: { type: 'string', description: 'Transport serial for action "select": an adb serial or an "app:<deviceId>" serial from "list".' },
         },
       },
       timeoutMs: 90_000,
@@ -175,6 +176,14 @@ export function createAndroidTools(ctx, controller, options) {
             const picked = await controller.connectWireless()
             if (!picked) throw new Error('wireless reconnect failed: no remembered or discovered endpoint came up as a Wi-Fi transport (check that Wireless debugging is still enabled on the phone)')
             return { reconnected: true, serial: picked.serial, transport: picked.transport }
+          })
+        }
+        if (args.action === 'select') {
+          const serial = requireString(args.serial, 'serial')
+          return controller.exclusive(async () => {
+            const device = await controller.selectDevice(serial)
+            options.onSelect?.(device)
+            return { selected: true, serial: device.serial, transport: device.transport }
           })
         }
         return controller.inspect()
@@ -220,7 +229,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_screenshot',
-      description: `Capture the phone screen as an image you can see and report the exact image size. By default, an active android_stream buffer is used without adb; otherwise, or with source "adb", it uses a fresh screencap and also reports the foreground app and lock/FLAG_SECURE metadata. Tap/swipe coordinates are in this image's pixel space (not the physical display pixels unless stated). ${options.visionHint}`,
+      description: `Capture the phone screen as an image you can see and report the exact image size. By default, an active android_stream buffer is used without adb; otherwise, or with source "adb", it uses a fresh device screencap on either transport and reports foreground/lock/FLAG_SECURE metadata when that transport provides it. Tap/swipe coordinates are in this image's pixel space (not the physical display pixels unless stated). ${options.visionHint}`,
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -228,7 +237,7 @@ export function createAndroidTools(ctx, controller, options) {
           source: {
             type: 'string',
             enum: ['auto', 'adb'],
-            description: 'auto uses an active video frame buffer when available and falls back to adb; adb forces a fresh lossless screencap with foreground and lock/FLAG_SECURE metadata.',
+            description: 'auto uses an active video frame buffer when available and falls back to a fresh device capture; adb forces a fresh capture (using the selected adb or APP transport).',
           },
           saveCopy: {
             type: 'boolean',
@@ -293,12 +302,12 @@ export function createAndroidTools(ctx, controller, options) {
             ])
             shot = {
               data: pngShot.png,
-              mediaType: 'image/png',
+              mediaType: pngShot.mediaType ?? 'image/png',
               width: pngShot.width,
               height: pngShot.height,
               deviceWidth: pngShot.width,
               deviceHeight: pngShot.height,
-              source: 'adb',
+              source: device.transport === 'app' ? 'app' : 'adb',
               serial: device.serial,
               transport: device.transport,
             }
@@ -344,7 +353,7 @@ export function createAndroidTools(ctx, controller, options) {
           const result = {
             capturedAt: new Date().toISOString(),
             source: shot.source,
-            ...shot.source === 'adb' ? { foreground, locked } : {},
+            ...shot.source !== 'buffer' ? { foreground, locked } : {},
             ...shot.source === 'buffer' && shot.frameAgeMs !== null ? { frameAgeMs: shot.frameAgeMs } : {},
             deviceWidth: shot.deviceWidth,
             deviceHeight: shot.deviceHeight,
@@ -354,13 +363,13 @@ export function createAndroidTools(ctx, controller, options) {
             transport: shot.transport,
             deviceSerial: shot.serial,
             ...fallbackReason ? { fallbackReason } : {},
-            ...shot.source === 'adb' && locked ? {
+            ...shot.source !== 'buffer' && locked ? {
               lockWarning: 'The phone is showing a secure lock screen that adb cannot dismiss (Smart Lock is not trusting this location). Ask the user to unlock it, then retry.',
             } : {},
             ...visionUnsupported ? {
               visionWarning: 'The selected model does not declare image input, so no image block was attached. Switch to a vision model to see the screen.',
             } : {},
-            ...shot.source === 'adb' && secure.secure ? {
+            ...shot.source !== 'buffer' && secure.secure ? {
               secure: true,
               secureWarning: `The focused window (${secure.window || 'unknown'}) sets FLAG_SECURE, so protected regions are black in this screenshot. Taps, swipes and keys still reach the phone.`,
             } : {},
@@ -391,7 +400,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_ui',
-      description: 'Dump the current screen as a compact UI tree: clickable, editable and scrollable elements with their text, bounds, center and an id usable with android_tap. Slower than a screenshot (1-3 s) but exact for forms, lists and text-heavy screens.',
+      description: 'Dump the current screen as a compact UI tree: clickable, editable and scrollable elements with their text, bounds, center and an id usable with android_tap. On adb this uses uiautomator (slower, 1-3 s); on a paired APP device it reads the helper accessibility service for the active window, which must be enabled on the phone.',
       parameters: { type: 'object', additionalProperties: false, properties: {} },
       timeoutMs: 90_000,
       async execute(_args, exec) {
@@ -438,7 +447,7 @@ export function createAndroidTools(ctx, controller, options) {
             y = requireNumber(args.y, 'y')
             ;({ x, y } = toDevicePoint(x, y, args.device === true, agentId(exec)))
           }
-          await controller.shell(device.serial, `input tap ${x} ${y}`)
+          await controller.inputTap(device.serial, x, y)
           return { tapped: { x, y }, element: args.element ?? null, serial: device.serial }
         })
       },
@@ -470,7 +479,7 @@ export function createAndroidTools(ctx, controller, options) {
           const from = toDevicePoint(requireNumber(args.fromX, 'fromX'), requireNumber(args.fromY, 'fromY'), args.device === true, agent)
           const to = toDevicePoint(requireNumber(args.toX, 'toX'), requireNumber(args.toY, 'toY'), args.device === true, agent)
           const duration = Math.max(1, Math.round(requireNumber(args.durationMs ?? 300, 'durationMs')))
-          await controller.shell(device.serial, `input swipe ${from.x} ${from.y} ${to.x} ${to.y} ${duration}`)
+          await controller.inputSwipe(device.serial, from.x, from.y, to.x, to.y, duration)
           return { swiped: { from, to, duration }, serial: device.serial }
         })
       },
@@ -499,7 +508,7 @@ export function createAndroidTools(ctx, controller, options) {
           const repeat = Math.max(1, Math.min(20, Math.round(requireNumber(args.repeat ?? 1, 'repeat'))))
           const device = await controller.resolve()
           await controller.ensureAwake(device.serial)
-          await controller.shell(device.serial, `input keyevent ${Array.from({ length: repeat }, () => code).join(' ')}`)
+          await controller.inputKey(device.serial, code, repeat)
           return { pressed: name, code, repeat }
         })
       },
@@ -549,13 +558,10 @@ export function createAndroidTools(ctx, controller, options) {
           const action = typeof args.action === 'string' ? args.action : 'current'
           const device = await controller.resolve()
           if (action === 'list') {
-            const flags = args.all === true ? '' : ' -3'
-            const output = await controller.shell(device.serial, `pm list packages${flags}`)
-            let packages = output.split('\n').map(line => line.trim().replace(/^package:/, '')).filter(Boolean).sort()
-            if (typeof args.query === 'string' && args.query !== '') {
-              const query = args.query.toLowerCase()
-              packages = packages.filter(name => name.toLowerCase().includes(query))
-            }
+            const packages = await controller.listPackages(device.serial, {
+              all: args.all === true,
+              query: typeof args.query === 'string' ? args.query : '',
+            })
             return { packages, count: packages.length }
           }
           if (action === 'current') return { foreground: await controller.foreground(device.serial) }
@@ -613,7 +619,7 @@ export function createAndroidTools(ctx, controller, options) {
         const timeout = Math.max(1_000, Math.min(110_000, Math.round(requireNumber(args.timeoutMs ?? 25_000, 'timeoutMs'))))
         return controller.exclusive(async () => {
           const device = await controller.resolve()
-          const output = await controller.shell(device.serial, command, { timeoutMs: timeout })
+          const output = await controller.rawShell(device.serial, command, { timeoutMs: timeout })
           return { command, output, serial: device.serial }
         })
       },

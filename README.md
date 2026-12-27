@@ -9,6 +9,9 @@
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码，可选同步声音）与图片流（MJPEG）、触摸/鼠标（实验性）回控输入模式、点击/拖动/滚轮/触屏多点触控回控、客户端截图与录制
 - 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
 
+> [!WARNING]
+> **不要连接不信任或来源不明的 DSH 服务。** 包括来历不明的 DSH 地址、配对码、邀请链接，以及由他人控制的 DSH 主机。APP 连接模式在你批准并授予能力后，可让对方读取屏幕截图、无障碍界面树、输入文本、剪贴板和文件，并可能通过 shell 在设备上执行命令；连接不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。请只连接你本人部署或明确信任的 DSH 主机，提交前核对 HTTPS 地址与主机指纹，不要向不信任的主机授予 `shell`、`files` 等能力；发现异常立即暂停连接/解除配对，并在 DSH 中撤销该设备。
+
 ```
 agent ──tools──▶ Host 插件（连接管理 + adb + 镜像流）──▶ adb server ──▶ 手机
                         │
@@ -41,6 +44,9 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
 docs/
   architecture.md       连接、镜像、鉴权、坐标的设计细节
   development.md        本地开发、重载、冒烟脚本、Git 工作流
+  app-connection.md     配对式 APP 连接、scope、面板与安全边界
+  release.md            插件 npm 与 Helper APK 的双轨发布流程
+helper/                 可选 Android App 源码（字段读取 + APP 远程连接）
 tools/                  开发用冒烟脚本（不参与运行时）
 README.md               本文件
 CHANGELOG.md
@@ -112,19 +118,105 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
    `adb shell ime enable com.android.adbkeyboard/.AdbIME`。
    插件检测到当前输入法不是 ADBKeyboard 会自动切换；用完后可在设置里切回拼音。
 
-5. **字段读取助手**（可选，和 GKD 等常驻自动化工具共存时推荐）：
-   安装 `plugin/assets/dsh-field-helper.apk`，打开 App 后在
-   「打开无障碍设置」里启用 **DSH 字段读取服务**：
+5. **Helper APK**（可选，和 GKD 等常驻自动化工具共存或使用 APP 远程连接时推荐）：
+   安装 `DSH Android 助手` App（签名 APK 位于 npm 安装后插件包内的
+   `plugin/assets/dsh-android-control-helper.apk`，或从 GitHub Release 的
+   `helper-v<版本>` 下载，详见下文「Helper APK（可选）」），然后在 App 内启用无障碍服务；
+   如果使用 APP 远程连接，还需配置 Shizuku、通知、电池优化并完成配对。
 
-   ```bash
-   adb install -r plugin/assets/dsh-field-helper.apk
-   ```
+## Helper APK（可选）
 
-   插件会优先通过它读取焦点输入框（`adb forward` + token 配对），未安装/未启用
-   时自动回退到 `uiautomator dump`。**ColorOS 在低电量、省电模式或后台清理时
-   可能自动停止无障碍应用**，导致字段读取失败；请在 App 的「电池优化设置」/
-   「应用信息」里允许后台运行并设为不优化，失效时回到 App 确认无障碍状态。
-   详情见 [helper/README.md](helper/README.md)。
+`DSH Android 助手`（`com.magiccrazyman.dsh.androidcontrol`）是 `dsh-android-control` 的
+可选手机端 App，提供两种能力：
+
+1. **字段读取助手**：通过无障碍服务读取当前焦点输入框，不占用 UiAutomation，可与 GKD 等
+   常驻自动化工具共存；未安装/未启用时 Host 自动回退到 `uiautomator dump`。
+2. **配对式 APP 远程连接**：通过一次性邀请与 DSH 所有者配对，由手机主动连接受信任的 DSH
+   服务，无需 adb 即可使用观察、控制、文件、Shell 等已授权能力，并支持实时画面面板
+   （H.264/H.265 视频、Opus 音频、MJPEG 回退与回控）。配对、scope 与协议细节见
+   [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
+   [helper/README.md](helper/README.md) 与 [docs/release.md](docs/release.md)。
+
+### 获取 APK
+
+请只从以下官方渠道获取 APK，不要安装来源不明的网盘、聊天群或第三方网站转发的包：
+
+1. **npm 插件包内副本（随插件安装）**：从 npm 安装 `dsh-android-control` 后，签名 APK
+   位于插件安装目录的 `plugin/assets/dsh-android-control-helper.apk`；同目录的
+   `helper-manifest.json` 记录 `applicationId`、`versionName`、`versionCode`、源码 commit
+   和 APK 的 SHA-256。发布时由 GitHub Actions 注入 npm 包，仓库源码中不跟踪该二进制文件。
+2. **GitHub Release**：在
+   [Releases](https://github.com/MagicCrazyMan/dsh-android-control/releases) 中找到
+   `helper-v<版本>` 发布（例如 `helper-v0.2.0`），下载
+   `dsh-android-control-helper-<版本>.apk`；同一 Release 还提供
+   `helper-manifest.json` 和 `SHA256SUMS`，可执行 `sha256sum -c SHA256SUMS` 校验下载文件。
+3. 两个渠道中的正式 APK 是**同一个签名文件**，应有相同的 SHA-256 和 manifest。不要把
+   debug 变体（包名以 `.dev` 结尾）或旧包名 `com.magiccrazyman.dsh.fieldhelper` 当作正式版使用。
+
+Helper 使用**独立于插件的版本序列**（例如 Helper `0.2.0` 可搭配插件 `0.24.0`）。请以
+Release 标签、`helper-manifest.json` 以及 App 内显示的版本为准。只要保持同一
+`applicationId` 和同一正式签名，后续版本可直接覆盖安装并保留配对数据。
+
+### 安装
+
+从电脑通过 adb 安装（路径替换为实际 APK 路径）：
+
+```bash
+adb install -r path/to/dsh-android-control-helper.apk
+```
+
+也可以把 APK 传到手机后点击安装。安装过程中请注意：
+
+- ColorOS 等系统可能显示 **“未验证应用 / 涉及敏感权限”** 或要求确认来自电脑端未知来源；
+  按系统提示手动继续安装。若要求锁屏密码、指纹/人脸验证或滑块拼图，必须在手机本机完成，
+  通过 adb 的安装命令可能会等待这些确认完成后才返回。
+- 通过 adb 安装时不要重复执行命令；先查看手机屏幕是否正在等待手动确认。
+- 旧包名 `com.magiccrazyman.dsh.fieldhelper` / `.dev` 已弃用，新旧包不共享数据、Shizuku 授权、
+  无障碍状态、电池白名单或配对。安装新包前建议先卸载旧包；安装后需要重新授权和配对。
+- 开发调试包 `com.magiccrazyman.dsh.androidcontrol.dev` 只能用于开发，不能与正式包混用。
+
+### 首次配置
+
+1. 打开 **DSH Android 助手**。仅使用字段读取时：点「打开无障碍设置」，启用
+   **DSH 字段读取服务**，回到 App 确认显示“已开启并连接”。字段读取由 Host 通过
+   `adb forward` 自动配置本地 token，不需要 APP 配对。
+2. 使用 APP 远程连接时，还需要：
+   - 通过 ADB 或无线调试启动 Shizuku（使用 ADB shell 身份，不支持 root），在 App 中点击
+     「授权 Shizuku」并允许；
+   - 允许通知，并在「电池优化设置」中将 App 设为不优化、允许后台运行（ColorOS 等系统可能
+     冻结后台进程，导致常驻连接断开）；
+   - 在 DSH 的「设置 → Android 设备」创建一次性邀请，获得 HTTPS 根地址和 12 位配对码；
+   - 在 App 的「APP 远程连接」中填写地址与配对码，提交前核对显示的主机公钥指纹；
+   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / Shell，
+     只能小于等于 DSH 批准的范围），再点「启用并启动常驻服务」。
+3. 连接成功后可在 App 内暂停或解除配对；不再使用某个设备时，也应在 DSH 中撤销该设备记录。
+   配对码只在配对时使用，App 的地址输入框首次为空，不会预填或硬编码任何 DSH 服务地址。
+4. scope 含义：**观察**（截图、实时画面、应用列表、前台与无障碍界面树）、**控制**
+   （点击、滑动、按键、文本、唤醒、应用启动/停止、屏幕控制）、**文件**（允许根目录内
+   浏览、上传、下载）、**Shell**（以 Shizuku shell 身份执行命令，风险最高）。只授予你信任的
+   能力；不需要 Shell 时不要勾选。
+
+### 安全风险与隐私（必读）
+
+> **绝对不要连接不信任或来源不明的 DSH 服务。** 不要输入来历不明的 DSH 地址、配对码或
+> 邀请链接，也不要把配对码交给他人或输入未知网站。APP 连接在你批准并授予能力后，会让
+> DSH 读取屏幕截图、实时画面、无障碍界面树、输入文本、剪贴板和允许目录内的文件，并可能
+> 启动/停止应用、修改屏幕状态，或通过 `shell` 在设备上执行命令。连接恶意或不受信任的
+> DSH 服务可能导致**隐私泄露、文件被读取/传输，以及设备被远程控制**。
+
+- 只连接你本人部署或明确信任的 DSH 主机；提交配对前核对 HTTPS 根地址和**主机公钥指纹**
+  （应与 DSH 设置页显示的一致）。使用不明网络或代理时，不要把配对请求提交给不可信主机。
+- 仅在确实需要时授予 `files`、`shell` 等高权限能力；不要因为对方要求就勾选额外 scope。
+- 只安装来自 npm 插件包或本项目 GitHub Release 的 APK；不要在安装来源不明时授予 Shizuku、
+  无障碍或通知权限。正式 APK 包名为 `com.magiccrazyman.dsh.androidcontrol`，签名和版本可通过
+  `helper-manifest.json` 与发布校验文件核对。
+- App 不请求 root；Shizuku 使用 ADB shell 身份（UID 2000）仍拥有较高权限，授予 shell
+  能力意味着受信任的 DSH 可以以该身份执行命令。配对私钥保存在 Android Keystore 中，
+  配对记录加密后保存在应用私有存储，Host 只保存设备公钥，但设备在授权范围内的数据仍会
+  按你的授权被远程读取或操作。
+- 发现异常时立即在 App 中点击「暂停常驻连接」或「解除配对」，并在 DSH 的
+  「设置 → Android 设备」中撤销设备；必要时撤销 Shizuku/无障碍授权并卸载 App。不要在
+  怀疑主机不可信时继续重连或重新配对。
 
 ## 工具
 
