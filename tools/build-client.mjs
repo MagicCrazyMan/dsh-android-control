@@ -30,12 +30,17 @@ const result = await build({
   plugins: [{
     name: 'client-css-text',
     setup(build) {
-      build.onResolve({ filter: /\.css$/ }, args => ({
-        path: path.resolve(path.dirname(args.importer), args.path),
-        namespace: 'client-css-text',
-      }))
+      build.onResolve({ filter: /\.css$/ }, args => {
+        const absolute = path.resolve(path.dirname(args.importer), args.path)
+        // Keep module paths repository-relative so esbuild's generated boundary
+        // comments do not embed checkout-specific absolute paths.
+        return {
+          path: path.relative(root, absolute).split(path.sep).join('/'),
+          namespace: 'client-css-text',
+        }
+      })
       build.onLoad({ filter: /.*/, namespace: 'client-css-text' }, async args => ({
-        contents: `export default ${JSON.stringify(readFileSync(args.path, 'utf8'))}`,
+        contents: `export default ${JSON.stringify(readFileSync(path.resolve(root, args.path), 'utf8'))}`,
         loader: 'js',
       }))
     },
