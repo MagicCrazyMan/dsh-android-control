@@ -2,6 +2,8 @@
 
 ## [未发布]
 
+## [0.25.0] - 2026-12-27
+
 ### Added
 
 - **APP 设备 scrcpy H.265 视频**：helper 通过 MediaCodec 检测 HEVC 编码器并在可用时上报

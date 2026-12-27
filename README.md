@@ -692,7 +692,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 ## 版本
 
-当前 `0.24.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.25.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 
