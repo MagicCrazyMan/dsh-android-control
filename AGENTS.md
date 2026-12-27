@@ -80,6 +80,12 @@ plugin_manager set_plugin include:android-control enabled=true
 - scrcpy 的 `scid` 参数按**十六进制**解析，抽象 socket 名为 `scrcpy_%08x`。
 - 息屏时 `screencap` 返回黑图；工具调用前会自动唤醒。真关屏采集尚未实现。
 - ADBKeyboard 是默认输入法（`android_text` 依赖它）。
+- **通过 adb 安装 APK 可能需要手机手动确认**：`adb install` 很可能弹出系统安装界面，
+  不能假设仅执行 adb 命令就能完成安装（安装命令可能因此暂时挂起，不要在未查看手机界面前
+  反复重试）。执行安装指令后等几秒，调用截图 skill/工具（如 `android_screenshot`）检查手机
+  是否出现安装或安全确认界面；如果出现，按界面提示尝试点击完成安装。如果被安全限制拦下
+  （例如要求输入锁屏密码、指纹/人脸验证或其他用户验证），立即停止并让用户自己完成，
+  之后再用 `pm list packages` / `dumpsys package` 核实安装结果；不要猜测或代输密码。
 - 视频/音频编码在手机端（MediaCodec 硬件编码），宿主不转码。
 
 ## Git 规范（重要）
