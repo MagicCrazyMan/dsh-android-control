@@ -13,6 +13,7 @@ import {
   recordingFilename,
   takeJpeg,
 } from '../src/client/platform/media.js'
+import { deviceGroupLabel, transportDisplayLabel } from '../src/client/platform/format.js'
 import { readClientFile } from './client-source.mjs'
 
 // Browser-safe modules can be exercised directly in Node without mounting
@@ -41,6 +42,37 @@ assert.equal(formatRecordingSize(1.5 * 1024 * 1024), '1.5 MB')
 assert.equal(
   recordingFilename('webm', new Date(2026, 0, 2, 3, 4, 5, 6)),
   'android-recording-20260102-030405-006.webm',
+)
+
+assert.equal(
+  transportDisplayLabel({ serial: 'app:abc', transport: 'app', name: '我的手机' }),
+  '我的手机',
+  'APP transports display the pairing name instead of the app: serial',
+)
+assert.equal(
+  transportDisplayLabel({ serial: 'app:abc', transport: 'app', name: '  ' }),
+  'app:abc',
+  'APP transports fall back to the serial when no display name is set',
+)
+assert.equal(
+  transportDisplayLabel({ serial: '192.168.5.9:5555', transport: 'wifi', name: 'ignored' }),
+  '192.168.5.9:5555',
+  'adb transports keep their serial even if a name field is present',
+)
+assert.equal(
+  deviceGroupLabel({ id: 'app:abc', kind: 'app', name: '我的手机' }),
+  '我的手机',
+  'APP groups display the pairing name instead of the app: group id',
+)
+assert.equal(
+  deviceGroupLabel({ id: 'app:abc', kind: 'app', transports: [{ name: '备用名' }] }),
+  '备用名',
+  'APP groups fall back to the transport display name',
+)
+assert.equal(
+  deviceGroupLabel({ id: '4c1c522a', model: 'KB2000' }),
+  '4c1c522a',
+  'adb groups keep their physical device id',
 )
 
 assert.equal(KEYBOARD_LAYOUTS['104'].label, '104键')

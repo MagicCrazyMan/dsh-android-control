@@ -651,7 +651,7 @@ export class AndroidController {
 
   /**
    * One entry per physical device, each carrying its USB / Wi-Fi transports.
-   * @returns {Promise<Array<{ id: string, model: string, active: string|null, transports: Array<{ serial: string, transport: 'usb'|'wifi', state: string, model: string, product: string, active: boolean }> }>>}
+   * @returns {Promise<Array<{ id: string, model: string, name?: string, kind?: string, active: string|null, transports: Array<{ serial: string, transport: 'usb'|'wifi'|'app', state: string, model: string, product: string, active: boolean, name?: string }> }>>}
    */
   async listDeviceGroups() {
     await this.ready
@@ -702,6 +702,7 @@ export class AndroidController {
       const active = selectedApp !== undefined && selectedApp.deviceId === device.deviceId
       groups.set(device.serial, {
         id: device.serial,
+        name: device.name,
         model: device.model,
         active: active ? device.serial : null,
         kind: 'app',

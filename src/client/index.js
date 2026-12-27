@@ -482,7 +482,8 @@ function AndroidMirror() {
 
   const selectDevice = React.useCallback(async (serial, options = {}) => {
     const silent = options.silent === true
-    if (!silent) setStatus(`切换设备 → ${serial}…`)
+    const label = typeof options.label === 'string' && options.label !== '' ? options.label : serial
+    if (!silent) setStatus(`切换设备 → ${label}…`)
     try {
       const response = await fetch('/android/select', {
         method: 'POST',
@@ -491,7 +492,7 @@ function AndroidMirror() {
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`)
-      if (!silent) setStatus(`已切换到 ${serial}`, 'info', { toast: '已切换设备' })
+      if (!silent) setStatus(`已切换到 ${label}`, 'info', { toast: '已切换设备' })
       storeDevice(serial)
       if (filesUi.state.filesOpen) {
         filesUi.setState({ filesOpen: false })

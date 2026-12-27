@@ -133,9 +133,11 @@ try {
   const groups = await controller.listDeviceGroups()
   const appGroup = groups.find(group => group.id === appSerial)
   assert.ok(appGroup, 'APP device must appear in the unified device list')
+  assert.equal(appGroup.name, device.name)
   assert.equal(appGroup.active, appSerial)
   assert.equal(appGroup.transports[0].transport, 'app')
   assert.equal(appGroup.transports[0].state, 'device')
+  assert.equal(appGroup.transports[0].name, device.name)
   assert.ok(groups.every(group => group.id === appSerial || group.active === null), 'adb transports must not look active while an APP device is selected')
 
   await controller.ensureAwake(appSerial)

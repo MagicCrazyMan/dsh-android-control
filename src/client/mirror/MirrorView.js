@@ -2,6 +2,7 @@
 
 import { CLIENT_VERSION } from '../build-info.js'
 import { INPUT_MODE_DESC, INPUT_MODE_LABEL, INPUT_MODE_ORDER, MODE, VIEW, VIEW_LABEL, WEB_AUDIO, Z_INDEX } from '../constants.js'
+import { deviceGroupLabel, transportDisplayLabel } from '../platform/format.js'
 import { RAIL_ORDER, clampPanelPosition, floatingPosition } from '../platform/geometry.js'
 import { inputCapabilitySummary } from '../platform/inputCapabilities.js'
 import { RECORDING_SUPPORTED, formatRecordingDuration, pickRecordingFormat } from '../platform/media.js'
@@ -215,27 +216,33 @@ const renderDeviceOptions = (titleText) => h('div', {
   titleText === null || titleText === ''
     ? null
     : h('div', { className: 'dsh-android-caption' }, titleText),
-  devices.map(group => h('div', {
-    key: group.id,
-    style: { display: 'flex', flexDirection: 'column', gap: 4 },
-  },
-    h('div', { className: 'dsh-android-caption' },
-      `${group.model || 'Android 设备'}${group.id ? ` · ${group.id}` : ''}`),
-    group.transports.map(transport => h(Button, {
-      key: transport.serial,
-      variant: 'row',
-      active: transport.active,
-      disabled: transport.state !== 'device',
-      title: transport.state === 'device' ? `切换到 ${transport.serial}` : `设备状态：${transport.state}`,
-      onClick: () => { if (transport.state === 'device') void selectDevice(transport.serial) },
+  devices.map(group => {
+    const groupLabel = deviceGroupLabel(group)
+    return h('div', {
+      key: group.id,
+      style: { display: 'flex', flexDirection: 'column', gap: 4 },
     },
-            h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : transport.transport === 'app' ? 'APP' : 'Wi-Fi'),
-      h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, transport.serial),
-      transport.state === 'device'
-        ? (transport.active ? h('span', { style: { flex: 'none', opacity: 0.7 } }, '使用中') : null)
-        : h('span', { style: { flex: 'none', opacity: 0.6 } }, transport.state),
-    )),
-  )),
+      h('div', { className: 'dsh-android-caption' },
+        `${group.model || 'Android 设备'}${groupLabel ? ` · ${groupLabel}` : ''}`),
+      group.transports.map(transport => {
+        const label = transportDisplayLabel(transport)
+        return h(Button, {
+          key: transport.serial,
+          variant: 'row',
+          active: transport.active,
+          disabled: transport.state !== 'device',
+          title: transport.state === 'device' ? `切换到 ${label}` : `设备状态：${transport.state}`,
+          onClick: () => { if (transport.state === 'device') void selectDevice(transport.serial, { label }) },
+        },
+          h('span', { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === 'usb' ? 'USB' : transport.transport === 'app' ? 'APP' : 'Wi-Fi'),
+          h('span', { style: { flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
+          transport.state === 'device'
+            ? (transport.active ? h('span', { style: { flex: 'none', opacity: 0.7 } }, '使用中') : null)
+            : h('span', { style: { flex: 'none', opacity: 0.6 } }, transport.state),
+        )
+      }),
+    )
+  }),
 )
 
 const hostVersionText = hostVersionStatus === 'ready'

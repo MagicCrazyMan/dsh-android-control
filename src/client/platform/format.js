@@ -44,6 +44,30 @@ export function isAbortError(error) {
   return error?.name === 'AbortError' || error?.code === 'ABORTED' || error?.code === 'ERR_CANCELED'
 }
 
+/**
+ * User-facing label for a device transport. Paired APP devices show the
+ * display name configured in the pairing panel instead of `app:<deviceId>`.
+ */
+export function transportDisplayLabel(transport) {
+  const name = transport?.transport === 'app' && typeof transport.name === 'string' ? transport.name.trim() : ''
+  if (name !== '') return name
+  return typeof transport?.serial === 'string' ? transport.serial : ''
+}
+
+/**
+ * Group heading label. APP groups use their paired display name rather than
+ * exposing the internal `app:<deviceId>` group id.
+ */
+export function deviceGroupLabel(group) {
+  if (group?.kind === 'app') {
+    const fromGroup = typeof group.name === 'string' ? group.name.trim() : ''
+    if (fromGroup !== '') return fromGroup
+    const fromTransport = group.transports?.find(item => typeof item?.name === 'string' && item.name.trim() !== '')
+    if (fromTransport !== undefined) return fromTransport.name.trim()
+  }
+  return typeof group?.id === 'string' ? group.id : ''
+}
+
 export async function readErrorResponse(response) {
   let body = {}
   try { body = await response.json() } catch { /* non-JSON error */ }

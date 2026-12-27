@@ -2788,6 +2788,64 @@ window.__ModuleLoader__.load({
         ]);
       }
 
+      // src/client/platform/format.js
+      function compactNotice(text) {
+        let value = String(text ?? "").trim();
+        if (value === "") return "";
+        value = value.replace(/\s*·\s*注入\s*\d+(?:\.\d+)?\s*ms\b/g, "").replace(/\s*·\s*\d+(?:\.\d+)?\s*ms\b/g, "").replace(/（[^（）]*）/g, "").replace(/\([^()]*\)/g, "");
+        const colon = value.indexOf("：");
+        if (colon > 0) value = value.slice(0, colon);
+        value = value.replace(/^(已点击|已滑动|已拖放)\s+\S.*$/, "$1");
+        return value.replace(/\s+/g, " ").replace(/[\s，,;；:：]+$/g, "").trim();
+      }
+      function formatBytes(value) {
+        const bytes = Number(value);
+        if (!Number.isFinite(bytes) || bytes < 0) return "—";
+        if (bytes < 1024) return `${bytes} B`;
+        const units = ["KB", "MB", "GB", "TB"];
+        let size = bytes / 1024;
+        let index = 0;
+        while (size >= 1024 && index < units.length - 1) {
+          size /= 1024;
+          index += 1;
+        }
+        return `${size >= 100 ? Math.round(size) : size.toFixed(1)} ${units[index]}`;
+      }
+      function formatFileTime(ms) {
+        if (!Number.isFinite(ms) || ms <= 0) return "";
+        const date = new Date(ms);
+        const pad = (value) => String(value).padStart(2, "0");
+        return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+      }
+      function isAbortError(error) {
+        return error?.name === "AbortError" || error?.code === "ABORTED" || error?.code === "ERR_CANCELED";
+      }
+      function transportDisplayLabel(transport) {
+        const name = transport?.transport === "app" && typeof transport.name === "string" ? transport.name.trim() : "";
+        if (name !== "") return name;
+        return typeof transport?.serial === "string" ? transport.serial : "";
+      }
+      function deviceGroupLabel(group) {
+        if (group?.kind === "app") {
+          const fromGroup = typeof group.name === "string" ? group.name.trim() : "";
+          if (fromGroup !== "") return fromGroup;
+          const fromTransport = group.transports?.find((item) => typeof item?.name === "string" && item.name.trim() !== "");
+          if (fromTransport !== void 0) return fromTransport.name.trim();
+        }
+        return typeof group?.id === "string" ? group.id : "";
+      }
+      async function readErrorResponse(response) {
+        let body = {};
+        try {
+          body = await response.json();
+        } catch {
+        }
+        const error = new Error(typeof body.message === "string" && body.message !== "" ? body.message : `请求失败（HTTP ${response.status}）`);
+        error.code = body.code;
+        error.status = response.status;
+        return error;
+      }
+
       // src/client/platform/inputCapabilities.js
       function mediaMatches(query) {
         try {
@@ -3903,34 +3961,40 @@ window.__ModuleLoader__.load({
             style: { display: "flex", flexDirection: "column", gap: 6 }
           },
           titleText === null || titleText === "" ? null : h("div", { className: "dsh-android-caption" }, titleText),
-          devices.map((group) => h(
-            "div",
-            {
-              key: group.id,
-              style: { display: "flex", flexDirection: "column", gap: 4 }
-            },
-            h(
+          devices.map((group) => {
+            const groupLabel = deviceGroupLabel(group);
+            return h(
               "div",
-              { className: "dsh-android-caption" },
-              `${group.model || "Android 设备"}${group.id ? ` · ${group.id}` : ""}`
-            ),
-            group.transports.map((transport) => h(
-              Button,
               {
-                key: transport.serial,
-                variant: "row",
-                active: transport.active,
-                disabled: transport.state !== "device",
-                title: transport.state === "device" ? `切换到 ${transport.serial}` : `设备状态：${transport.state}`,
-                onClick: () => {
-                  if (transport.state === "device") void selectDevice(transport.serial);
-                }
+                key: group.id,
+                style: { display: "flex", flexDirection: "column", gap: 4 }
               },
-              h("span", { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === "usb" ? "USB" : transport.transport === "app" ? "APP" : "Wi-Fi"),
-              h("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, transport.serial),
-              transport.state === "device" ? transport.active ? h("span", { style: { flex: "none", opacity: 0.7 } }, "使用中") : null : h("span", { style: { flex: "none", opacity: 0.6 } }, transport.state)
-            ))
-          ))
+              h(
+                "div",
+                { className: "dsh-android-caption" },
+                `${group.model || "Android 设备"}${groupLabel ? ` · ${groupLabel}` : ""}`
+              ),
+              group.transports.map((transport) => {
+                const label = transportDisplayLabel(transport);
+                return h(
+                  Button,
+                  {
+                    key: transport.serial,
+                    variant: "row",
+                    active: transport.active,
+                    disabled: transport.state !== "device",
+                    title: transport.state === "device" ? `切换到 ${label}` : `设备状态：${transport.state}`,
+                    onClick: () => {
+                      if (transport.state === "device") void selectDevice(transport.serial, { label });
+                    }
+                  },
+                  h("span", { style: { minWidth: 40, opacity: 0.85 } }, transport.transport === "usb" ? "USB" : transport.transport === "app" ? "APP" : "Wi-Fi"),
+                  h("span", { style: { flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, label),
+                  transport.state === "device" ? transport.active ? h("span", { style: { flex: "none", opacity: 0.7 } }, "使用中") : null : h("span", { style: { flex: "none", opacity: 0.6 } }, transport.state)
+                );
+              })
+            );
+          })
         );
         const hostVersionText = hostVersionStatus === "ready" ? hostVersion === null ? "未知" : hostVersion : hostVersionStatus === "error" ? "无法获取" : "获取中…";
         const versionMismatch = hostVersionStatus === "ready" && hostVersion !== null && hostVersion !== CLIENT_VERSION;
@@ -5812,50 +5876,6 @@ window.__ModuleLoader__.load({
             ) : h("span", { style: { flex: 1, wordBreak: "break-all" } }, value)
           ))
         );
-      }
-
-      // src/client/platform/format.js
-      function compactNotice(text) {
-        let value = String(text ?? "").trim();
-        if (value === "") return "";
-        value = value.replace(/\s*·\s*注入\s*\d+(?:\.\d+)?\s*ms\b/g, "").replace(/\s*·\s*\d+(?:\.\d+)?\s*ms\b/g, "").replace(/（[^（）]*）/g, "").replace(/\([^()]*\)/g, "");
-        const colon = value.indexOf("：");
-        if (colon > 0) value = value.slice(0, colon);
-        value = value.replace(/^(已点击|已滑动|已拖放)\s+\S.*$/, "$1");
-        return value.replace(/\s+/g, " ").replace(/[\s，,;；:：]+$/g, "").trim();
-      }
-      function formatBytes(value) {
-        const bytes = Number(value);
-        if (!Number.isFinite(bytes) || bytes < 0) return "—";
-        if (bytes < 1024) return `${bytes} B`;
-        const units = ["KB", "MB", "GB", "TB"];
-        let size = bytes / 1024;
-        let index = 0;
-        while (size >= 1024 && index < units.length - 1) {
-          size /= 1024;
-          index += 1;
-        }
-        return `${size >= 100 ? Math.round(size) : size.toFixed(1)} ${units[index]}`;
-      }
-      function formatFileTime(ms) {
-        if (!Number.isFinite(ms) || ms <= 0) return "";
-        const date = new Date(ms);
-        const pad = (value) => String(value).padStart(2, "0");
-        return `${date.getMonth() + 1}/${date.getDate()} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-      }
-      function isAbortError(error) {
-        return error?.name === "AbortError" || error?.code === "ABORTED" || error?.code === "ERR_CANCELED";
-      }
-      async function readErrorResponse(response) {
-        let body = {};
-        try {
-          body = await response.json();
-        } catch {
-        }
-        const error = new Error(typeof body.message === "string" && body.message !== "" ? body.message : `请求失败（HTTP ${response.status}）`);
-        error.code = body.code;
-        error.status = response.status;
-        return error;
       }
 
       // src/client/windows/Files.js
@@ -10196,7 +10216,8 @@ window.__ModuleLoader__.load({
         }, []);
         const selectDevice = import_react.default.useCallback(async (serial, options = {}) => {
           const silent = options.silent === true;
-          if (!silent) setStatus(`切换设备 → ${serial}…`);
+          const label = typeof options.label === "string" && options.label !== "" ? options.label : serial;
+          if (!silent) setStatus(`切换设备 → ${label}…`);
           try {
             const response = await fetch("/android/select", {
               method: "POST",
@@ -10205,7 +10226,7 @@ window.__ModuleLoader__.load({
             });
             const body = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(body.message ?? `HTTP ${response.status}`);
-            if (!silent) setStatus(`已切换到 ${serial}`, "info", { toast: "已切换设备" });
+            if (!silent) setStatus(`已切换到 ${label}`, "info", { toast: "已切换设备" });
             storeDevice(serial);
             if (filesUi.state.filesOpen) {
               filesUi.setState({ filesOpen: false });

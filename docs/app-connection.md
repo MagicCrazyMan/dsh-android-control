@@ -200,6 +200,9 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 
 - 设备串行为 `app:<deviceId>`，与其他 adb serial 一样通过 `/android/select` 或
   `android_connect` 的 `select` 动作选择；`list` 会返回 `appDevices`。
+- 切换设备面板、加载/选择设备卡片的 APP 分组标题与条目使用配对面板中填写的显示名称
+  （缺省时回退为 `app:<deviceId>`），不直接展示 `app:` 开头的内部设备 ID；选择请求与
+  工具调用仍使用 `app:<deviceId>` 作为串行标识。
 - 已选中的 APP 设备离线或被撤销时，所有相关调用失败，不自动回落到 adb 设备。
 - 重新选择 adb serial 会清除 `appDeviceId`。最后一次 adb serial 仍被保留，便于切回。
 - APP 远程控制面板默认可启动内置 scrcpy-server 的 H.264/H.265 视频流、Opus 音频流和 scrcpy 控制通道；无 scrcpy 能力时自动回退 MJPEG 图片流与基础 APP 输入操作。音频听感验证仍待完成。
