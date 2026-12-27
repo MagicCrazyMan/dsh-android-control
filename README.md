@@ -137,6 +137,9 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
    （H.264/H.265 视频、Opus 音频、MJPEG 回退与回控）。配对、scope 与协议细节见
    [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
    [helper/README.md](helper/README.md) 与 [docs/release.md](docs/release.md)。
+   APP 模式下，截图、UI 树、应用/文件/Shell 等一次性操作会在手机上显示简短 Toast；
+   视频流与图片流会在通知中心显示常驻通知直到关闭；点击、滑动、按键、文本输入等回控
+   保持静默（需要允许通知权限才能看到常驻通知）。
 
 ### 获取 APK
 

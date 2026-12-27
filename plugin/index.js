@@ -315,7 +315,9 @@ export function apply(ctx, config = {}) {
     const hub = new MirrorHub(controller, {
       logger: ctx.logger,
       onFrameMeta: meta => { void controller.recordMirrorState(meta) },
+      onActivityChange: (serial, active) => controller.notifyMirrorActivity(serial, active),
     })
+    scope.effect(() => () => hub.dispose(), 'android-control.mirror')
     const fieldHelper = new FieldHelperClient(controller, { logger: ctx.logger })
     const ops = createOps({ controller, scrcpy, inputSessions, hub, fieldHelper, logger: ctx.logger })
     const register = (route, label) => scope.effect(() => {

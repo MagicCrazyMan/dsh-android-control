@@ -141,6 +141,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `observe` | `apps.list` | 列出第三方/全部应用包名 |
 | `observe` | `apps.current` | 读取当前焦点窗口 |
 | `observe` | `screen.capture` | 通过 Shizuku shell 用户执行 `screencap -p`，以有界二进制结果返回 PNG |
+| `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`；helper 据此显示/关闭「DSH 图片流进行中」常驻通知（能力名 `screen.mirror`，旧 helper 未上报时 Host 跳过） |
 | `observe` | `ui.tree` | 从本 App 的无障碍服务读取当前活动窗口的紧凑界面树；需要用户已启用无障碍服务，密码框文本不返回 |
 | `observe` | `device.size` | 通过 `wm size` 解析物理/覆盖显示尺寸，供面板归一化坐标与截图流使用 |
 | `input` | `input.tap` | 通过 Shizuku shell 执行 `input tap` |
@@ -159,6 +160,26 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `shell` | `shell.exec` | 通过 `/system/bin/sh -c` 执行命令，必须显式授予 `shell` |
 
 `android_screenshot`、`android_ui`、`android_text`、`android_app` 和 `android_screen` 已接入上述 APP 操作；截图结果中的 `source` 为 `"app"`。APP 模式下的 `android_ui` 只读取当前活动窗口，节点过滤/截断规则与 adb 路径一致，但可读范围取决于目标 App 暴露的无障碍节点；无障碍服务未启用时返回明确错误，不占用 UiAutomation。APP 模式下暂时拿不到 `windowInfo`，因此截图结果的前台应用和 FLAG_SECURE 提示可能为空/false，不能据此判断界面未被保护。
+
+### 手机端操作提示
+
+helper 会在 APP 模式下向手机用户提示 DSH 正在触发的行为，adb 传输不经过 helper：
+
+- 一次性操作（`screen.capture` 截图、`ui.tree`、`apps.list`、`apps.launch`/`apps.stop`、
+  `shell.exec`、`files.list`/`files.read`/`files.writeChunk`、`screen.wake`/`screen.sleep`/
+  `screen.unlock`/`screen.stayAwake`/`screen.brightness`/`screen.headless`/`screen.restore`）
+  显示短暂 Toast；`ui.tree` 后紧跟的 `apps.current` 不重复提示。
+- 持续性流显示通知中心常驻通知：`scrcpy.start` 到 `scrcpy.stop`（含面板视频流与
+  `android_stream` 无头缓冲流）显示「DSH 视频流进行中」，附编码/分辨率/帧率/音频信息；
+  图片流由 Host 在 MJPEG 订阅建立与结束时调用 `screen.mirror` 显示/清除「DSH 图片流进行中」。
+  服务暂停、解除配对或会话清理时清除所有流提醒。旧版 Host 未发送 `screen.mirror` 时，
+  helper 会把 1 秒内连续 3 次及以上的 `screen.capture` 推断为图片流，并在 3 秒无截图后自动清除。
+- 回控与内部查询保持静默：`input.tap`/`input.swipe`/`input.key`/`input.text`、scrcpy
+  `control` 流、自动 `input.wake`、`device.status`/`device.size`、`files.realpath`/
+  `files.stat` 以及上传分块后的 `files.rename`/`files.delete` 不显示 Toast 或常驻通知。
+
+常驻通知使用 helper 的 `dsh_activity` 低重要性通知渠道，需要 `POST_NOTIFICATIONS`
+权限（Android 13+ 在启用常驻服务时请求）；未授予权限时 Toast 仍可显示，常驻通知不显示。
 
 面板在 APP 设备上优先使用 scrcpy 视频流：`/android/info` 返回 `transport:"app"`，
 并在设备上报 `scrcpy.h264` 且当前会话同时具备 `observe`、`input` scope 时返回
@@ -257,6 +278,9 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
   `/sdcard/Download`（127 项），面板 `/android/files/list` 同样返回 `transport:"app"`。
   `android_push_file`/`android_pull_file` 完成 500 KiB、6 MiB、空文件的往返并校验 SHA-256/MD5
   一致；重复上传不覆盖时被拒绝，`overwrite:true` 覆盖后内容正确；手机端无残留 `.dsh-part-*`。
+- 手机端操作提示已在 KB2000（Android 14 / ColorOS）的 debug 包上验证：一次性操作 Toast
+  正常显示；视频流常驻通知（`dsh_activity` 渠道、`H.264 · 1080p · 15fps · 含音频，停止后
+  自动消失`）与图片流常驻通知可分别在开始/停止时添加与清除。
 
 待验证/待完成：
 
@@ -264,3 +288,4 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 - 错误配对码的穷举/限速响应与更严格的撤销后审计记录检查。
 - scrcpy 音频听感/非静音内容、拖拽/长按移动与鼠标模式的真机验证，以及旧 helper 无 `scrcpy.h264` 时的 MJPEG 回退回归。
 - 正式签名发布：GitHub Actions 发布 workflow 与校验脚本已就绪（见 [docs/release.md](release.md)）；仍需在仓库添加签名/npm secrets 后执行首次 `helper-v*` 与 `v*` 发布。当前手机仍使用 debug 签名与 `.dev` 包名。
+- 新版 helper 与新版 Host 的 `screen.mirror` 配对端到端回归（官方签名 helper 需通过发布 workflow 构建后覆盖安装）。

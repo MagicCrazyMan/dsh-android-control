@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Helper APK 操作提示与流常驻通知**：APP 连接模式下，截图（含通过 `android-control`
+  skill 触发的截图）、UI 树、应用列表/启动/停止、shell、文件浏览/读写和屏幕控制等
+  一次性操作会显示简短 Toast（如 `DSH：触发截图`）；视频流（`scrcpy.start` 到
+  `scrcpy.stop`）与图片流在通知中心显示“DSH 视频流进行中”/“DSH 图片流进行中”常驻
+  通知，直至流关闭或连接停止；点击、滑动、按键、文本输入等回控与自动唤醒保持静默。
+  新增 `screen.mirror` 设备能力：Host 的 MJPEG 图片流建立/关闭时通知 helper 精确显示与
+  清除常驻通知；旧版 Host 连续截图时 helper 也会推断为图片流，避免 Toast 刷屏。
 - **插件设置面板自定义 adb / ffmpeg 路径**：在 DSH 插件页的 `dsh-android-control` →
   `android-control` 行配置新增 `adbPath` 与 `ffmpegPath` 两个输入（默认留空）。设置优先于
   环境变量；留空时回退到 `DSH_ANDROID_ADB` / `DSH_FFMPEG`，再回退到 `config.json` 与

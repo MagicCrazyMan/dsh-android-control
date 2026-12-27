@@ -877,6 +877,7 @@ public final class RemoteSessionClient {
             }
             closed = true;
             closeDeviceStreams();
+            operations.onSessionClosed();
             helloLatch.countDown();
             synchronized (monitor) {
                 monitor.notifyAll();
@@ -895,6 +896,7 @@ public final class RemoteSessionClient {
             }
             closed = true;
             closeDeviceStreams();
+            operations.onSessionClosed();
             helloLatch.countDown();
             synchronized (monitor) {
                 monitor.notifyAll();

@@ -24,9 +24,9 @@ const device = {
   androidVersion: '14',
   appVersion: '0.2.0',
   scopes: ['observe', 'input', 'shell'],
-  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.wake', 'shell.exec'],
+  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec'],
   online: true,
-  connection: { online: true, scopes: ['observe', 'input', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.wake', 'shell.exec'] },
+  connection: { online: true, scopes: ['observe', 'input', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec'] },
 }
 const pairing = { listDevices: () => [device] }
 const hub = {
@@ -266,6 +266,22 @@ try {
   )
   await assert.rejects(() => controller.selectDevice(`app:${'B'.repeat(43)}`), /未配对或已被 DSH 撤销/)
   online = true
+
+  controller.notifyMirrorActivity(appSerial, true)
+  assert.equal(calls[calls.length - 1].method, 'screen.mirror')
+  assert.deepEqual(calls[calls.length - 1].params, { active: true })
+  assert.deepEqual(calls[calls.length - 1].options.scopes, ['observe'])
+  controller.notifyMirrorActivity(appSerial, false)
+  assert.deepEqual(calls[calls.length - 1].params, { active: false })
+  const mirroredCallCount = calls.length
+  controller.notifyMirrorActivity('usb1', true)
+  assert.equal(calls.length, mirroredCallCount, 'adb serials need no device-side mirror reminder')
+  device.capabilities = device.capabilities.filter(capability => capability !== 'screen.mirror')
+  device.connection.capabilities = device.capabilities.slice()
+  controller.notifyMirrorActivity(appSerial, true)
+  assert.equal(calls.length, mirroredCallCount, 'older helpers without screen.mirror are skipped')
+  device.capabilities = [...device.capabilities, 'screen.mirror']
+  device.connection.capabilities = device.capabilities.slice()
 
   adbDevices = [{ serial: 'usb1', state: 'device', transport: 'usb', detail: { model: 'ADB Phone' } }]
   const usbSelect = await tool('android_connect').execute({ action: 'select', serial: 'usb1' }, {})

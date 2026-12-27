@@ -51,6 +51,12 @@ public interface DeviceOperations {
 
     default void close() {}
 
+    /**
+     * The transport session ended (disconnect, revoke or stop). Implementations
+     * should clear reminders for streams the Host can no longer control.
+     */
+    default void onSessionClosed() {}
+
     final class OperationContext {
         public final List<String> scopes;
         public final long deadlineAt;

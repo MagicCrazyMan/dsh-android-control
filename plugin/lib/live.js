@@ -220,7 +220,13 @@ class FrameEncoder {
 export class MirrorHub {
   /**
    * @param {import('./device.js').AndroidController} controller
-   * @param {{ maxWidth?: number, intervalMs?: number, logger?: object }} [options]
+   * @param {{
+   *   maxWidth?: number,
+   *   intervalMs?: number,
+   *   logger?: object,
+   *   onFrameMeta?: (meta: object) => void,
+   *   onActivityChange?: (serial: string, active: boolean) => void,
+   * }} [options]
    */
   constructor(controller, options = {}) {
     this.controller = controller
@@ -241,6 +247,10 @@ export class MirrorHub {
     this.deviceSerial = null
     this.reportedMeta = false
     this.onFrameMeta = options.onFrameMeta
+    this.onActivityChange = typeof options.onActivityChange === 'function'
+      ? options.onActivityChange
+      : null
+    this.activitySerial = null
   }
 
   /**
@@ -256,7 +266,8 @@ export class MirrorHub {
       void this.#loop()
     }
     return () => {
-      this.listeners.delete(listener)
+      if (!this.listeners.delete(listener)) return
+      if (this.listeners.size === 0) this.#reportActivity(null)
     }
   }
 
@@ -308,6 +319,7 @@ export class MirrorHub {
       }
     } finally {
       this.running = false
+      this.#reportActivity(null)
     }
   }
 
@@ -316,12 +328,39 @@ export class MirrorHub {
     return this.controller.exclusive(async () => {
       const device = await this.controller.resolve()
       this.deviceSerial = device.serial
+      // Signal before the first screen.capture RPC so the helper can suppress
+      // per-capture screenshot toasts while the image stream is active.
+      if (this.listeners.size > 0) this.#reportActivity(device.serial)
       if (Date.now() - this.lastAwakeAt > AWAKE_CHECK_MS) {
         await this.controller.ensureAwake(device.serial)
         this.lastAwakeAt = Date.now()
       }
       return this.controller.capture(device.serial)
     })
+  }
+
+  /**
+   * Report which device currently owns the image stream to the optional
+   * listener. A device switch reports the old serial inactive before the new
+   * serial active; null clears the reminder.
+   * @param {string|null} serial
+   */
+  #reportActivity(serial) {
+    const next = typeof serial === 'string' && serial !== '' ? serial : null
+    const previous = this.activitySerial
+    if (previous === next) return
+    this.activitySerial = next
+    if (this.onActivityChange === null) return
+    const notify = (target, active) => {
+      try {
+        const result = this.onActivityChange(target, active)
+        if (result && typeof result.catch === 'function') result.catch(() => {})
+      } catch {
+        // Activity reminders are advisory and must never break the stream.
+      }
+    }
+    if (previous !== null) notify(previous, false)
+    if (next !== null) notify(next, true)
   }
 
   /** @param {{ data: Buffer, mediaType: string, width: number, height: number, deviceWidth: number, deviceHeight: number }} frame */
@@ -334,5 +373,11 @@ export class MirrorHub {
         this.listeners.delete(listener)
       }
     }
+  }
+
+  /** Stop every viewer and clear the device's image-stream reminder. */
+  dispose() {
+    this.listeners.clear()
+    this.#reportActivity(null)
   }
 }

@@ -1388,6 +1388,28 @@ export class AndroidController {
     return manager.openStream(this.#appId(serial), options, { timeoutMs: 10_000 })
   }
 
+  /**
+   * Tell an APP device whether the Host's MJPEG image stream is active, so
+   * the helper can show or clear its ongoing stream reminder. Older helpers
+   * do not advertise `screen.mirror` and are left untouched.
+   * @param {string} serial
+   * @param {boolean} active
+   */
+  notifyMirrorActivity(serial, active) {
+    if (!this.#isAppSerial(serial)) return
+    const manager = this.appDevices
+    if (!manager) return
+    const device = manager.find(this.#appId(serial))
+    if (!device?.online || !Array.isArray(device.capabilities)
+      || !device.capabilities.includes('screen.mirror')) return
+    void this.#appRequest(serial, 'screen.mirror', { active: active === true }, {
+      scopes: ['observe'],
+      timeoutMs: 12_000,
+    }).catch(() => {
+      // The reminder is advisory; a stream must keep working without it.
+    })
+  }
+
   /** @param {string} serial @param {string} path */
   async fileRealpath(serial, path) {
     if (!this.#isAppSerial(serial)) throw new Error('fileRealpath is only used for APP devices')

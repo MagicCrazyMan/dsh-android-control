@@ -56,6 +56,9 @@ public final class RemoteDeviceService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        // A previous process may have left stream reminders behind; the
+        // current service session re-announces any stream it starts.
+        DeviceActivityNotifier.clearStale(this);
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -208,6 +211,7 @@ public final class RemoteDeviceService extends Service {
     @Override
     public void onDestroy() {
         stopSession();
+        DeviceActivityNotifier.clearStale(this);
         ShizukuShell.disconnect();
         super.onDestroy();
     }

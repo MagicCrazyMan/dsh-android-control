@@ -41,7 +41,8 @@ final class ShellDeviceOperations implements DeviceOperations {
             "device.size",
             "files.list", "files.read", "files.stat", "files.write",
             "input.key", "input.swipe", "input.tap", "input.text", "input.wake",
-            "screen.brightness", "screen.capture", "screen.headless", "screen.restore",
+            "screen.brightness", "screen.capture", "screen.headless", "screen.mirror",
+            "screen.restore",
             "screen.sleep", "screen.stayAwake", "screen.unlock", "screen.wake",
             "scrcpy.h264", "shell.exec"));
     private static final String STAY_ON_SETTING = "stay_on_while_plugged_in";
@@ -51,6 +52,8 @@ final class ShellDeviceOperations implements DeviceOperations {
     private static final int MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
     private static final Pattern SCREEN_SIZE = Pattern.compile("(\\d+)x(\\d+)");
     private final Context context;
+    private final DeviceActivityNotifier notifier;
+    private long lastUiTreeAt;
     /** Non-secret display brightness backup used only by screen.headless/restore. */
     private String displayBackup;
     private long imeCacheAt;
@@ -61,6 +64,7 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     ShellDeviceOperations(Context context) {
         this.context = context.getApplicationContext();
+        this.notifier = new DeviceActivityNotifier(this.context);
     }
 
     static List<String> supportedLocalScopes() {
@@ -111,9 +115,13 @@ final class ShellDeviceOperations implements DeviceOperations {
                 return deviceSize(operation);
             case "apps.list":
                 operation.requireScope("observe");
+                notifier.toast(DeviceNoticeFormatter.appsList());
                 return appsList(params, operation);
             case "apps.current":
                 operation.requireScope("observe");
+                if (System.currentTimeMillis() - lastUiTreeAt > 2_000L) {
+                    notifier.toast(DeviceNoticeFormatter.appsCurrent());
+                }
                 return appsCurrent(operation);
             case "apps.launch":
                 operation.requireScope("input");
@@ -123,6 +131,8 @@ final class ShellDeviceOperations implements DeviceOperations {
                 return appsStop(params, operation);
             case "ui.tree":
                 operation.requireScope("observe");
+                lastUiTreeAt = System.currentTimeMillis();
+                notifier.toast(DeviceNoticeFormatter.uiTree());
                 return uiTree(params, operation);
             case "input.tap":
                 operation.requireScope("input");
@@ -141,14 +151,17 @@ final class ShellDeviceOperations implements DeviceOperations {
                 return inputWake(operation);
             case "screen.wake":
                 operation.requireScope("input");
+                notifier.toast(DeviceNoticeFormatter.screenWake());
                 wakeDevice(operation);
                 return new JSONObject();
             case "screen.unlock":
                 operation.requireScope("input");
+                notifier.toast(DeviceNoticeFormatter.screenUnlock());
                 wakeDevice(operation);
                 return new JSONObject();
             case "screen.sleep":
                 operation.requireScope("input");
+                notifier.toast(DeviceNoticeFormatter.screenSleep());
                 run(new String[]{"input", "keyevent", "223"}, 10_000, operation);
                 return new JSONObject();
             case "screen.stayAwake":
@@ -173,6 +186,9 @@ final class ShellDeviceOperations implements DeviceOperations {
             case "scrcpy.stop":
                 operation.requireScope("observe");
                 return scrcpyStop(params);
+            case "screen.mirror":
+                operation.requireScope("observe");
+                return screenMirror(params);
             case "files.realpath":
                 operation.requireScope("files");
                 return filesRealpath(params);
@@ -228,6 +244,7 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     @Override
     public void close() {
+        notifier.clearStreams();
         for (String scid : new ArrayList<>(scrcpyPorts.keySet())) {
             scrcpyPorts.remove(scid);
             try {
@@ -236,6 +253,11 @@ final class ShellDeviceOperations implements DeviceOperations {
                 // The UserService may already be gone during shutdown.
             }
         }
+    }
+
+    @Override
+    public void onSessionClosed() {
+        notifier.clearStreams();
     }
 
     private JSONObject scrcpyStart(JSONObject params, OperationContext operation) throws Exception {
@@ -273,6 +295,8 @@ final class ShellDeviceOperations implements DeviceOperations {
             throw new Failure("scrcpy-unavailable", "无法启动 scrcpy 服务");
         }
         scrcpyPorts.put(scid, port);
+        notifier.videoStreamStarted(scid,
+                DeviceNoticeFormatter.videoStreamDetail(codec, maxSize, maxFps, audio));
         return new JSONObject();
     }
 
@@ -280,6 +304,7 @@ final class ShellDeviceOperations implements DeviceOperations {
         String scid = params.optString("scid", "");
         if (!scid.matches("^[0-9a-f]{8}$")) throw new Failure("invalid-scrcpy", "scid 无效");
         scrcpyPorts.remove(scid);
+        notifier.videoStreamStopped(scid);
         try {
             ShizukuShell.stopScrcpy(context, scid);
         } catch (InterruptedException error) {
@@ -288,6 +313,15 @@ final class ShellDeviceOperations implements DeviceOperations {
         } catch (IOException error) {
             throw new Failure("scrcpy-stop-failed", "无法停止 scrcpy 服务");
         }
+        return new JSONObject();
+    }
+
+    private JSONObject screenMirror(JSONObject params) throws Failure {
+        Object raw = params.opt("active");
+        if (!(raw instanceof Boolean)) {
+            throw new Failure("invalid-params", "active 必须是布尔值");
+        }
+        notifier.setImageStream((Boolean) raw);
         return new JSONObject();
     }
 
@@ -340,6 +374,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     private JSONObject filesList(JSONObject params) throws Exception {
         String path = requireFilePath(params);
         boolean includeHidden = params.optBoolean("includeHidden", false);
+        notifier.toast(DeviceNoticeFormatter.directory(path));
         JSONObject result = parseFileResult(
                 ShizukuShell.fileList(context, path, includeHidden), "无法列出目录");
         requireFileOk(result, "无法列出目录");
@@ -356,6 +391,7 @@ final class ShellDeviceOperations implements DeviceOperations {
         if (offset < 0 || length <= 0 || length > MAX_FILE_READ_BYTES) {
             throw new Failure("invalid-read", "读取范围无效");
         }
+        if (offset == 0) notifier.toast(DeviceNoticeFormatter.fileRead(path));
         java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream(length);
         int position = offset;
         int remaining = length;
@@ -397,6 +433,7 @@ final class ShellDeviceOperations implements DeviceOperations {
             throw new Failure("file-write-too-large", "写入分块过大");
         }
         if (data.length == 0 && offset != 0) throw new Failure("invalid-write", "写入参数无效");
+        if (offset == 0) notifier.toast(DeviceNoticeFormatter.fileWrite());
         int written = ShizukuShell.fileWriteChunk(context, path, offset, data);
         if (written != data.length) throw new Failure("file-write-failed", "无法写入文件数据");
         return new JSONObject().put("written", written);
@@ -439,6 +476,7 @@ final class ShellDeviceOperations implements DeviceOperations {
         }
         operation.requireScope("observe");
         operation.checkAlive();
+        notifier.onScreenCapture();
         byte[] png;
         try {
             png = ShizukuShell.captureScreenshot(this.context, MAX_SCREENSHOT_BYTES);
@@ -543,6 +581,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     private JSONObject appsLaunch(JSONObject params, OperationContext operation) throws Exception {
         String packageName = requirePackage(params);
         operation.checkAlive();
+        notifier.toast(DeviceNoticeFormatter.appLaunch(packageName));
         ShizukuShell.Result monkey = execRaw(
                 new String[]{"monkey", "-p", packageName, "-c", "android.intent.category.LAUNCHER", "1"},
                 20_000, 16 * 1024, operation);
@@ -571,6 +610,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     private JSONObject appsStop(JSONObject params, OperationContext operation) throws Exception {
         String packageName = requirePackage(params);
         operation.checkAlive();
+        notifier.toast(DeviceNoticeFormatter.appStop(packageName));
         mustExec(new String[]{"am", "force-stop", packageName}, 20_000, 8 * 1024, operation);
         return new JSONObject().put("result", "stopped " + packageName);
     }
@@ -714,6 +754,7 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     private JSONObject screenStayAwake(JSONObject params, OperationContext operation) throws Exception {
         boolean requested = params.optBoolean("on", true);
+        notifier.toast(DeviceNoticeFormatter.screenStayAwake(requested));
         int desired = requested ? STAY_ON_MASK : 0;
         StringBuilder details = new StringBuilder();
         ShizukuShell.Result put = execRaw(
@@ -760,6 +801,7 @@ final class ShellDeviceOperations implements DeviceOperations {
             percent = (int) Math.round(((Number) raw).doubleValue());
         }
         percent = Math.max(0, Math.min(100, percent));
+        notifier.toast(DeviceNoticeFormatter.screenBrightness(percent));
         String before = mustExec(
                 new String[]{"settings", "get", "system", "screen_brightness_float"},
                 10_000, 4 * 1024, operation).output.trim();
@@ -779,6 +821,7 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     private JSONObject screenHeadless(OperationContext operation) throws Exception {
         operation.checkAlive();
+        notifier.toast(DeviceNoticeFormatter.screenHeadless());
         wakeDevice(operation);
         execRaw(new String[]{"svc", "power", "stayon", "true"}, 10_000, 4 * 1024, operation);
         String before = mustExec(
@@ -795,6 +838,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     }
 
     private JSONObject screenRestore(OperationContext operation) throws Exception {
+        notifier.toast(DeviceNoticeFormatter.screenRestore());
         if (displayBackup == null || displayBackup.isEmpty()) {
             return new JSONObject().put("restored", false);
         }
@@ -810,6 +854,7 @@ final class ShellDeviceOperations implements DeviceOperations {
         if (command.isEmpty() || command.length() > 4096) {
             throw new Failure("invalid-params", "shell 命令长度无效");
         }
+        notifier.toast(DeviceNoticeFormatter.shell());
         long remaining = operation.deadlineAt > 0 ? operation.deadlineAt - System.currentTimeMillis() : 30_000L;
         if (remaining <= 0) throw new Failure("timeout", "操作已超时");
         int timeoutMs = (int) Math.max(100L, Math.min(60_000L, remaining));
