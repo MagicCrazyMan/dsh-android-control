@@ -120,6 +120,12 @@ plugin_manager set_plugin include:android-control enabled=true
 - 发版必须同步发布到 npm：根 `package.json` 不能是 `private`，根与 `plugin/package.json`
   的 `version` 和 `engines.dsh` 保持一致；仅在 Git 打 tag 不会让按包名安装的 DSH 用户
   检测到新版本，必须真正执行 `npm publish`；
+- **修改 `package.json` 必须同步提交 `package-lock.json`**：改动 `dependencies` /
+  `devDependencies` / `peerDependencies` / `engines` 或版本号（包括新增了需要宿主或
+  npm 提供的 `import`）后，运行 `npm install --package-lock-only` 更新并提交
+  `package-lock.json`；提交前用 `npm ci --dry-run`（或 `npm ci --ignore-scripts`）
+  确认清单与锁文件一致。`npm ci` 不会像 `npm install` 那样自动修复锁文件，未同步会导致
+  发布 workflow 在安装依赖阶段失败；
 - 纯文档/杂务的 squash 合并可以不发布版本；
 - 细节与命令示例见 `docs/development.md`。
 
