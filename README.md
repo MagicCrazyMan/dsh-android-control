@@ -734,7 +734,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 
 ## 版本
 
-当前 `0.25.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.26.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 
