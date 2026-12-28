@@ -40,6 +40,16 @@ public class FieldAccessibilityService extends AccessibilityService {
         return service.collectUiTree(maxNodes);
     }
 
+    /**
+     * Read the currently focused editable field for APP-mode input sync.
+     * Returns the same bounded JSON shape as the legacy loopback /field API.
+     */
+    public static JSONObject readFocusedField() throws Exception {
+        FieldAccessibilityService service = instance;
+        if (service == null) throw new IllegalStateException("accessibility service is not connected");
+        return new JSONObject(service.readFocusedFieldJson());
+    }
+
     private static final class PendingNode {
         final AccessibilityNodeInfo node;
         final int depth;

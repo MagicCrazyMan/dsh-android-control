@@ -44,6 +44,7 @@ node tools/buffer-test.mjs                     # 视频帧缓冲与截图回退�
 node tools/executables-test.mjs                # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg）
 node tools/device-listener-test.mjs            # 独立 HTTPS 监听、证书校验与所有者路由测试（需 openssl）
 node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
+node tools/app-keyboard-test.mjs               # APP 模式虚拟键盘字段/IME 路由与旧 helper 回退
 node tools/client-loader-test.mjs              # Client loader/React external/slot 契约
 node tools/client-modules-test.mjs             # 提取后的纯客户端模块测试
 node --check plugin/index.js                   # 语法检查（client/lib 同理）

@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+### Fixed
+
+- **APP 连接模式下的输入条与虚拟键盘**：helper 新增 `ui.field`（无障碍读取当前焦点
+  输入框）、`ime.get` / `ime.set`（解析 IME 编辑器状态、切换/恢复 ADBKeyboard）与
+  `input.key` 的 `repeat` 支持；Host 在 APP 模式下将字段读取、IME 查询/切换、退格、
+  回车和光标移动路由到 APP RPC，不再触发 `Generic shell access through the adb path`
+  并落入兼容输入。未启用无障碍或旧版 helper 时给出升级提示并回退兼容输入；非 ASCII
+  文本仍依赖 ADBKeyboard。已在 KB2000（dev 包）与 PJZ110（正式签名临时 release 包
+  `0.3.1-temp` / versionCode 4）真机验证。
+
 ## [0.26.0] - 2026-12-28
 
 ### Added

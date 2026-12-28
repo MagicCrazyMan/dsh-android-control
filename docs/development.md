@@ -180,6 +180,7 @@ APP 连接（配对式 helper）相关离线检查：
 node tools/device-pairing-test.mjs          # 配对、审批、撤销、票据与注册表
 node tools/device-channel-test.mjs          # WSS 准入、scope 交集、二进制结果、撤销连接
 node tools/app-device-routing-test.mjs      # APP 设备选择、工具路由、scope 与不支持操作的拒绝
+node tools/app-keyboard-test.mjs            # APP 模式输入框/IME RPC、文本编辑与旧 helper 回退
 node tools/mirror-activity-test.mjs         # 图片流建立/设备切换/关闭时的设备侧提醒回调
 node tools/device-protocol-interop-test.mjs # Node↔Java 签名文本、密钥 ID 与双向验签
 node tools/app-files-test.mjs                # APP 文件浏览/上传/下载与路径边界

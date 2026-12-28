@@ -24,9 +24,9 @@ const device = {
   androidVersion: '14',
   appVersion: '0.2.0',
   scopes: ['observe', 'input', 'shell'],
-  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec'],
+  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
   online: true,
-  connection: { online: true, scopes: ['observe', 'input', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'input.tap', 'input.text', 'input.swipe', 'input.key', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec'] },
+  connection: { online: true, scopes: ['observe', 'input', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
 }
 const pairing = { listDevices: () => [device] }
 const hub = {
@@ -101,6 +101,51 @@ const hub = {
         ],
       }
     }
+    if (method === 'ui.field') {
+      return {
+        ok: true,
+        found: true,
+        editable: true,
+        masked: false,
+        text: 'hello',
+        hint: '',
+        selectionStart: 5,
+        selectionEnd: 5,
+        packageName: 'com.example.app',
+        className: 'EditText',
+        resourceId: 'com.example.app:id/search',
+        windowId: 1,
+        bounds: '0,120,200,180',
+        fieldKey: 'com.example.app|com.example.app:id/search|EditText|1',
+      }
+    }
+    if (method === 'ime.get') {
+      return {
+        shown: true,
+        editable: true,
+        inputType: 0x1,
+        imeOptions: 0x6,
+        action: 6,
+        confirmable: true,
+        multiline: false,
+        view: 'com.example.app/.MainActivity',
+        ime: 'com.example/.IME',
+        fieldId: '0xabc',
+        fieldName: 'search',
+      }
+    }
+    if (method === 'ime.set') {
+      const use = params.action === 'use-adb-keyboard'
+      return {
+        ok: true,
+        action: params.action,
+        installed: true,
+        changed: use,
+        restored: !use,
+        current: use ? 'com.android.adbkeyboard/.AdbIME' : 'com.example/.IME',
+        ...(use ? { previous: 'com.example/.IME' } : { previous: 'com.android.adbkeyboard/.AdbIME' }),
+      }
+    }
     if (method === 'shell.exec') {
       if (params.command === 'fail') return { code: 2, output: 'boom', truncated: false, timedOut: false }
       return { code: 0, output: 'ok\n', truncated: false, timedOut: false }
@@ -144,15 +189,44 @@ try {
   await controller.inputTap(appSerial, 10, 20)
   await controller.inputSwipe(appSerial, 1, 2, 3, 4, 300)
   await controller.inputKey(appSerial, 4, 2)
-  assert.deepEqual(calls.slice(0, 6).map(call => call.method), [
-    'input.wake', 'input.tap', 'input.swipe', 'input.key', 'input.key',
-  ].slice(0, 5))
+  assert.deepEqual(calls.slice(0, 4).map(call => call.method), [
+    'input.wake', 'input.tap', 'input.swipe', 'input.key',
+  ])
   assert.deepEqual(calls.find(call => call.method === 'input.tap').params, { x: 10, y: 20 })
   assert.deepEqual(calls.find(call => call.method === 'input.swipe').params, {
     fromX: 1, fromY: 2, toX: 3, toY: 4, durationMs: 300,
   })
   assert.ok(calls.find(call => call.method === 'input.tap').options.scopes.includes('input'))
-  assert.equal(calls.filter(call => call.method === 'input.key').length, 2)
+  assert.equal(calls.filter(call => call.method === 'input.key').length, 1)
+  assert.deepEqual(calls.find(call => call.method === 'input.key').params, { keycode: 4, repeat: 2 })
+
+  const field = await controller.focusedFieldText(appSerial)
+  assert.equal(field.found, true)
+  assert.equal(field.text, 'hello')
+  assert.equal(field.fieldKey, 'com.example.app|com.example.app:id/search|EditText|1')
+  assert.deepEqual(calls.find(call => call.method === 'ui.field').options.scopes, ['observe'])
+
+  const imeState = await controller.appImeState(appSerial)
+  assert.equal(imeState.editable, true)
+  assert.equal(imeState.confirmable, true)
+  assert.equal(imeState.fieldId, '0xabc')
+  assert.deepEqual(calls.find(call => call.method === 'ime.get').options.scopes, [])
+
+  const imeSet = await controller.appImeSet(appSerial, 'use-adb-keyboard')
+  assert.equal(imeSet.ok, true)
+  assert.equal(imeSet.changed, true)
+  assert.ok(calls.find(call => call.method === 'ime.set').options.scopes.includes('input'))
+
+  // Older helpers without the repeat capability still receive one RPC per key.
+  device.capabilities = device.capabilities.filter(capability => capability !== 'input.key.repeat')
+  device.connection.capabilities = device.capabilities.slice()
+  const keyCallsBefore = calls.filter(call => call.method === 'input.key').length
+  await controller.inputKey(appSerial, 67, 3)
+  const fallbackKeyCalls = calls.filter(call => call.method === 'input.key').slice(keyCallsBefore)
+  assert.equal(fallbackKeyCalls.length, 3)
+  assert.ok(fallbackKeyCalls.every(call => call.params.keycode === 67 && !('repeat' in call.params)))
+  device.capabilities = [...device.capabilities, 'input.key.repeat']
+  device.connection.capabilities = device.capabilities.slice()
 
   assert.equal(await controller.rawShell(appSerial, 'echo ok'), 'ok')
   await assert.rejects(() => controller.rawShell(appSerial, 'fail'), /device shell failed: boom/)

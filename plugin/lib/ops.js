@@ -56,6 +56,21 @@ const SAFE_KEYCODES = new Set([
 ])
 /** The panel's saved IME string is passed back to `ime set`; keep it shell-safe. */
 const SAFE_IME = /^[A-Za-z0-9_./-]+$/
+/**
+ * Normalize a `fieldId=` value from dumpsys input_method. Real devices print
+ * it in decimal while some ROMs/tests use `0x` hex; zero means "no id" and
+ * must stay empty so callers fall back to the served view name.
+ * @param {string|undefined} value
+ */
+function normalizeImeFieldId(value) {
+  if (typeof value !== 'string') return ''
+  const raw = value.trim()
+  let parsed
+  if (/^0x[0-9a-f]+$/i.test(raw)) parsed = BigInt(`0x${raw.slice(2)}`)
+  else if (/^[0-9]+$/.test(raw)) parsed = BigInt(raw)
+  else return ''
+  return parsed === 0n ? '' : `0x${parsed.toString(16)}`
+}
 /** Raw multi-pointer batches accepted by the panel WebSocket. */
 const TOUCH_ACTIONS = new Set(['down', 'move', 'up'])
 const MAX_TOUCH_EVENTS = 32
@@ -162,9 +177,9 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
    * Apply one integral text edit. With the scrcpy control channel available
    * and an ASCII insertion, all backspaces/text/Enter stay inside one
    * control-queue task; otherwise the whole edit runs inside one adb
-   * exclusive section. Callers serialize edits through inputSessions.run().
+   * or APP exclusive section. Callers serialize edits through inputSessions.run().
    * @param {{ backspaces?: number, text?: string, submit?: boolean, ensureEnd?: boolean }} edit
-   * @returns {Promise<'scrcpy'|'adb'>}
+   * @returns {Promise<'scrcpy'|'adb'|'app'>}
    */
   const applyTextEdit = async (edit = {}) => {
     const backspaces = Math.max(0, Math.floor(Number(edit.backspaces) || 0))
@@ -177,9 +192,23 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       await control.applyTextEdit({ backspaces, text, submit, moveEnd: ensureEnd })
       return 'scrcpy'
     }
+    let via = 'adb'
     await controller.exclusive(async () => {
       const device = await controller.resolve()
       await controller.ensureAwake(device.serial)
+      if (device.transport === 'app') {
+        if (ensureEnd) await controller.inputKey(device.serial, 123, 1)
+        let remaining = backspaces
+        while (remaining > 0) {
+          const count = Math.min(remaining, 100)
+          await controller.inputKey(device.serial, 67, count)
+          remaining -= count
+        }
+        if (text !== '') await controller.inputText(device.serial, text)
+        if (submit) await controller.inputKey(device.serial, 66, 1)
+        via = 'app'
+        return
+      }
       if (ensureEnd) await controller.shell(device.serial, 'input keyevent 123')
       let remaining = backspaces
       while (remaining > 0) {
@@ -190,7 +219,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       if (text !== '') await controller.inputText(device.serial, text)
       if (submit) await controller.shell(device.serial, 'input keyevent 66')
     })
-    return 'adb'
+    return via
   }
 
   /**
@@ -816,12 +845,18 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     if (!force && imeCache !== null && Date.now() - imeCache.at < 400) return imeCache.data
     const device = await controller.resolve()
     const serial = device.serial
+    if (device.transport === 'app') {
+      const data = await controller.appImeState(serial)
+      imeCache = { at: Date.now(), data }
+      return data
+    }
     const dump = String(await controller.shell(serial, 'dumpsys input_method') ?? '')
     const shown = /mIsInputViewShown=true/.test(dump)
-    const editor = /mInputEditorInfo:\s*inputType=(0x[0-9a-f]+)\s+imeOptions=(0x[0-9a-f]+)/i.exec(dump)
-    const dedicated = /mInputEditorInfo:[^\n]*\bfieldId=(0x[0-9a-f]+)/i.exec(dump)
-    const named = /mInputEditorInfo:[^\n]*\bfieldName=([^\s]+)/i.exec(dump)
-    const servedView = /mServedView=([^\s},]+)/.exec(dump)
+    const editorSection = /mInputEditorInfo:\s*([\s\S]{0,800})/i.exec(dump)?.[1] ?? ''
+    const editor = /^[\s]*inputType=(0x[0-9a-f]+)\s+imeOptions=(0x[0-9a-f]+)/im.exec(editorSection)
+    const dedicated = /\bfieldId=(0x[0-9a-f]+|[0-9]+)/i.exec(editorSection)
+    const named = /\bfieldName=([^\s]+)/i.exec(editorSection)
+    const servedView = /^[ \t]*mServedView=([^\s{},]+)/m.exec(dump)
     const inputType = editor === null ? 0 : Number.parseInt(editor[1], 16)
     const imeOptions = editor === null ? 0 : Number.parseInt(editor[2], 16)
     const servedName = servedView === null || servedView[1] === 'null' ? '' : servedView[1]
@@ -841,7 +876,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       multiline: (inputType & 0x00020000) !== 0,
       view: servedName,
       ime: (/mCurMethodId=([^\s]+)/.exec(dump) ?? [])[1] ?? '',
-      fieldId: dedicated === null ? '' : dedicated[1],
+      fieldId: dedicated === null ? '' : normalizeImeFieldId(dedicated[1]),
       fieldName,
     }
     imeCache = { at: Date.now(), data }
@@ -864,9 +899,10 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       if (active.serial !== serial) throw new Error('active device changed while preparing input')
       await controller.ensureAwake(serial)
       const ime = await readImeState(true)
-      const helperField = await fieldHelper.readField(serial)
+      const isApp = active.transport === 'app'
+      const helperField = isApp ? null : await fieldHelper.readField(serial)
       let field
-      let fieldReader = 'uiautomator'
+      let fieldReader = isApp ? 'helper' : 'uiautomator'
       if (helperField !== null) {
         field = helperField
         fieldReader = 'helper'
@@ -887,6 +923,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       if (field.found && field.masked !== true && cursorEnd) {
         const control = scrcpy.control
         if (control !== null && control.ready) await control.key(123) // KEYCODE_MOVE_END
+        else if (isApp) await controller.inputKey(serial, 123, 1)
         else await controller.shell(serial, 'input keyevent 123')
         cursorEnded = true
       }
@@ -954,6 +991,15 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     await controller.exclusive(async () => {
       const device = await controller.resolve()
       const serial = device.serial
+      if (device.transport === 'app') {
+        const appResult = await controller.appImeSet(serial, action)
+        if (appResult.changed === true || appResult.restored === true) {
+          controller.imeCache = undefined
+          imeCache = null
+        }
+        result = appResult
+        return
+      }
       const current = (await controller.shell(serial, 'settings get secure default_input_method')).trim()
       if (action === 'use-adb-keyboard') {
         const installed = (await controller.shell(serial, `ime list -s | grep -c ${ADB_KEYBOARD_PACKAGE}`)).trim() !== '0'

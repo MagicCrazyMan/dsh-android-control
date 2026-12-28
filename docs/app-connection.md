@@ -192,11 +192,14 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `observe` | `screen.capture` | 通过 Shizuku shell 用户执行 `screencap -p`，以有界二进制结果返回 PNG |
 | `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`；helper 据此显示/关闭「DSH 图片流进行中」常驻通知（能力名 `screen.mirror`，旧 helper 未上报时 Host 跳过） |
 | `observe` | `ui.tree` | 从本 App 的无障碍服务读取当前活动窗口的紧凑界面树；需要用户已启用无障碍服务，密码框文本不返回 |
+| `observe` | `ui.field` | 从本 App 的无障碍服务读取当前焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本，需要用户已启用无障碍服务 |
 | `observe` | `device.size` | 通过 `wm size` 解析物理/覆盖显示尺寸，供面板归一化坐标与截图流使用 |
 | `input` | `input.tap` | 通过 Shizuku shell 执行 `input tap` |
 | `input` | `input.swipe` | 通过 Shizuku shell 执行 `input swipe` |
-| `input` | `input.key` | 通过 Shizuku shell 执行 `input keyevent` |
+| `input` | `input.key` | 通过 Shizuku shell 执行 `input keyevent`；可选 `repeat`（1–100）批量发送，能力名 `input.key.repeat`（旧 helper 未上报时 Host 逐次发送） |
 | `input` | `input.text` | 有 ADBKeyboard 时使用 `ADB_INPUT_B64` 广播支持 Unicode；否则只接受 ASCII `input text` |
+| `observe` 或 `input`（任选） | `ime.get` | 通过 Shizuku shell 解析 `dumpsys input_method` 的编辑器状态：`shown`、`editable`、`inputType`、`imeOptions`、`action`、`confirmable`、`multiline`、`view`、`ime`、`fieldId`、`fieldName` |
+| `input` | `ime.set` | 支持 `use-adb-keyboard` / `restore-adb-keyboard`；仅在 ADBKeyboard 已安装时切换并保存原 IME，用户手动改过 IME 时不覆盖 |
 | `input` | `input.wake` | 唤醒屏幕并尝试关闭非安全键盘锁；报告是否仍锁定。不会绕过安全锁屏。Host 在截图等动作前也会调用，设备允许 `observe` 或 `input` 任一会话 scope |
 | `input` | `apps.launch` / `apps.stop` | 启动或强制停止应用 |
 | `input` | `screen.wake` / `screen.sleep` / `screen.unlock` | 屏幕唤醒、休眠和非安全解锁 |
@@ -209,6 +212,12 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `shell` | `shell.exec` | 通过 `/system/bin/sh -c` 执行命令，必须显式授予 `shell` |
 
 `android_screenshot`、`android_ui`、`android_text`、`android_app` 和 `android_screen` 已接入上述 APP 操作；截图结果中的 `source` 为 `"app"`。APP 模式下的 `android_ui` 只读取当前活动窗口，节点过滤/截断规则与 adb 路径一致，但可读范围取决于目标 App 暴露的无障碍节点；无障碍服务未启用时返回明确错误，不占用 UiAutomation。APP 模式下暂时拿不到 `windowInfo`，因此截图结果的前台应用和 FLAG_SECURE 提示可能为空/false，不能据此判断界面未被保护。
+
+APP 模式下输入条与虚拟键盘的字段读取、IME 编辑状态检测和 ADBKeyboard 切换分别通过
+`ui.field`、`ime.get`、`ime.set` 走 APP 设备通道；退格、回车、光标移动和文本输入复用
+`input.key`、`input.text` 或 scrcpy 控制通道，不再调用 adb 专用的 `shell()`。helper 未
+启用无障碍、缺少上述能力或未授予对应 scope 时，read/prepare 失败会回退兼容输入并给出
+升级/授权提示，不会退回 adb 设备。
 
 ### 手机端操作提示
 
@@ -223,7 +232,8 @@ helper 会在 APP 模式下向手机用户提示 DSH 正在触发的行为，adb
   图片流由 Host 在 MJPEG 订阅建立与结束时调用 `screen.mirror` 显示/清除「DSH 图片流进行中」。
   服务暂停、解除配对或会话清理时清除所有流提醒。旧版 Host 未发送 `screen.mirror` 时，
   helper 会把 1 秒内连续 3 次及以上的 `screen.capture` 推断为图片流，并在 3 秒无截图后自动清除。
-- 回控与内部查询保持静默：`input.tap`/`input.swipe`/`input.key`/`input.text`、scrcpy
+- 回控与内部查询保持静默：`input.tap`/`input.swipe`/`input.key`/`input.text`、
+  `ui.field`/`ime.get`/`ime.set`、scrcpy
   `control` 流、自动 `input.wake`、`device.status`/`device.size`、`files.realpath`/
   `files.stat` 以及上传分块后的 `files.rename`/`files.delete` 不显示 Toast 或常驻通知。
 
@@ -332,6 +342,16 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 - 手机端操作提示已在 KB2000（Android 14 / ColorOS）的 debug 包上验证：一次性操作 Toast
   正常显示；视频流常驻通知（`dsh_activity` 渠道、`H.264 · 1080p · 15fps · 含音频，停止后
   自动消失`）与图片流常驻通知可分别在开始/停止时添加与清除。
+- APP 模式输入条与虚拟键盘链路已在 KB2000（Android 14 / ColorOS，helper 0.3.0-dev）
+  通过独立监听验证：聚焦 Chrome 地址栏后 `/android/ime` 返回 `editable:true`、
+  `action:2`、`confirmable:true`、`fieldId:"0x7f010f7e"`、`view:UrlBarApi26`；
+  `/android/field` 返回 `reader:"helper"` 并建立输入会话；`/android/input` 写入与回读
+  一致，`/android/text` 退格（含 `input.key.repeat` 批量退格）返回 `via:"app"`；
+  `/android/ime` 的 `use-adb-keyboard` 与 `restore-adb-keyboard` 分别切换并恢复原输入法。
+- 临时正式签名 release APK（`versionCode 4` / `0.3.1-temp`，证书 SHA-256
+  `3E7BA185...`，与正式发布同一签名密钥）在 PJZ110（Android 17）上原位升级验证：
+  APP 连接下启用虚拟键盘可正常触发，不再出现 adb-only 的 `Generic shell access`
+  错误，测试后 PJZ110 保持在线。
 
 - 独立 HTTPS 设备监听与 Helper 证书公钥固定已在 KB2000（Android 14 / ColorOS）验证，使用
   临时独立包名的 debug helper 与真实 `DevicePairingService` / `DeviceListenerManager` /

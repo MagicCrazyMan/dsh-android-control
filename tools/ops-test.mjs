@@ -12,7 +12,14 @@ const controller = {
   async shell(serial, command) {
     shells.push(command)
     if (command.includes('dumpsys input_method')) {
-      return 'mIsInputViewShown=true\nmInputEditorInfo: inputType=0x1 imeOptions=0x6 fieldId=0xabc\nmServedView=com.foo/Bar\nmCurMethodId=com.android.adbkeyboard/.AdbIME'
+      return [
+        'mIsInputViewShown=true',
+        'mInputEditorInfo:',
+        '  inputType=0x1 imeOptions=0x6 privateImeOptions=null',
+        '  packageName=com.foo autofillId=0 fieldId=1234 fieldName=null',
+        'mServedView=com.foo/Bar',
+        'mCurMethodId=com.android.adbkeyboard/.AdbIME',
+      ].join('\n')
     }
     return ''
   },
@@ -352,7 +359,8 @@ await assert.rejects(
 const ime = await ops['ime.get']()
 assert.equal(ime.editable, true)
 assert.equal(ime.confirmable, true)
-assert.equal(ime.fieldId, '0xabc')
+assert.equal(ime.fieldId, '0x4d2')
+assert.equal(ime.view, 'com.foo/Bar')
 
 const secure = await ops['secure.get']()
 assert.equal(secure.secure, true)

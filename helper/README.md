@@ -140,7 +140,7 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 
 如果 DSH 没有公网域名（包括桌面端），DSH 所有者可以在插件配置页开启“独立 HTTPS 设备监听”。此时在手机卡片的“APP 远程连接”区域填写 DSH 设置页显示的监听地址（`https://IP:端口`）和可选字段“服务器证书公钥指纹（64 位十六进制 SHA-256，可带冒号分隔）”。该指纹固定的是服务器叶证书的 SPKI SHA-256，与 DSH 设置页显示的“服务器证书公钥指纹（SHA-256，SPKI）”一致；留空时继续使用系统 CA 校验（适用于原有公网证书服务）。配置了指纹后，配对、状态查询、会话和 WebSocket 都要求服务器证书匹配；不匹配会在发送配对码前失败。提交前的确认对话框会显示 TLS 证书指纹、证书公钥指纹、证书主题/SAN/有效期和 DSH 主机身份指纹，必须手动勾选确认才能提交；提交后仍需 DSH 所有者核对设备公钥指纹并批准。App 不提供忽略证书错误、信任所有证书或自动信任用户安装 CA 的开关。证书同密钥续期无需改手机；更换密钥需先解除配对再重新配对并核对新指纹；运行期证书不匹配会进入配置错误并提示解除配对后重配，不会无限重试。详细安全边界与证书要求见 [docs/app-connection.md](../docs/app-connection.md)。
 
-当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树）、控制（点击、滑动、按键、文本、唤醒、应用启动/停止和屏幕控制）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树需要本机启用本 App 的无障碍服务。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
+当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树与焦点字段读取 `ui.field`）、控制（点击、滑动、按键及其 `input.key.repeat` 批量重复、文本、唤醒、应用启动/停止和屏幕控制）、IME 状态读取与切换（`ime.get` / `ime.set`）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树、焦点字段读取需要本机启用本 App 的无障碍服务。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
 
 需求 `JDK 17+`、Android SDK Platform 35 与 Build Tools 35.0.0。构建使用 Gradle Wrapper：
 
@@ -277,3 +277,9 @@ export DSH_HELPER_KEY_PASSWORD=...
   同时显示“已开启”。这与 App 内 ColorOS 低电量提醒一并注意。
 - 空字段占位符：ColorOS Settings 的 AutoCompleteTextView 会把 hint 作为 text
   暴露；helper 已比较 `hint` 并把相同内容视为空字符串，避免把占位提示填入面板。
+- APP 模式输入条/虚拟键盘链路：KB2000（Android 14 / ColorOS，debug 包 0.3.0-dev）经
+  APP 连接后，`/android/ime` 返回当前编辑器状态，`/android/field` 经 `ui.field` 返回
+  `reader:"helper"` 并读取焦点字段，`/android/input` 写入与回读、`/android/text` 退格及
+  `/android/ime` 的 ADBKeyboard 切换/恢复均通过，不再触发 adb-only 的 shell 错误。
+  临时正式签名 release APK（`0.3.1-temp` / versionCode 4）亦在 PJZ110（Android 17）
+  验证虚拟键盘可正常触发。

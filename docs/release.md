@@ -115,3 +115,39 @@ export ANDROID_HOME=/path/to/android-sdk
 ```
 
 如需本地应急正式签名构建，密钥密码只在当前受信任终端通过 `read -rsp` 注入环境变量，使用 `--no-daemon`，构建完立即 `unset`；不要写进仓库或命令历史。发布前用 `apksigner verify`、`aapt dump badging` 和 helper 单元测试确认包名、版本、签名与 `com.magiccrazyman.dsh.androidcontrol` 一致。
+
+### 临时正式签名 APK（不发布，可原地升级）
+
+需要让已使用正式签名包名的手机提前验证修复、又希望后续正式版本可直接覆盖安装时，必须
+使用与正式发布相同的签名密钥（本机为
+`/home/magiccrazyman/.secrets/dsh-android-control/helper-apk-release/keystore.p12`），
+并保持 `applicationId=com.magiccrazyman.dsh.androidcontrol`。临时包的 `versionCode`
+必须高于手机当前版本、且低于下一次正式发布的 `versionCode`（例如临时
+`versionCode 4` / `versionName '0.3.1-temp'`，正式 `0.3.1` 使用 `versionCode 5`）。
+构建时临时修改 `helper/build.gradle` 的版本行，构建完成立即恢复，不要提交版本号变更：
+
+```bash
+cp helper/build.gradle /tmp/helper.build.gradle.orig
+sed -i "s/versionCode 3/versionCode 4/; s/versionName '0.3.0'/versionName '0.3.1-temp'/" helper/build.gradle
+
+export ANDROID_HOME=/mnt/nvme1t/magiccrazyman/dsh_control_android/.android-build-tools/android-sdk
+export GRADLE_USER_HOME=/mnt/nvme1t/magiccrazyman/dsh_control_android/.android-build-tools/gradle-user-home
+export DSH_HELPER_KEYSTORE=/home/magiccrazyman/.secrets/dsh-android-control/helper-apk-release/keystore.p12
+# 用 keytool -list -keystore "$DSH_HELPER_KEYSTORE" 确认 alias
+export DSH_HELPER_KEY_ALIAS='<keystore alias>'
+read -rsp 'Keystore password: ' DSH_HELPER_KEYSTORE_PASSWORD; echo
+read -rsp 'Key password: ' DSH_HELPER_KEY_PASSWORD; echo
+export DSH_HELPER_KEYSTORE_PASSWORD DSH_HELPER_KEY_PASSWORD
+
+./helper/gradlew -p helper testDebugUnitTest assembleRelease --no-daemon --console=plain
+unset DSH_HELPER_KEYSTORE_PASSWORD DSH_HELPER_KEY_PASSWORD
+cp /tmp/helper.build.gradle.orig helper/build.gradle
+```
+
+构建后用 `.android-build-tools/buildtools-unpack/android-15/apksigner verify --print-certs`
+确认证书为 `CN=DSH Android Helper`、SHA-256 以 `3e7ba185...` 开头，并用 `aapt dump badging`
+确认包名、`versionCode 4` 与 `0.3.1-temp`。若手机连接了 adb，使用
+`adb -s <serial> install -r <apk>` 原位覆盖；否则把 APK 传到手机后通过系统安装器更新。
+原位更新不会清除现有配对、Android Keystore 设备密钥、Shizuku 授权、无障碍启用状态和
+电池优化白名单，但会杀掉 helper 进程导致 APP 连接短暂掉线，更新后重新打开 helper 并点
+“启用并连接”即可。下一次正式包只要使用同一签名密钥且 `versionCode` 更高，就能直接升级。

@@ -460,6 +460,17 @@ export class AndroidController {
     return manager.request(this.#appId(serial), method, params, options)
   }
 
+  /**
+   * @param {string} serial
+   * @param {string} capability
+   */
+  #appSupports(serial, capability) {
+    const manager = this.appDevices
+    if (!manager || !this.#isAppSerial(serial)) return false
+    const device = manager.find(this.#appId(serial))
+    return Array.isArray(device?.capabilities) && device.capabilities.includes(capability)
+  }
+
   /** @param {string} serial @param {string} command @param {{ timeoutMs?: number }} [options] */
   async shell(serial, command, options = {}) {
     this.#requireAdb(serial, 'Generic shell access through the adb path')
@@ -522,6 +533,13 @@ export class AndroidController {
     if (!this.#isAppSerial(serial)) {
       return this.shell(serial, `input keyevent ${Array.from({ length: repeat }, () => code).join(' ')}`)
     }
+    if (this.#appSupports(serial, 'input.key.repeat')) {
+      await this.#appRequest(serial, 'input.key', { keycode: code, repeat }, {
+        scopes: ['input'],
+        timeoutMs: Math.max(12_000, 12_000 + repeat * 200),
+      })
+      return
+    }
     for (let index = 0; index < repeat; index += 1) {
       await this.#appRequest(serial, 'input.key', { keycode: code }, { scopes: ['input'], timeoutMs: 12_000 })
     }
@@ -549,6 +567,57 @@ export class AndroidController {
    * @returns {Promise<{ found: boolean, text: string, masked: boolean, class: string, fieldKey: string, error?: string }>}
    */
   async focusedFieldText(serial, options = {}) {
+    if (this.#isAppSerial(serial)) {
+      if (!this.#appSupports(serial, 'ui.field')) {
+        return {
+          found: false,
+          text: '',
+          masked: false,
+          class: '',
+          fieldKey: '',
+          error: 'APP 模式读取输入框需要升级 helper APK',
+        }
+      }
+      try {
+        const result = await this.#appRequest(serial, 'ui.field', {}, {
+          scopes: ['observe'],
+          timeoutMs: 12_000,
+        })
+        const nodeClass = typeof result?.className === 'string'
+          ? result.className.replace(/^android\.widget\./, '')
+          : ''
+        if (result?.found !== true) {
+          return {
+            found: false,
+            text: '',
+            masked: result?.masked === true,
+            class: nodeClass,
+            fieldKey: typeof result?.fieldKey === 'string' ? result.fieldKey : '',
+          }
+        }
+        return {
+          found: true,
+          text: typeof result.text === 'string' ? result.text : '',
+          masked: result.masked === true,
+          class: nodeClass,
+          fieldKey: typeof result.fieldKey === 'string' ? result.fieldKey : '',
+          editable: result.editable === true,
+          selectionStart: typeof result.selectionStart === 'number' ? result.selectionStart : -1,
+          selectionEnd: typeof result.selectionEnd === 'number' ? result.selectionEnd : -1,
+          packageName: typeof result.packageName === 'string' ? result.packageName : '',
+          ...(typeof result.hint === 'string' && result.hint !== '' ? { hint: result.hint } : {}),
+        }
+      } catch (error) {
+        return {
+          found: false,
+          text: '',
+          masked: false,
+          class: '',
+          fieldKey: '',
+          error: String(error?.message ?? error),
+        }
+      }
+    }
     this.#requireAdb(serial, 'Focused-field reading')
     // Read the raw XML: the parsed UI nodes truncate text to 120 characters.
     const path = '/data/local/tmp/dsh-field.xml'
@@ -598,6 +667,61 @@ export class AndroidController {
       class: (node.class ?? '').replace(/^android\.widget\./, ''),
       fieldKey,
     }
+  }
+
+  /**
+   * Read the current IME editor state through the paired APP device.
+   * @param {string} serial
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async appImeState(serial) {
+    if (!this.#isAppSerial(serial)) throw new Error('appImeState is only used for APP devices')
+    if (!this.#appSupports(serial, 'ime.get')) {
+      throw new Error('当前 helper 版本不支持 APP 模式读取输入法状态，请升级 helper APK')
+    }
+    const result = await this.#appRequest(serial, 'ime.get', {}, {
+      // The device allows ime.get with either observe or input; the helper
+      // enforces that choice itself with requireAnyScope.
+      scopes: [],
+      timeoutMs: 15_000,
+    })
+    const intValue = value => (typeof value === 'number' && Number.isFinite(value) ? Math.trunc(value) : 0)
+    return {
+      shown: result?.shown === true,
+      editable: result?.editable === true,
+      inputType: intValue(result?.inputType),
+      imeOptions: intValue(result?.imeOptions),
+      action: intValue(result?.action),
+      confirmable: result?.confirmable === true,
+      multiline: result?.multiline === true,
+      view: typeof result?.view === 'string' ? result.view : '',
+      ime: typeof result?.ime === 'string' ? result.ime : '',
+      fieldId: typeof result?.fieldId === 'string' ? result.fieldId : '',
+      fieldName: typeof result?.fieldName === 'string' ? result.fieldName : '',
+    }
+  }
+
+  /**
+   * Switch or restore the phone IME through the paired APP device.
+   * @param {string} serial
+   * @param {'use-adb-keyboard'|'restore-adb-keyboard'} action
+   */
+  async appImeSet(serial, action) {
+    if (!this.#isAppSerial(serial)) throw new Error('appImeSet is only used for APP devices')
+    if (!this.#appSupports(serial, 'ime.set')) {
+      throw new Error('当前 helper 版本不支持 APP 模式切换输入法，请升级 helper APK')
+    }
+    if (action !== 'use-adb-keyboard' && action !== 'restore-adb-keyboard') {
+      throw new Error('invalid IME action')
+    }
+    const result = await this.#appRequest(serial, 'ime.set', { action }, {
+      scopes: ['input'],
+      timeoutMs: 20_000,
+    })
+    const output = result !== null && typeof result === 'object' ? { ...result } : {}
+    if (output.ok !== true) output.ok = true
+    if (typeof output.action !== 'string') output.action = action
+    return output
   }
 
   /**

@@ -40,17 +40,26 @@ final class ShellDeviceOperations implements DeviceOperations {
             "apps.current", "apps.launch", "apps.list", "apps.stop",
             "device.size",
             "files.list", "files.read", "files.stat", "files.write",
-            "input.key", "input.swipe", "input.tap", "input.text", "input.wake",
+            "ime.get", "ime.set",
+            "input.key", "input.key.repeat", "input.swipe", "input.tap", "input.text", "input.wake",
             "screen.brightness", "screen.capture", "screen.headless", "screen.mirror",
             "screen.restore",
             "screen.sleep", "screen.stayAwake", "screen.unlock", "screen.wake",
-            "scrcpy.h264", "shell.exec"));
+            "scrcpy.h264", "shell.exec", "ui.field"));
     private static final String STAY_ON_SETTING = "stay_on_while_plugged_in";
     private static final int STAY_ON_MASK = 7;
     private static final String ADB_KEYBOARD_PACKAGE = "com.android.adbkeyboard";
     private static final String ADB_KEYBOARD_IME = "com.android.adbkeyboard/.AdbIME";
     private static final int MAX_SCREENSHOT_BYTES = 16 * 1024 * 1024;
     private static final Pattern SCREEN_SIZE = Pattern.compile("(\\d+)x(\\d+)");
+    private static final Pattern SAFE_IME = Pattern.compile("^[A-Za-z0-9_./-]+$");
+    private static final String IME_STATE_SCRIPT =
+            "dumpsys input_method | awk '"
+            + "/^[[:space:]]*mCurMethodId=/ && !ime { print; ime=1 } "
+            + "/^[[:space:]]*mServedView=/ && !served { print; served=1 } "
+            + "/^[[:space:]]*mIsInputViewShown=/ && !shown { print; shown=1 } "
+            + "/^[[:space:]]*mInputEditorInfo:/ && !editor { editor=1; left=16 } "
+            + "editor { print; left--; if (left<=0) editor=0 }'";
     private final Context context;
     private final DeviceActivityNotifier notifier;
     private long lastUiTreeAt;
@@ -59,6 +68,8 @@ final class ShellDeviceOperations implements DeviceOperations {
     private long imeCacheAt;
     private boolean adbKeyboardInstalled;
     private String currentIme = "";
+    /** Original IME saved while the panel's virtual keyboard is open. */
+    private String imeBackup = "";
     private static Boolean hevcEncoderAvailable;
     private final Map<String, Integer> scrcpyPorts = new ConcurrentHashMap<>();
 
@@ -134,6 +145,15 @@ final class ShellDeviceOperations implements DeviceOperations {
                 lastUiTreeAt = System.currentTimeMillis();
                 notifier.toast(DeviceNoticeFormatter.uiTree());
                 return uiTree(params, operation);
+            case "ui.field":
+                operation.requireScope("observe");
+                return uiField(operation);
+            case "ime.get":
+                operation.requireAnyScope("observe", "input");
+                return imeGet(operation);
+            case "ime.set":
+                operation.requireScope("input");
+                return imeSet(params, operation);
             case "input.tap":
                 operation.requireScope("input");
                 return inputTap(params, operation);
@@ -568,6 +588,114 @@ final class ShellDeviceOperations implements DeviceOperations {
         }
     }
 
+    private JSONObject uiField(OperationContext operation) throws Exception {
+        operation.checkAlive();
+        if (!FieldAccessibilityService.isRunning()) {
+            throw new Failure("accessibility-unavailable",
+                    "APP 模式读取输入框需要先启用本 App 的无障碍服务");
+        }
+        JSONObject result;
+        try {
+            result = FieldAccessibilityService.readFocusedField();
+        } catch (Exception error) {
+            throw new Failure("field-read-failed", "读取当前焦点输入框失败");
+        }
+        operation.checkAlive();
+        if (!result.optBoolean("ok", false)) {
+            String message = result.optString("error", "");
+            throw new Failure("field-read-failed",
+                    message.isEmpty() ? "读取当前焦点输入框失败" : message);
+        }
+        return result;
+    }
+
+    private JSONObject imeGet(OperationContext operation) throws Exception {
+        operation.checkAlive();
+        ShizukuShell.Result result;
+        try {
+            result = ShizukuShell.execShell(context, IME_STATE_SCRIPT, 10_000, 32 * 1024);
+        } catch (IOException error) {
+            throw new Failure("ime-unavailable", "无法读取输入法状态");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new Failure("cancelled", "操作已取消");
+        }
+        if (result.timedOut) throw new Failure("timeout", "操作超时");
+        if (result.code != 0) throw new Failure("ime-unavailable", "无法读取输入法状态");
+        operation.checkAlive();
+        return ImeStateParser.parse(result.output);
+    }
+
+    private JSONObject imeSet(JSONObject params, OperationContext operation) throws Exception {
+        String action = params.optString("action", "");
+        if (!"use-adb-keyboard".equals(action) && !"restore-adb-keyboard".equals(action)) {
+            throw new Failure("invalid-params", "action must be use-adb-keyboard or restore-adb-keyboard");
+        }
+        operation.checkAlive();
+        String current = mustExec(
+                new String[]{"settings", "get", "secure", "default_input_method"},
+                10_000, 4 * 1024, operation).output.trim();
+        JSONObject result = new JSONObject();
+        result.put("ok", true);
+        result.put("action", action);
+        if ("use-adb-keyboard".equals(action)) {
+            ShizukuShell.Result list = execRaw(
+                    new String[]{"ime", "list", "-s"}, 10_000, 16 * 1024, operation);
+            boolean installed = list.code == 0 && list.output.contains(ADB_KEYBOARD_PACKAGE);
+            result.put("installed", installed);
+            if (!installed) {
+                result.put("changed", false);
+                result.put("current", current);
+                return result;
+            }
+            if (ADB_KEYBOARD_IME.equals(current)) {
+                result.put("changed", false);
+                result.put("already", true);
+                result.put("current", current);
+                return result;
+            }
+            if (imeBackup.isEmpty()) imeBackup = current;
+            mustExec(new String[]{"ime", "set", ADB_KEYBOARD_IME}, 10_000, 4 * 1024, operation);
+            imeCacheAt = 0;
+            sleepBriefly(180, operation);
+            String after = mustExec(
+                    new String[]{"settings", "get", "secure", "default_input_method"},
+                    10_000, 4 * 1024, operation).output.trim();
+            result.put("changed", true);
+            result.put("current", after);
+            result.put("previous", current);
+            return result;
+        }
+        if (imeBackup.isEmpty() || !SAFE_IME.matcher(imeBackup).matches()) {
+            imeBackup = "";
+            result.put("restored", false);
+            result.put("current", current);
+            result.put("reason", "no saved IME");
+            return result;
+        }
+        if (!ADB_KEYBOARD_IME.equals(current)) {
+            // The user changed the IME manually while the keyboard was open;
+            // never overwrite their choice.
+            imeBackup = "";
+            result.put("restored", false);
+            result.put("current", current);
+            result.put("reason", "IME changed externally");
+            return result;
+        }
+        String backup = imeBackup;
+        mustExec(new String[]{"ime", "set", backup}, 10_000, 4 * 1024, operation);
+        imeBackup = "";
+        imeCacheAt = 0;
+        sleepBriefly(180, operation);
+        String after = mustExec(
+                new String[]{"settings", "get", "secure", "default_input_method"},
+                10_000, 4 * 1024, operation).output.trim();
+        result.put("restored", true);
+        result.put("current", after);
+        result.put("previous", ADB_KEYBOARD_IME);
+        return result;
+    }
+
     private JSONObject appsCurrent(OperationContext operation) throws Exception {
         operation.checkAlive();
         ShizukuShell.Result result = runShellRaw(
@@ -641,8 +769,15 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     private JSONObject inputKey(JSONObject params, OperationContext operation) throws Exception {
         int keycode = requireInt(params, "keycode", 0, 10_000);
+        int repeat = params.has("repeat") ? requireInt(params, "repeat", 1, 100) : 1;
         operation.checkAlive();
-        run(new String[]{"input", "keyevent", Integer.toString(keycode)}, 10_000, operation);
+        String[] argv = new String[2 + repeat];
+        argv[0] = "input";
+        argv[1] = "keyevent";
+        for (int index = 0; index < repeat; index += 1) {
+            argv[2 + index] = Integer.toString(keycode);
+        }
+        run(argv, 10_000 + repeat * 150, operation);
         return new JSONObject();
     }
 
