@@ -53,6 +53,7 @@ node tools/validate.mjs     # 15 个工具的 schema/定义校验
 node tools/window-info-test.mjs # 单次 dumpsys window 的前台窗口/FLAG_SECURE 解析测试
 node tools/buffer-test.mjs  # 视频帧缓冲、TTL 与缓冲/回退截图路径测试（假流，离线）
 node tools/executables-test.mjs # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg，离线）
+node tools/device-listener-test.mjs # 独立 HTTPS 设备监听、证书校验、请求栅栏与所有者路由测试（需 openssl，离线绑定回环）
 node tools/caption-inset-test.mjs # Windows 标题栏内缩下的浮动几何离线测试
 node tools/notice-test.mjs  # 消息文案精简、镜像画面内消息与灵动岛接线离线测试
 node tools/panel-size-test.mjs # 面板面积尺寸、拖拽投影、持久化与旧缩放迁移离线测试

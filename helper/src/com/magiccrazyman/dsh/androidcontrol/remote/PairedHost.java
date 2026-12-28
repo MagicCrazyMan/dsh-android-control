@@ -14,15 +14,24 @@ public final class PairedHost {
     public final List<String> localScopes;
     public final String deviceName;
     public final long pairedAt;
+    /** Optional leaf-SPKI SHA-256 pin for a self-signed/private listener. */
+    public final String tlsSpkiSha256;
 
     public PairedHost(String origin, HostInfo host, List<String> hostScopes,
                       List<String> localScopes, String deviceName, long pairedAt) {
+        this(origin, host, hostScopes, localScopes, deviceName, pairedAt, null);
+    }
+
+    public PairedHost(String origin, HostInfo host, List<String> hostScopes,
+                      List<String> localScopes, String deviceName, long pairedAt,
+                      String tlsSpkiSha256) {
         this.origin = origin;
         this.host = host;
         this.hostScopes = DeviceProtocol.normalizeScopes(hostScopes, false);
         this.localScopes = DeviceProtocol.normalizeScopes(localScopes, false);
         this.deviceName = deviceName;
         this.pairedAt = pairedAt;
+        this.tlsSpkiSha256 = ServerCertificatePin.normalize(tlsSpkiSha256);
         if (!this.hostScopes.containsAll(this.localScopes)) {
             throw new IllegalArgumentException("local scopes exceed the Host grant");
         }
@@ -36,6 +45,7 @@ public final class PairedHost {
         object.put("localScopes", new JSONArray(localScopes));
         object.put("deviceName", deviceName);
         object.put("pairedAt", pairedAt);
+        if (tlsSpkiSha256 != null) object.put("tlsSpkiSha256", tlsSpkiSha256);
         return object;
     }
 
@@ -46,8 +56,19 @@ public final class PairedHost {
         List<String> localScopes = PendingPairing.parseScopes(object.getJSONArray("localScopes"));
         String deviceName = object.getString("deviceName");
         long pairedAt = object.getLong("pairedAt");
+        String tlsPin = null;
+        if (object.has("tlsSpkiSha256") && !object.isNull("tlsSpkiSha256")) {
+            Object raw = object.opt("tlsSpkiSha256");
+            if (!(raw instanceof String)) throw new JSONException("tls pin is invalid");
+            try {
+                tlsPin = ServerCertificatePin.normalize((String) raw);
+            } catch (IllegalArgumentException error) {
+                throw new JSONException("tls pin is invalid");
+            }
+            if (tlsPin == null) throw new JSONException("tls pin is invalid");
+        }
         try {
-            return new PairedHost(origin, host, hostScopes, localScopes, deviceName, pairedAt);
+            return new PairedHost(origin, host, hostScopes, localScopes, deviceName, pairedAt, tlsPin);
         } catch (IllegalArgumentException error) {
             throw new JSONException("pairing scopes are inconsistent");
         }

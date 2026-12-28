@@ -2354,7 +2354,9 @@ window.__ModuleLoader__.load({
         decide: "/android/app/pairing/decide",
         devices: "/android/app/devices",
         updateDevice: "/android/app/devices/update",
-        revokeDevice: "/android/app/devices/revoke"
+        revokeDevice: "/android/app/devices/revoke",
+        listenerStatus: "/android/app/listener",
+        listenerReload: "/android/app/listener/reload"
       });
       var APP_DEVICE_PATHS = Object.freeze({
         host: "/android/device/host",
@@ -2364,6 +2366,214 @@ window.__ModuleLoader__.load({
         session: "/android/device/session",
         ws: "/android/device/ws"
       });
+
+      // src/client/settings/listenerStatus.js
+      async function requestListenerJson(path, options = {}) {
+        let response;
+        try {
+          response = await fetch(path, {
+            method: options.method ?? "GET",
+            credentials: "same-origin",
+            headers: options.body === void 0 ? {} : { "content-type": "application/json" },
+            body: options.body === void 0 ? void 0 : JSON.stringify(options.body)
+          });
+        } catch {
+          throw new Error("网络请求失败，请确认 DSH 仍在运行");
+        }
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+        }
+        if (!response.ok || payload?.ok === false) {
+          const error = new Error(payload?.error?.message ?? `请求失败（HTTP ${response.status}）`);
+          error.code = payload?.error?.code ?? null;
+          throw error;
+        }
+        return payload ?? { ok: true };
+      }
+      function fetchListenerStatus() {
+        return requestListenerJson(APP_OWNER_PATHS.listenerStatus);
+      }
+      function reloadListener() {
+        return requestListenerJson(APP_OWNER_PATHS.listenerReload, { method: "POST", body: {} });
+      }
+      function listenerStateLabel(state) {
+        switch (state) {
+          case "listening":
+            return "监听中";
+          case "pending":
+            return "正在启动";
+          case "error":
+            return "启动失败";
+          case "stopped":
+            return "已停止";
+          default:
+            return state ?? "未知";
+        }
+      }
+      function formatFingerprintDisplay(value) {
+        if (typeof value !== "string" || value === "") return "—";
+        return value.toLowerCase();
+      }
+
+      // src/client/settings/ListenerStatusCard.js
+      function formatDate(value) {
+        if (typeof value !== "string" || value === "") return "—";
+        const time = Date.parse(value);
+        if (!Number.isFinite(time)) return value;
+        try {
+          return new Date(time).toLocaleString("zh-CN", {
+            year: "numeric",
+            month: "2-digit",
+            day: "2-digit",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: false
+          });
+        } catch {
+          return new Date(time).toISOString();
+        }
+      }
+      function CopyButton({ value, label }) {
+        const [state, setState] = import_react.default.useState("idle");
+        const copy = async () => {
+          try {
+            if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
+            await navigator.clipboard.writeText(value);
+            setState("copied");
+          } catch {
+            setState("error");
+          }
+        };
+        return h("button", {
+          type: "button",
+          className: "dsh-ac-button",
+          disabled: typeof value !== "string" || value === "",
+          "aria-label": label,
+          onClick: copy
+        }, state === "copied" ? "已复制" : state === "error" ? "复制失败" : "复制");
+      }
+      function FingerprintRow({ label, value, hint, copyLabel }) {
+        return h("div", { className: "dsh-ac-fingerprint" }, [
+          h("div", { key: "label", className: "dsh-ac-field-label" }, label),
+          value ? h("div", { key: "value", style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" } }, [
+            h("code", { key: "code", style: { wordBreak: "break-all" } }, formatFingerprintDisplay(value)),
+            h(CopyButton, { key: "copy", value, label: copyLabel })
+          ]) : h("span", { key: "missing", className: "dsh-ac-muted" }, "—"),
+          hint ? h("div", { key: "hint", className: "dsh-ac-hint" }, hint) : null
+        ]);
+      }
+      function ListenerStatusCard() {
+        const [status, setStatus] = import_react.default.useState(null);
+        const [error, setError] = import_react.default.useState("");
+        const [busy, setBusy] = import_react.default.useState(false);
+        const alive = import_react.default.useRef(false);
+        const apply = import_react.default.useCallback((data) => {
+          if (!alive.current) return;
+          setStatus(data);
+          setError("");
+        }, []);
+        const load = import_react.default.useCallback(async () => {
+          try {
+            apply(await fetchListenerStatus());
+          } catch (failure) {
+            if (alive.current) setError(failure.message);
+          }
+        }, [apply]);
+        const reload = async () => {
+          if (busy) return;
+          setBusy(true);
+          try {
+            apply(await reloadListener());
+          } catch (failure) {
+            if (alive.current) setError(failure.message);
+          } finally {
+            if (alive.current) setBusy(false);
+          }
+        };
+        import_react.default.useEffect(() => {
+          alive.current = true;
+          void load();
+          return () => {
+            alive.current = false;
+          };
+        }, [load]);
+        const certificate = status?.certificate ?? null;
+        const listeners = Array.isArray(status?.listeners) ? status.listeners : [];
+        const errors = Array.isArray(status?.errors) ? status.errors : [];
+        const days = typeof certificate?.daysRemaining === "number" ? certificate.daysRemaining : null;
+        const sanText = certificate === null ? "" : [...certificate.ips ?? [], ...certificate.dnsNames ?? []].join("、") || "—";
+        return h("div", { className: "dsh-ac-pair-block", "aria-label": "独立 HTTPS 设备监听状态" }, [
+          h("div", { key: "head", className: "dsh-ac-section-head" }, [
+            h("h3", { key: "title", className: "dsh-ac-section-title" }, "独立 HTTPS 设备监听"),
+            h("div", { key: "buttons", className: "dsh-ac-button-row" }, [
+              h("button", {
+                key: "refresh",
+                type: "button",
+                className: "dsh-ac-button",
+                disabled: busy,
+                onClick: () => {
+                  setBusy(true);
+                  void load().finally(() => {
+                    if (alive.current) setBusy(false);
+                  });
+                }
+              }, "刷新状态"),
+              h("button", {
+                key: "reload",
+                type: "button",
+                className: "dsh-ac-button",
+                disabled: busy || status === null || status.enabled !== true,
+                onClick: reload
+              }, busy ? "正在处理…" : "重新加载证书/重试监听")
+            ])
+          ]),
+          error === "" ? null : h("div", { key: "error", className: "dsh-ac-banner is-error", role: "alert" }, error),
+          status === null ? h("p", { key: "loading", className: "dsh-ac-muted" }, "正在读取监听状态…") : status.enabled !== true ? h("p", { key: "disabled", className: "dsh-ac-muted dsh-ac-small" }, "独立监听已关闭（默认）。请在插件配置页的“独立设备监听设置”中启用，并配置监听地址、证书和私钥路径。") : [
+            errors.length === 0 ? null : h("div", { key: "config-errors", className: "dsh-ac-banner is-error", role: "alert" }, [
+              h("div", { key: "title", className: "dsh-ac-field-label" }, "监听配置错误"),
+              ...errors.map((item, index) => h("div", { key: `error-${index}` }, `${item.code ? `[${item.code}] ` : ""}${item.message ?? ""}`))
+            ]),
+            listeners.length === 0 ? h("p", { key: "none", className: "dsh-ac-muted dsh-ac-small" }, "已启用监听，但当前没有正在运行的监听器，请检查上方的配置错误。") : h("div", { key: "listeners", style: { display: "grid", gap: "8px", marginTop: "8px" } }, listeners.map((listener) => h("div", {
+              key: `${listener.address}:${listener.port}`,
+              className: "dsh-ac-kv-row",
+              style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }
+            }, [
+              h("span", { key: "state", className: "dsh-ac-field-label", style: { marginBottom: 0 } }, listenerStateLabel(listener.state)),
+              h("code", { key: "url", style: { wordBreak: "break-all" } }, listener.url ?? `${listener.address}:${listener.port}`),
+              h(CopyButton, { key: "copy", value: listener.url ?? "", label: "复制监听地址" }),
+              listener.retryScheduled === true ? h("span", { key: "retry", className: "dsh-ac-hint" }, "等待重试绑定") : null,
+              typeof listener.error === "string" && listener.error !== "" ? h("span", { key: "error", className: "dsh-ac-hint", role: "alert" }, `错误：${listener.error}${listener.code ? ` (${listener.code})` : ""}`) : null
+            ]))),
+            certificate === null ? h("p", { key: "cert-none", className: "dsh-ac-muted dsh-ac-small" }, "尚未加载有效的 TLS 证书。") : h("div", { key: "certificate", style: { display: "grid", gap: "10px", marginTop: "12px" } }, [
+              h("div", { key: "cert-title", className: "dsh-ac-field-label" }, "TLS 证书"),
+              h("dl", { key: "cert-details", className: "dsh-ac-dl" }, [
+                h("div", { key: "subject" }, [h("dt", { key: "dt" }, "主题"), h("dd", { key: "dd" }, [h("code", { key: "code" }, certificate.subject ?? "—")])]),
+                h("div", { key: "san" }, [h("dt", { key: "dt" }, "SAN"), h("dd", { key: "dd" }, [h("code", { key: "code" }, sanText)])]),
+                h("div", { key: "validity" }, [h("dt", { key: "dt" }, "有效期"), h("dd", { key: "dd" }, `${formatDate(certificate.validFrom)} → ${formatDate(certificate.validTo)}`)]),
+                h("div", { key: "remaining" }, [h("dt", { key: "dt" }, "剩余天数"), h("dd", { key: "dd" }, days === null ? "—" : days < 0 ? "已过期" : `${days} 天`)])
+              ]),
+              days !== null && days <= 30 ? h("div", { key: "expiry-warning", className: "dsh-ac-banner is-error", role: "status" }, days < 0 ? "证书已过期：请更新证书文件后点击“重新加载证书/重试监听”，并在手机上核对/更新指纹。" : `证书将在 ${days} 天内过期，请提前续期并重新加载。手机端固定的是证书公钥指纹，同密钥续期无需重新配对。`) : null,
+              h(FingerprintRow, {
+                key: "cert-fingerprint",
+                label: "TLS 证书指纹（SHA-256，DER）",
+                value: certificate.sha256,
+                hint: "用于与 openssl x509 -noout -fingerprint -sha256 的结果人工核对。",
+                copyLabel: "复制证书指纹"
+              }),
+              h(FingerprintRow, {
+                key: "spki-fingerprint",
+                label: "服务器证书公钥指纹（SHA-256，SPKI）",
+                value: certificate.spkiSha256,
+                hint: "在手机 Helper APK 的“服务器证书公钥指纹（可选）”中填写此值。它只用于自签/私有证书的 TLS 固定，不会替代 DSH 主机身份指纹核对。",
+                copyLabel: "复制证书公钥指纹"
+              })
+            ]),
+            h("p", { key: "security-note", className: "dsh-ac-muted dsh-ac-small" }, "该监听器只提供 App 设备配对与会话接口，不提供 DSH 页面或所有者接口；关闭 Basic Auth 的反向代理外层后，请只绑定到局域网、Tailscale 或 VPN 等可信地址，并自行保管证书私钥（POSIX 权限 0600）。请通过可信渠道把证书公钥指纹交给手机，并在手机上核对后再确认配对。")
+          ]
+        ]);
+      }
 
       // src/client/pairing/DevicePairingSettings.js
       var SCOPES = [
@@ -2707,6 +2917,7 @@ window.__ModuleLoader__.load({
           ]),
           error === "" ? null : h("div", { key: "error", className: "dsh-ac-banner is-error", role: "alert" }, error),
           notice === "" ? null : h("div", { key: "notice", className: "dsh-ac-banner is-success", role: "status" }, notice),
+          h(ListenerStatusCard, { key: "listener-status" }),
           h("div", { key: "invite", className: "dsh-ac-pair-block" }, [
             h("div", { key: "head", className: "dsh-ac-section-head" }, [
               h("h3", { key: "title", className: "dsh-ac-section-title" }, "1. 生成配对邀请"),
@@ -2745,7 +2956,7 @@ window.__ModuleLoader__.load({
                 h("div", { key: "scopes" }, [h("dt", { key: "dt" }, "允许的能力"), h("dd", { key: "dd" }, scopeText(invite.allowedScopes ?? []))]),
                 h("div", { key: "expires" }, [h("dt", { key: "dt" }, "过期时间"), h("dd", { key: "dd" }, formatTime(invite.expiresAt))])
               ]),
-              h("p", { key: "help", className: "dsh-ac-muted dsh-ac-small" }, "在手机 helper App 中填写上面的 DSH 地址和配对码，核对主机指纹与能力范围后提交。若通过反向代理或桌面端打开本页，手机端需填写实际能访问的 HTTPS 地址。"),
+              h("p", { key: "help", className: "dsh-ac-muted dsh-ac-small" }, "在手机 helper App 中填写上面的 DSH 地址和配对码，核对主机指纹与能力范围后提交。若通过反向代理或桌面端打开本页，手机端需填写实际能访问的 HTTPS 地址；若使用上方“独立 HTTPS 设备监听”，请填写监听地址，并在 Helper 中填写对应的“服务器证书公钥指纹（SHA-256，SPKI）”。"),
               h("div", { key: "actions", className: "dsh-ac-button-row" }, [
                 h("button", {
                   key: "cancel",
@@ -9675,29 +9886,167 @@ window.__ModuleLoader__.load({
       // src/client/settings/AndroidPluginSettings.js
       var ADB_FIELD = "adbPath";
       var FFMPEG_FIELD = "ffmpegPath";
+      var LISTENER_ENABLED_FIELD = "listenerEnabled";
+      var LISTENERS_FIELD = "listeners";
+      var CERT_PATH_FIELD = "tlsCertPath";
+      var KEY_PATH_FIELD = "tlsKeyPath";
+      var MAX_LISTENERS = 16;
+      var nextRowKey = 1;
+      function makeRow(address = "", port = "8443") {
+        return { key: `listener-row-${nextRowKey++}`, address, port: String(port ?? "") };
+      }
+      function rowsFromServer(listeners) {
+        if (!Array.isArray(listeners)) return [];
+        return listeners.map((item) => makeRow(
+          typeof item?.address === "string" ? item.address : "",
+          item?.port ?? "8443"
+        ));
+      }
       function serverValues(state) {
         const value = state !== null && typeof state === "object" && state.status === "ready" && state.value !== null && typeof state.value === "object" ? state.value : {};
+        const listeners = Array.isArray(value[LISTENERS_FIELD]) ? value[LISTENERS_FIELD].map((item) => ({
+          address: typeof item?.address === "string" ? item.address : "",
+          port: item?.port === void 0 ? "" : String(item.port)
+        })) : [];
         return {
           adbPath: typeof value[ADB_FIELD] === "string" ? value[ADB_FIELD] : "",
-          ffmpegPath: typeof value[FFMPEG_FIELD] === "string" ? value[FFMPEG_FIELD] : ""
+          ffmpegPath: typeof value[FFMPEG_FIELD] === "string" ? value[FFMPEG_FIELD] : "",
+          listenerEnabled: value[LISTENER_ENABLED_FIELD] === true,
+          listeners,
+          tlsCertPath: typeof value[CERT_PATH_FIELD] === "string" ? value[CERT_PATH_FIELD] : "",
+          tlsKeyPath: typeof value[KEY_PATH_FIELD] === "string" ? value[KEY_PATH_FIELD] : ""
         };
+      }
+      function draftFromServer(server) {
+        return {
+          adbPath: server.adbPath,
+          ffmpegPath: server.ffmpegPath,
+          listenerEnabled: server.listenerEnabled,
+          listeners: rowsFromServer(server.listeners),
+          tlsCertPath: server.tlsCertPath,
+          tlsKeyPath: server.tlsKeyPath
+        };
+      }
+      function serverSignature(state, server) {
+        return JSON.stringify({
+          revision: state?.revision ?? "",
+          adbPath: server.adbPath,
+          ffmpegPath: server.ffmpegPath,
+          listenerEnabled: server.listenerEnabled,
+          listeners: server.listeners,
+          tlsCertPath: server.tlsCertPath,
+          tlsKeyPath: server.tlsKeyPath
+        });
+      }
+      function isLikelyIpLiteral(address) {
+        const value = address.startsWith("[") && address.endsWith("]") ? address.slice(1, -1) : address;
+        const ipv4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(value);
+        if (ipv4) return { ok: true, value, family: 4 };
+        if (!value.includes(":") || !/^[0-9a-fA-F:]+$/.test(value) || value.split("::").length > 2) {
+          return { ok: false };
+        }
+        try {
+          const hostname = new URL(`http://[${value}]/`).hostname;
+          if (!hostname.startsWith("[") || !hostname.endsWith("]")) return { ok: false };
+          return { ok: true, value: hostname.slice(1, -1), family: 6 };
+        } catch {
+          return { ok: false };
+        }
+      }
+      function isUnspecifiedAddress(value, family) {
+        if (family === 4) return value === "0.0.0.0";
+        return value === "::";
+      }
+      function isUnsupportedIpv6(value) {
+        return value.startsWith("::ffff:") || /^fe[89ab][0-9a-f]:/i.test(value);
+      }
+      function isAbsolutePath(value) {
+        return value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\\\");
+      }
+      function validateDraft(draft) {
+        const errors = [];
+        if (draft.listeners.length > MAX_LISTENERS) errors.push(`最多配置 ${MAX_LISTENERS} 个监听地址`);
+        const seen = /* @__PURE__ */ new Set();
+        for (let index = 0; index < draft.listeners.length; index += 1) {
+          const row = draft.listeners[index];
+          const address = row.address.trim();
+          const portText = String(row.port).trim();
+          if (address === "") {
+            errors.push(`第 ${index + 1} 个监听地址不能为空`);
+            continue;
+          }
+          if (address.includes("/") || address.includes("%") || /\s/.test(address)) {
+            errors.push(`第 ${index + 1} 个地址必须是 IPv4 或 IPv6 字面量`);
+            continue;
+          }
+          const parsed = isLikelyIpLiteral(address);
+          if (!parsed.ok) {
+            errors.push(`第 ${index + 1} 个地址必须是 IPv4 或 IPv6 字面量，不能是主机名`);
+            continue;
+          }
+          if (isUnspecifiedAddress(parsed.value, parsed.family)) {
+            errors.push(`第 ${index + 1} 个地址不能是 0.0.0.0 或 ::；请填写明确网卡地址`);
+            continue;
+          }
+          if (parsed.family === 6 && isUnsupportedIpv6(parsed.value)) {
+            errors.push(`第 ${index + 1} 个地址不能是 IPv4 映射 IPv6 或链路本地 IPv6 地址`);
+            continue;
+          }
+          if (!/^\d+$/.test(portText)) {
+            errors.push(`第 ${index + 1} 个端口必须是 1–65535 的整数`);
+            continue;
+          }
+          const port = Number(portText);
+          if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            errors.push(`第 ${index + 1} 个端口必须是 1–65535 的整数`);
+            continue;
+          }
+          const dedupeKey = `${parsed.value}|${port}`;
+          if (seen.has(dedupeKey)) {
+            errors.push(`存在重复的监听地址和端口：${address}:${port}`);
+            continue;
+          }
+          seen.add(dedupeKey);
+        }
+        if (draft.listenerEnabled) {
+          if (draft.listeners.length === 0) errors.push("开启独立监听至少需要一个监听地址");
+          if (draft.tlsCertPath.trim() === "") errors.push("开启独立监听需要填写 TLS 证书路径");
+          else if (!isAbsolutePath(draft.tlsCertPath.trim())) errors.push("TLS 证书路径必须是绝对路径");
+          if (draft.tlsKeyPath.trim() === "") errors.push("开启独立监听需要填写 TLS 私钥路径");
+          else if (!isAbsolutePath(draft.tlsKeyPath.trim())) errors.push("TLS 私钥路径必须是绝对路径");
+        }
+        return errors;
       }
       function AndroidPluginSettings(props) {
         const form = props.form;
         const state = form?.state;
         const server = serverValues(state);
-        const serverKey = `${state?.revision ?? ""}|${server.adbPath}\0${server.ffmpegPath}`;
-        const [draft, setDraft] = import_react.default.useState(server);
+        const serverKey = serverSignature(state, server);
+        const [draft, setDraft] = import_react.default.useState(() => draftFromServer(server));
         const [saving, setSaving] = import_react.default.useState(false);
         const [message, setMessage] = import_react.default.useState(null);
+        const [hostAddresses, setHostAddresses] = import_react.default.useState([]);
+        const [statusNonce, setStatusNonce] = import_react.default.useState(0);
         const syncedKey = import_react.default.useRef(serverKey);
         import_react.default.useEffect(() => {
           if (syncedKey.current === serverKey) return;
           syncedKey.current = serverKey;
-          setDraft(server);
+          setDraft(draftFromServer(server));
         }, [serverKey]);
+        import_react.default.useEffect(() => {
+          let cancelled = false;
+          fetchListenerStatus().then((status2) => {
+            if (cancelled) return;
+            setHostAddresses(Array.isArray(status2?.hostAddresses) ? status2.hostAddresses : []);
+          }).catch(() => {
+            if (!cancelled) setHostAddresses([]);
+          });
+          return () => {
+            cancelled = true;
+          };
+        }, [statusNonce]);
         if (props.view === "summary") {
-          return "自定义 adb 与 ffmpeg 路径（留空时使用环境变量）";
+          return "自定义 adb/ffmpeg 路径与独立 HTTPS 设备监听";
         }
         if (!form) {
           return h("section", {
@@ -9714,29 +10063,91 @@ window.__ModuleLoader__.load({
         const disabled = saving || !writable || status !== "ready";
         const trimmedAdb = draft.adbPath.trim();
         const trimmedFfmpeg = draft.ffmpegPath.trim();
-        const dirty = trimmedAdb !== server.adbPath || trimmedFfmpeg !== server.ffmpegPath;
+        const trimmedCert = draft.tlsCertPath.trim();
+        const trimmedKey = draft.tlsKeyPath.trim();
+        const draftListeners = draft.listeners.map((row) => ({
+          address: row.address.trim(),
+          port: String(row.port).trim()
+        }));
+        const listenersDirty = draftListeners.length !== server.listeners.length || draftListeners.some((row, index) => row.address !== server.listeners[index].address || row.port !== server.listeners[index].port);
+        const dirty = trimmedAdb !== server.adbPath || trimmedFfmpeg !== server.ffmpegPath || draft.listenerEnabled !== server.listenerEnabled || listenersDirty || trimmedCert !== server.tlsCertPath || trimmedKey !== server.tlsKeyPath;
+        const validationErrors = validateDraft(draft);
+        const canSave = !disabled && dirty && validationErrors.length === 0;
         const statusText = status === "loading" ? "正在读取插件配置…" : status === "unavailable" ? "插件配置当前不可用。请确认插件已启用并重载后刷新本页。" : !writable ? "当前配置为只读，无法保存。" : "";
         const update = (field) => (event) => {
           const value = event.currentTarget.value;
           setDraft((previous) => ({ ...previous, [field]: value }));
           setMessage(null);
         };
+        const updateListener = (key, field) => (event) => {
+          const value = event.currentTarget.value;
+          setDraft((previous) => ({
+            ...previous,
+            listeners: previous.listeners.map((row) => row.key === key ? { ...row, [field]: value } : row)
+          }));
+          setMessage(null);
+        };
+        const addListener = (address = "", port = "8443") => {
+          setDraft((previous) => {
+            if (previous.listeners.length >= MAX_LISTENERS) return previous;
+            const blankIndex = previous.listeners.findIndex((row) => row.address.trim() === "" && address !== "");
+            if (blankIndex >= 0) {
+              const nextRows = previous.listeners.slice();
+              nextRows[blankIndex] = { ...nextRows[blankIndex], address, port: nextRows[blankIndex].port.trim() === "" ? port : nextRows[blankIndex].port };
+              return { ...previous, listeners: nextRows };
+            }
+            if (address !== "" && previous.listeners.some((row) => row.address.trim() === address)) return previous;
+            return { ...previous, listeners: [...previous.listeners, makeRow(address, port)] };
+          });
+          setMessage(null);
+        };
+        const removeListener = (key) => {
+          setDraft((previous) => ({ ...previous, listeners: previous.listeners.filter((row) => row.key !== key) }));
+          setMessage(null);
+        };
         const discard = () => {
-          setDraft(server);
+          setDraft(draftFromServer(server));
           setMessage(null);
         };
         const save = async () => {
-          if (disabled || !dirty) return;
+          if (!canSave) return;
           const ops = [];
           if (trimmedAdb !== server.adbPath) ops.push({ op: "set", path: [ADB_FIELD], value: trimmedAdb });
           if (trimmedFfmpeg !== server.ffmpegPath) ops.push({ op: "set", path: [FFMPEG_FIELD], value: trimmedFfmpeg });
+          if (draft.listenerEnabled !== server.listenerEnabled) {
+            ops.push({ op: "set", path: [LISTENER_ENABLED_FIELD], value: draft.listenerEnabled });
+          }
+          if (listenersDirty) {
+            ops.push({
+              op: "set",
+              path: [LISTENERS_FIELD],
+              value: draft.listeners.map((row) => ({
+                address: row.address.trim(),
+                port: Number(String(row.port).trim())
+              }))
+            });
+          }
+          if (trimmedCert !== server.tlsCertPath) ops.push({ op: "set", path: [CERT_PATH_FIELD], value: trimmedCert });
+          if (trimmedKey !== server.tlsKeyPath) ops.push({ op: "set", path: [KEY_PATH_FIELD], value: trimmedKey });
           setSaving(true);
           setMessage(null);
           try {
             const accepted = await form.mutate(ops, state?.revision);
             if (accepted) {
-              setDraft({ adbPath: trimmedAdb, ffmpegPath: trimmedFfmpeg });
-              setMessage({ tone: "success", text: "已保存。留空的路径会回退到环境变量。" });
+              setDraft({
+                adbPath: trimmedAdb,
+                ffmpegPath: trimmedFfmpeg,
+                listenerEnabled: draft.listenerEnabled,
+                listeners: draft.listeners.map((row) => ({
+                  ...row,
+                  address: row.address.trim(),
+                  port: String(Number(String(row.port).trim()))
+                })),
+                tlsCertPath: trimmedCert,
+                tlsKeyPath: trimmedKey
+              });
+              setStatusNonce((value) => value + 1);
+              setMessage({ tone: "success", text: "已保存。留空的路径会回退到环境变量；监听配置由宿主校验并即时应用，结果见下方状态。" });
             } else {
               setMessage({ tone: "error", text: "保存失败：配置未被接受或已被其他窗口修改，已重新读取。" });
             }
@@ -9748,14 +10159,14 @@ window.__ModuleLoader__.load({
         };
         return h("section", {
           className: "dsh-android-ui dsh-ac-pairing dsh-ac-plugin-config",
-          "aria-label": "Android 插件路径设置"
+          "aria-label": "Android 插件设置"
         }, [
           h("header", { key: "header", className: "dsh-ac-pair-header" }, [
-            h("h2", { key: "title", className: "dsh-ac-pair-title" }, "可执行文件路径"),
+            h("h2", { key: "title", className: "dsh-ac-pair-title" }, "Android 插件设置"),
             h(
               "p",
               { key: "intro", className: "dsh-ac-muted" },
-              "自定义 adb 与 ffmpeg 的可执行文件路径。留空时使用运行 DSH Host 进程的环境变量 DSH_ANDROID_ADB / DSH_FFMPEG；环境变量也未设置时使用 PATH 中的 adb / ffmpeg。保存后立即生效。"
+              "配置 adb/ffmpeg 路径，以及可选的独立 HTTPS 设备监听。独立监听只提供 App 配对与会话接口，不影响现有公网反向代理接入。"
             )
           ]),
           statusText === "" ? null : h("div", {
@@ -9768,8 +10179,19 @@ window.__ModuleLoader__.load({
             className: `dsh-ac-banner is-${message.tone}`,
             role: message.tone === "error" ? "alert" : "status"
           }, message.text),
-          h("div", { key: "form", className: "dsh-ac-pair-block" }, [
-            h("label", { key: "adb", className: "dsh-ac-input-wrap" }, [
+          dirty && validationErrors.length > 0 ? h("div", {
+            key: "validation",
+            className: "dsh-ac-banner is-error",
+            role: "alert"
+          }, validationErrors.map((error, index) => h("div", { key: `error-${index}` }, error))) : null,
+          h("div", { key: "executables", className: "dsh-ac-pair-block" }, [
+            h("h3", { key: "title", className: "dsh-ac-section-title" }, "可执行文件路径"),
+            h(
+              "p",
+              { key: "hint", className: "dsh-ac-muted dsh-ac-small" },
+              "留空时使用运行 DSH Host 进程的环境变量 DSH_ANDROID_ADB / DSH_FFMPEG；环境变量也未设置时使用 PATH 中的 adb / ffmpeg。"
+            ),
+            h("label", { key: "adb", className: "dsh-ac-input-wrap", style: { marginTop: "10px" } }, [
               h("span", { key: "label", className: "dsh-ac-field-label" }, "adb 路径"),
               h("input", {
                 key: "input",
@@ -9788,7 +10210,7 @@ window.__ModuleLoader__.load({
                 "例如 /usr/bin/adb。留空时回退到环境变量 DSH_ANDROID_ADB，再回退到 PATH 中的 adb。"
               )
             ]),
-            h("label", { key: "ffmpeg", className: "dsh-ac-input-wrap" }, [
+            h("label", { key: "ffmpeg", className: "dsh-ac-input-wrap", style: { marginTop: "10px" } }, [
               h("span", { key: "label", className: "dsh-ac-field-label" }, "ffmpeg 路径"),
               h("input", {
                 key: "input",
@@ -9806,12 +10228,138 @@ window.__ModuleLoader__.load({
                 { key: "hint", className: "dsh-ac-hint dsh-ac-field-hint" },
                 "例如 /usr/bin/ffmpeg。留空时回退到环境变量 DSH_FFMPEG，再回退到 PATH 中的 ffmpeg。"
               )
+            ])
+          ]),
+          h("div", { key: "listener-settings", className: "dsh-ac-pair-block" }, [
+            h("div", { key: "head", className: "dsh-ac-section-head" }, [
+              h("h3", { key: "title", className: "dsh-ac-section-title" }, "独立设备监听设置"),
+              h("span", { key: "hint", className: "dsh-ac-muted dsh-ac-small" }, "默认关闭 · 仅 HTTPS")
             ]),
+            h("label", { key: "toggle", style: { display: "flex", alignItems: "flex-start", gap: "8px", marginTop: "8px", cursor: disabled ? "default" : "pointer" } }, [
+              h("input", {
+                key: "checkbox",
+                type: "checkbox",
+                checked: draft.listenerEnabled,
+                disabled,
+                onChange: (event) => {
+                  const checked = event.currentTarget.checked;
+                  setDraft((previous) => ({ ...previous, listenerEnabled: checked }));
+                  setMessage(null);
+                }
+              }),
+              h("span", { key: "label", className: "dsh-ac-field-label", style: { marginBottom: 0 } }, "启用独立 HTTPS 设备监听（首次安装默认关闭）")
+            ]),
+            h(
+              "p",
+              { key: "toggle-hint", className: "dsh-ac-muted dsh-ac-small" },
+              "用于没有公网域名的 DSH / 桌面端 DSH：由插件单独监听明确的网卡地址，供 Helper App 直连。不会监听 0.0.0.0，也不会暴露 DSH 页面或所有者接口。建议只绑定局域网、Tailscale 或 VPN 地址。"
+            ),
+            h("div", { key: "listeners", style: { display: "grid", gap: "8px", marginTop: "12px" } }, [
+              h("div", { key: "listeners-head", style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" } }, [
+                h("span", { key: "label", className: "dsh-ac-field-label", style: { marginBottom: 0 } }, "监听地址与端口"),
+                h("button", {
+                  key: "add",
+                  type: "button",
+                  className: "dsh-ac-button",
+                  disabled: disabled || draft.listeners.length >= MAX_LISTENERS,
+                  onClick: () => addListener()
+                }, "添加监听地址")
+              ]),
+              draft.listeners.length === 0 ? h("div", { key: "empty", className: "dsh-ac-empty" }, "尚未配置监听地址。点击“添加监听地址”或下方本机地址。") : draft.listeners.map((row, index) => h("div", {
+                key: row.key,
+                style: { display: "grid", gridTemplateColumns: "minmax(0, 1fr) 104px auto", gap: "8px", alignItems: "center" }
+              }, [
+                h("input", {
+                  key: "address",
+                  className: "dsh-ac-input",
+                  type: "text",
+                  value: row.address,
+                  placeholder: `监听地址 ${index + 1}（例如 192.168.1.5 或 100.64.0.10）`,
+                  "aria-label": `监听地址 ${index + 1}`,
+                  autoComplete: "off",
+                  spellCheck: false,
+                  disabled,
+                  onChange: updateListener(row.key, "address")
+                }),
+                h("input", {
+                  key: "port",
+                  className: "dsh-ac-input",
+                  type: "text",
+                  inputMode: "numeric",
+                  value: row.port,
+                  placeholder: "8443",
+                  "aria-label": `监听端口 ${index + 1}`,
+                  autoComplete: "off",
+                  spellCheck: false,
+                  disabled,
+                  onChange: updateListener(row.key, "port")
+                }),
+                h("button", {
+                  key: "remove",
+                  type: "button",
+                  className: "dsh-ac-button is-danger",
+                  disabled,
+                  "aria-label": `移除监听地址 ${index + 1}`,
+                  onClick: () => removeListener(row.key)
+                }, "移除")
+              ])),
+              hostAddresses.length === 0 ? null : h("div", { key: "suggestions", style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px", marginTop: "2px" } }, [
+                h("span", { key: "label", className: "dsh-ac-hint" }, "本机可用地址："),
+                ...hostAddresses.map((item) => h("button", {
+                  key: `${item.name}-${item.address}`,
+                  type: "button",
+                  className: "dsh-ac-button",
+                  disabled: disabled || draft.listeners.length >= MAX_LISTENERS,
+                  title: item.name,
+                  onClick: () => addListener(item.address, "8443")
+                }, `${item.address}${item.name ? ` · ${item.name}` : ""}`))
+              ])
+            ]),
+            h("label", { key: "cert", className: "dsh-ac-input-wrap", style: { marginTop: "12px" } }, [
+              h("span", { key: "label", className: "dsh-ac-field-label" }, "TLS 证书路径（PEM 证书链，绝对路径）"),
+              h("input", {
+                key: "input",
+                className: "dsh-ac-input",
+                type: "text",
+                value: draft.tlsCertPath,
+                placeholder: "例如 /home/user/.dsh/android-control/listener-cert.pem",
+                autoComplete: "off",
+                spellCheck: false,
+                disabled,
+                onChange: update(CERT_PATH_FIELD)
+              })
+            ]),
+            h("label", { key: "key", className: "dsh-ac-input-wrap", style: { marginTop: "10px" } }, [
+              h("span", { key: "label", className: "dsh-ac-field-label" }, "TLS 私钥路径（PEM 私钥，绝对路径，权限 0600）"),
+              h("input", {
+                key: "input",
+                className: "dsh-ac-input",
+                type: "text",
+                value: draft.tlsKeyPath,
+                placeholder: "例如 /home/user/.dsh/android-control/listener-key.pem",
+                autoComplete: "off",
+                spellCheck: false,
+                disabled,
+                onChange: update(KEY_PATH_FIELD)
+              }),
+              h(
+                "span",
+                { key: "hint", className: "dsh-ac-hint dsh-ac-field-hint" },
+                "仅填写私钥文件路径，不要粘贴私钥内容。私钥不会经过浏览器、配置文件或本页面接口。"
+              )
+            ]),
+            h(
+              "p",
+              { key: "cert-hint", className: "dsh-ac-muted dsh-ac-small" },
+              '证书必须覆盖每个监听地址的 IP SAN，且未过期；支持自签证书或自建 CA 证书。可使用 openssl req -x509 ... -addext "subjectAltName=IP:192.168.1.5,IP:100.64.0.10" 生成，并在 POSIX 上执行 chmod 600 保护私钥。保存后宿主会校验并启动监听；证书/私钥更换后点击下方“重新加载证书/重试监听”。'
+            )
+          ]),
+          h("div", { key: "actions-block", className: "dsh-ac-pair-block" }, [
             h("div", { key: "actions", className: "dsh-ac-actions" }, [
               h(
                 "span",
                 { key: "hint", className: "dsh-ac-hint" },
-                dirty ? "有尚未保存的更改。" : "没有未保存的更改。"
+                validationErrors.length > 0 && dirty ? "请先修正配置错误。" : dirty ? "有尚未保存的更改。" : "没有未保存的更改。"
               ),
               h("div", { key: "buttons", className: "dsh-ac-button-row" }, [
                 h("button", {
@@ -9825,12 +10373,13 @@ window.__ModuleLoader__.load({
                   key: "save",
                   type: "button",
                   className: "dsh-ac-button is-primary",
-                  disabled: disabled || !dirty,
+                  disabled: !canSave,
                   onClick: save
                 }, saving ? "正在保存…" : "保存")
               ])
             ])
-          ])
+          ]),
+          h(ListenerStatusCard, { key: `listener-status-${statusNonce}` })
         ]);
       }
 

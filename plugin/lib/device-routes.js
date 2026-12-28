@@ -98,7 +98,7 @@ function respondError(res, error, logger) {
     sendError(res, error.status, error.code, error.message, headers)
     return
   }
-  if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 499) {
+  if (Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599) {
     sendError(res, error.status, typeof error.code === 'string' ? error.code : 'invalid-request', String(error.message ?? 'invalid request'))
     return
   }
@@ -119,13 +119,22 @@ function requireMethod(req, res, method) {
  *   pairing: import('./device-pairing.js').DevicePairingService,
  *   hub: import('./device-channel.js').DeviceConnectionHub,
  *   logger?: object,
+ *   listener?: (() => import('./device-listener.js').DeviceListenerManager | null) | import('./device-listener.js').DeviceListenerManager | null,
  * }} options
  */
-export function createDeviceRouteSet({ pairing, hub, logger }) {
+export function createDeviceRouteSet({ pairing, hub, logger, listener = null }) {
   const requireOwner = (req, res, peer) => {
     if (peer?.principal?.kind === 'owner') return true
     sendError(res, 403, 'owner-required', 'only an authenticated DSH owner can manage paired Android devices')
     return false
+  }
+  const resolveListener = () => (typeof listener === 'function' ? listener() : listener)
+  const requireListener = () => {
+    const manager = resolveListener()
+    if (manager === null || manager === undefined) {
+      throw Object.assign(new Error('the device listener is not initialized'), { status: 503, code: 'listener-unavailable' })
+    }
+    return manager
   }
 
   const run = async (res, work) => {
@@ -219,6 +228,20 @@ export function createDeviceRouteSet({ pairing, hub, logger }) {
         device: pairing.revokeDevice({ deviceId: body.deviceId }),
       }), { owner: true }),
     },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.listenerStatus,
+      handler: get(async () => requireListener().getStatus(), { owner: true }),
+    },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.listenerReload,
+      handler: post(async () => {
+        const manager = requireListener()
+        await manager.reload()
+        return manager.getStatus()
+      }, { owner: true }),
+    },
 
     // Native-device handshake. These routes opt out of DSH cookie auth but
     // validate cryptographic proofs inside the service.
@@ -309,5 +332,11 @@ export function createDeviceRouteSet({ pairing, hub, logger }) {
     },
   ]
 
-  return { routes, upgrades }
+  return {
+    routes,
+    upgrades,
+    /** Only the self-authenticating device routes; safe for the dedicated listener. */
+    deviceRoutes: routes.filter(route => route.auth === 'anonymous'),
+    deviceUpgrades: upgrades.filter(route => route.auth === 'anonymous'),
+  }
 }

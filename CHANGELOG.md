@@ -4,6 +4,24 @@
 
 ### Added
 
+- **独立 HTTPS 设备监听（无公网域名 / 桌面端 DSH）**：插件配置页新增监听开关
+  （`listenerEnabled`，首次安装与既有安装默认关闭）、最多 16 个明确的监听地址与端口
+  （仅接受 IPv4/IPv6 字面量，拒绝 `0.0.0.0`、`::` 等通配地址与主机名）以及 PEM 证书
+  （`tlsCertPath`）与无口令私钥（`tlsKeyPath`）绝对路径。监听器强制 HTTPS，校验证书
+  有效期、密钥强度、SAN 覆盖每个绑定地址与 POSIX 私钥 0600 权限；只暴露现有六个
+  `/android/device/*` 设备接口，不暴露 DSH 页面或 `/android/app/*` 所有者接口，并执行
+  Host/Origin/Sec-Fetch-Site 栅栏、每来源限流、并发连接与超时限制。支持证书热重载、
+  `EADDRNOTAVAIL` 退避重试与无效更新保留旧监听。配置页与“Android 设备”设置页显示监听
+  状态、证书 SAN/有效期、证书 DER SHA-256 与可复制的 SPKI SHA-256 指纹，新增所有者接口
+  `GET /android/app/listener` 与 `POST /android/app/listener/reload`。
+- **Helper 服务器证书公钥指纹固定**：Helper 的 APP 配对区新增可选的“服务器证书公钥
+  指纹（SHA-256，SPKI）”输入；留空时保持原有系统 CA 校验，填写后配对、状态轮询、
+  会话挑战/票据和 WebSocket 全部要求叶证书 SPKI 匹配，并校验有效期与 serverAuth
+  EKU、保持严格主机名校验，不提供忽略证书错误或信任所有证书的选项。配对确认对话框
+  显示 TLS 证书指纹、证书公钥指纹、主题/SAN/有效期与 DSH 主机身份指纹，必须手动勾选
+  确认才能提交；指纹随 pending/paired 记录加密保存，存储字段损坏时失败关闭。证书同
+  密钥续期无需重新配对，更换密钥需解除配对后重新核对；运行期指纹不匹配给出终止性
+  配置错误并提示解除配对。
 - **Helper APK 操作提示与流常驻通知**：APP 连接模式下，截图（含通过 `android-control`
   skill 触发的截图）、UI 树、应用列表/启动/停止、shell、文件浏览/读写和屏幕控制等
   一次性操作会显示简短 Toast（如 `DSH：触发截图`）；视频流（`scrcpy.start` 到

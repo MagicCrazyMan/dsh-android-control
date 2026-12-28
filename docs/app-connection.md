@@ -10,9 +10,58 @@
 
 - DSH Host 是控制端与转发端；手机 helper App 是设备端代理。
 - 手机只主动建立到 DSH 的 HTTPS/WSS 连接，不开放远程控制入站端口。
+- 没有公网域名的 DSH（含桌面端）可以由插件开启**可选的独立 HTTPS 设备监听**：所有权者显式配置明确的网卡地址、端口和自签/私有 CA 证书；监听器只提供本文件的设备接口，不提供 DSH Web 页面或所有者接口。默认关闭，强制 HTTPS，拒绝 `0.0.0.0` / `::` 等通配地址。
 - App 不持有 DSH 浏览器 cookie、Basic Auth 凭据或启动 token，也不会成为 DSH Peer。设备接口由插件使用设备密钥与短期票据自行认证。
 - 设备认证私钥在 Android Keystore 中生成，不导出；DSH 只保存设备公钥。DSH 的主机私钥保存在插件状态目录，用于向已配对设备证明主机身份。
 - 不提供固定共享密码。配对使用 DSH 所有者创建的一次性邀请码、设备密钥证明和所有者再次批准。
+
+## 独立 HTTPS 设备监听（无公网域名 / 桌面端 DSH）
+
+现有公网域名 + 反向代理部署继续按后文“部署状态”使用；没有公网域名时，可由 DSH 所有者在插件配置页启用独立监听。它直接由 DSH Host 进程打开 HTTPS 端口，不经 Nginx 或 DSH 自带 Web 服务器。
+
+### 配置与界面
+
+- 配置位于 `dsh-android-control` → `android-control` 插件配置行（`plugins.row.config` 自定义页面），字段均热生效：
+  - `listenerEnabled`：默认 `false`，首次安装与既有安装都默认关闭；
+  - `listeners`：`{ address, port }` 列表，最多 16 项；`address` 必须是 IPv4/IPv6 字面量，拒绝 `0.0.0.0`、`::`、IPv4 映射 IPv6、链路本地 IPv6、主机名、端口 0 与重复的地址+端口；
+  - `tlsCertPath` / `tlsKeyPath`：PEM 证书链与私钥的**绝对路径**。私钥内容不进入插件配置、浏览器、状态接口或日志；POSIX 上私钥文件权限必须为 `0600`（存在 group/other 位时拒绝启动）。
+- 所有监听地址共用同一份证书/私钥，证书的 IP SAN 必须覆盖每个绑定地址；不生成 `0.0.0.0` 监听。
+- “设置 → Android 设备”页和插件配置页显示监听状态、逐监听器错误、连接地址、证书 SAN/有效期、**TLS 证书 DER SHA-256 指纹**（与 `openssl x509 -noout -fingerprint -sha256` 对应）和**服务器证书公钥指纹（SPKI SHA-256）**，并可复制后两者；提供“刷新状态”和“重新加载证书/重试监听”操作。
+- 所有者接口（保留 DSH 正常认证并额外要求 owner）：`GET /android/app/listener`、`POST /android/app/listener/reload`。它们只注册在 DSH 主服务器上，确保独立监听器上的 `/android/app/*` 全部 404。
+
+### 证书要求与生成示例
+
+证书必须是有效的 PEM X.509 证书链（首张为叶证书），私钥为无口令 PEM（PKCS#8/PKCS#1），两者匹配；拒绝过期或尚未生效的证书、RSA<2048、非 P-256/P-384/P-521 的 EC 密钥、通配符 DNS SAN 和没有 DNS/IP SAN 的证书。支持自签证书、自建 CA 签发的证书；不支持带口令私钥，需自行转换为无口令 PEM。
+
+```bash
+mkdir -p ~/.dsh/android-control
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+  -keyout ~/.dsh/android-control/listener-key.pem \
+  -out ~/.dsh/android-control/listener-cert.pem -days 825 \
+  -subj "/CN=DSH Android Device Listener" \
+  -addext "subjectAltName=IP:192.168.1.5,IP:100.64.0.10" \
+  -addext "extendedKeyUsage=serverAuth"
+chmod 600 ~/.dsh/android-control/listener-key.pem
+```
+
+把实际要监听的每个网卡地址写进 `subjectAltName`（IPv6 同样用 `IP:`）；如果手机通过某个私有 DNS 名称访问，也要把该精确名称加入 DNS SAN。自签证书和私钥由用户自行生成、保管与续期，插件不会自动签发或续期。
+
+### 监听边界与限制
+
+- 只挂载六个匿名设备接口：`/android/device/host`、`/android/device/pairing/claim`、`/android/device/pairing/status`、`/android/device/session/challenge`、`/android/device/session`、`/android/device/ws`。未知路径、`/android/app/*`、面板接口和 DSH Web 页面返回 404；没有 HTTP 明文监听或自动跳转。
+- 请求栅栏与 DSH 主服务器一致并针对监听器收紧：`Host` 的主机名/IP 必须出现在当前叶证书 SAN 中且端口等于实际监听端口；`Origin` 若存在必须是同一个 `https://` authority；拒绝 `Sec-Fetch-Site: cross-site`；不信任 `X-Forwarded-For`，限流来源取 `socket.remoteAddress`。
+- TLS 至少 1.2，仅 HTTP/1.1 + WebSocket。设置 TLS 握手超时、请求头/请求体限制、每来源请求速率（240 次/分钟）、每 IP 并发连接（32）与总并发连接（256）上限；沿用设备路由的 16 KiB 请求体上限和配对/票据/WS 升级的每来源限流。
+- 绑定失败会逐监听器报告：`EADDRNOTAVAIL`/`ENODEV` 等地址暂不可用按退避重试（应对休眠、网卡切换）；`EADDRINUSE`/`EACCES` 不自动重试，等待配置变更或“重新加载”。插件配置更新/重载时重新读取证书：地址和端口集合不变时用 TLS `setSecureContext` 原地更新证书并保留现有连接；需要重绑时关闭受影响的监听器，手机自动重连。新配置无效时保留正在工作的监听器并报告错误。
+- 该监听器不提供 Basic Auth 或 DSH 会话认证等外层保护。推荐只绑定局域网、Tailscale 或 VPN 地址并用主机防火墙限制来源；直接绑定公网地址会失去反向代理的 DDoS/边缘防护，需自行承担风险并做好端口/防火墙策略。
+
+### Helper 证书公钥指纹固定与配对
+
+- Helper 的“APP 远程连接”配对区新增可选单行输入“服务器证书公钥指纹（可选，64 位十六进制 SHA-256）”。它固定的是叶证书 **SPKI 的 SHA-256**（与 DSH 设置页显示一致）；也接受冒号/空格/连字符分隔，内部规范化为 64 位小写十六进制。留空时完全沿用现有系统 CA 校验，公网证书流程不变；**不提供** trust-all、忽略主机名校验或自动信任用户安装 CA 的选项。
+- 配置了指纹时，Helper 对配对、状态轮询、挑战、票据和 WebSocket 全部使用同一个 pin：TLS 握手只信任该叶证书公钥（不要求系统链信任），同时检查证书有效期、若存在 EKU 则必须包含 `serverAuth`，并继续使用 OkHttp/Android 默认严格主机名校验（因此证书 SAN 必须匹配填写的 IP/域名）。pin 不匹配时在发送配对码前就失败并给出明确提示。
+- 配对前确认对话框会显示：地址、TLS 证书 DER SHA-256、证书公钥 SPKI SHA-256、证书主题/SAN/有效期、DSH 主机身份公钥指纹；用户必须勾选“我已核对服务器证书与 DSH 主机指纹和 DSH 设置页一致”后才能提交配对请求。提交后仍需 DSH 所有者批准，所有者页继续核对设备公钥指纹；两条指纹（TLS 证书 pin 与 DSH 主机 P-256 身份指纹）是独立的两层，不能互相替代。
+- pin 与 `PendingPairing` / `PairedHost` 一起经 Android Keystore AES-GCM 加密保存。旧记录缺少该字段按“未固定、系统信任”加载；字段存在但格式非法时视为记录损坏并失败关闭，不静默降级为系统信任。配对后指纹只读显示；更换证书密钥（SPKI 变化）需要先解除配对再重新配对并核对新指纹，同密钥续期证书不需要改 Helper。
+- 运行期若服务器证书公钥变化/不匹配或证书失效，Helper 进入终止性 `CONFIG_ERROR` 并提示解除配对后重新配对，不无限重试；普通网络/TLS 握手错误仍按原有退避重试。
+- 已配对设备与公网入口流程不受影响；旧版 Helper 没有 pin 功能，访问自签监听器会按系统信任失败（这是预期，不能用“忽略证书错误”绕过）。设备协议版本仍为 1，服务端协议与配对码/主机身份证明逻辑没有变化。
 
 ## HTTP 接口
 
@@ -233,13 +282,14 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 
 - App：设备认证私钥在 Android Keystore（P-256，签名用途）；配对记录用单独的 Keystore AES-256-GCM 密钥加密后存入应用私有 SharedPreferences。关闭备份，不使用明文 cleartext。
 - DSH：主机私钥与设备注册表位于 `${DSH_HOME}/android-control/`，文件权限 0600；注册表只含公钥、能力、元数据和审计事件。结构化注册表损坏或主机密钥损坏时，APP 设备平面拒绝启动，但 adb 功能继续。
+- 独立监听器的证书/私钥文件不在 DSH 状态目录里强制存放，路径由所有者配置；插件只读取并在 POSIX 上要求私钥文件权限不向 group/other 开放；证书与私钥内容不进入配置、状态接口或日志。Helper 的配对/pending 记录可选保存服务器证书 SPKI SHA-256 指纹（加密存储，非秘密）。
 - 会话票据、挑战和待批准请求只存在 Host 进程内存；DSH 重启后手机重新认证即可，无需重新配对。
 - 权限收紧、重新批准或撤销会立即清除相关挑战/票据并关闭连接。App 本机解除配对会删除 Keystore 设备密钥、清除本地记录，并同步停止进程内会话。
 - 审计日志只记录事件、ID、scope 与时间等元数据，不记录配对码、签名、票据、输入文本或屏幕内容。
 
 ## 部署状态
 
-1. DSH 必须通过手机可访问的 HTTPS 根地址暴露，且该主机名在 DSH 的 trusted hosts 与公网地址配置中；App 只接受 HTTPS 根地址，不接受路径前缀。当前部署为 `https://cn2.magiccrazyman.club:6443`。
+1. 公网域名部署下，DSH 必须通过手机可访问的 HTTPS 根地址暴露，且该主机名在 DSH 的 trusted hosts 与公网地址配置中；App 只接受 HTTPS 根地址，不接受路径前缀。当前部署为 `https://cn2.magiccrazyman.club:6443`。没有公网域名时改用上述独立 HTTPS 设备监听（只暴露设备接口），两种方式可以并存；使用独立监听时手机填写监听地址并填入 DSH 页显示的服务器证书公钥指纹。
 2. Nginx 公网入口对全站启用 Basic Auth；模板现已仅对以下精确路径关闭 Basic Auth，并保留 DSH 自身的 Host/Origin 检查和其他路径的保护：
    `/android/device/host`、`/android/device/pairing/claim`、`/android/device/pairing/status`、
    `/android/device/session/challenge`、`/android/device/session`、`/android/device/ws`。
@@ -283,6 +333,22 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
   正常显示；视频流常驻通知（`dsh_activity` 渠道、`H.264 · 1080p · 15fps · 含音频，停止后
   自动消失`）与图片流常驻通知可分别在开始/停止时添加与清除。
 
+- 独立 HTTPS 设备监听与 Helper 证书公钥固定已在 KB2000（Android 14 / ColorOS）验证，使用
+  临时独立包名的 debug helper 与真实 `DevicePairingService` / `DeviceListenerManager` /
+  `DeviceConnectionHub` 进程（自签证书监听 `192.168.5.2:18443`，未改动现有 `.dev`/正式版
+  配对数据）：
+  - 不填证书公钥指纹连接自签监听器时 TLS 失败并给出提示；填错指纹时在发送配对码前失败，
+    DSH 侧未产生待批准请求；填对指纹后确认对话框显示 TLS 证书 DER SHA-256、证书公钥
+    SPKI SHA-256、证书主题/SAN/有效期与 DSH 主机指纹，未勾选确认时“提交配对请求”保持
+    禁用，勾选后才可提交。
+  - 所有者批准后本机启用常驻服务，helper 以 `observe,input` 上线，Host 通过加密会话完成
+    `device.status` RPC（返回 KB2000 / Android 14 / Shizuku capabilities）；测试后已解除
+    配对、卸载临时包、停止测试启动的 Shizuku 服务并恢复输入法。
+  - 同密钥续期证书并执行监听器重载后，现有会话被断开，helper 使用原配对与同一固定指纹
+    自动重连并获得新 `sessionId`；更换证书密钥后 helper 进入“连接配置需要检查”终止状态
+    并提示解除配对重配；解除配对后用新监听公钥指纹与新邀请重新配对，可再次上线并完成
+    `device.status` RPC；停止监听进程时 helper 显示“连接中断，正在重试”并按退避等待。
+
 待验证/待完成：
 
 - ColorOS 上更长时间的后台保持，以及关闭电池优化白名单后的断连行为。
@@ -290,3 +356,7 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 - scrcpy 音频听感/非静音内容、拖拽/长按移动与鼠标模式的真机验证，以及旧 helper 无 `scrcpy.h264` 时的视频流失败提示与手动 MJPEG 图片流回归。
 - 正式签名发布：GitHub Actions 发布 workflow 与校验脚本已就绪（见 [docs/release.md](release.md)）；仍需在仓库添加签名/npm secrets 后执行首次 `helper-v*` 与 `v*` 发布。当前手机仍使用 debug 签名与 `.dev` 包名。
 - 新版 helper 与新版 Host 的 `screen.mirror` 配对端到端回归（官方签名 helper 需通过发布 workflow 构建后覆盖安装）。
+- 通过真实 DSH Host 的插件配置页/设置页在浏览器中点击验证独立监听的保存、状态卡片、
+  证书指纹复制与“重新加载证书/重试监听”按钮；本轮完成客户端构建与 Node 监听器测试，
+  真机验证使用等价的独立测试进程而非插件 UI。监听器关闭后以同一密钥重新开启的整机重连
+  由 Node 自动化测试覆盖启停/重载路径。

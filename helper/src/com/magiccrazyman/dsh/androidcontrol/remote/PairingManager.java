@@ -33,10 +33,29 @@ public final class PairingManager {
         }
     }
 
-    public static HostInfo fetchHost(String origin) throws Exception {
+    public static final class FetchedHost {
+        public final HostInfo host;
+        public final ServerCertificatePin.CertificateInfo certificate;
+        public final String tlsSpkiSha256;
+
+        FetchedHost(HostInfo host, ServerCertificatePin.CertificateInfo certificate, String tlsSpkiSha256) {
+            this.host = host;
+            this.certificate = certificate;
+            this.tlsSpkiSha256 = tlsSpkiSha256;
+        }
+    }
+
+    public static FetchedHost fetchHost(String origin, String tlsPin) throws Exception {
         String canonical = HostApi.normalizeOrigin(origin);
-        JSONObject response = HostApi.getHostInfo(canonical);
-        return HostInfo.fromJson(response);
+        String normalizedPin = ServerCertificatePin.normalize(tlsPin);
+        HostApi.HostResponse response = HostApi.fetchHostInfo(canonical, normalizedPin);
+        HostInfo host;
+        try {
+            host = HostInfo.fromJson(response.payload);
+        } catch (JSONException error) {
+            throw new HostApi.ApiException("invalid-response", 200, "DSH 主机身份响应无效");
+        }
+        return new FetchedHost(host, response.certificate, normalizedPin);
     }
 
     public static String defaultDeviceName(Context context) {
@@ -78,8 +97,9 @@ public final class PairingManager {
      * is normalized and never persisted or logged.
      */
     public static PendingPairing claim(Context context, String origin, String code, HostInfo expectedHost,
-                                       String deviceName) throws Exception {
+                                       String deviceName, String tlsPin) throws Exception {
         String canonicalOrigin = HostApi.normalizeOrigin(origin);
+        String normalizedPin = ServerCertificatePin.normalize(tlsPin);
         String normalizedCode = DeviceProtocol.normalizePairingCode(code);
         String publicKey = DeviceIdentity.publicKeyBase64Url();
         String deviceId = DeviceProtocol.deviceIdFor(publicKey);
@@ -95,7 +115,7 @@ public final class PairingManager {
         body.put("deviceInfo", deviceInfo(context, deviceName));
         body.put("signature", signature);
 
-        JSONObject response = HostApi.claim(canonicalOrigin, body);
+        JSONObject response = HostApi.claim(canonicalOrigin, body, normalizedPin);
         JSONObject hostObject = response.optJSONObject("host");
         if (hostObject == null) throw new HostApi.ApiException("invalid-response", 200, "DSH 响应缺少主机身份");
         HostInfo returnedHost = HostInfo.fromJson(hostObject);
@@ -112,7 +132,7 @@ public final class PairingManager {
         long expiresAt = response.optLong("expiresAt", 0L);
         if (expiresAt <= 0) throw new HostApi.ApiException("invalid-response", 200, "DSH 响应中的有效期无效");
         PendingPairing pending = new PendingPairing(
-                canonicalOrigin, returnedHost, pendingId, allowed, expiresAt);
+                canonicalOrigin, returnedHost, pendingId, allowed, expiresAt, normalizedPin);
         RemoteStore.savePending(context, pending);
         return pending;
     }
@@ -126,7 +146,7 @@ public final class PairingManager {
         body.put("pendingId", pending.pendingId);
         body.put("deviceId", deviceId);
         body.put("signature", signature);
-        JSONObject response = HostApi.pairingStatus(pending.origin, body);
+        JSONObject response = HostApi.pairingStatus(pending.origin, body, pending.tlsSpkiSha256);
         if (!pending.host.hostId.equals(response.optString("hostId", ""))) {
             throw new HostApi.ApiException("host-changed", 200, "DSH 主机身份不一致");
         }
@@ -162,7 +182,8 @@ public final class PairingManager {
         if (name.isEmpty()) name = defaultDeviceName(context);
         if (name.length() > 64) throw new IllegalArgumentException("device name is too long");
         PairedHost paired = new PairedHost(
-                pending.origin, pending.host, hostGrant, local, name, System.currentTimeMillis());
+                pending.origin, pending.host, hostGrant, local, name, System.currentTimeMillis(),
+                pending.tlsSpkiSha256);
         RemoteStore.savePaired(context, paired);
         RemoteStore.clearPending(context);
         return paired;

@@ -87,7 +87,7 @@ public final class RemoteSessionClient {
     public void start() {
         if (!running.compareAndSet(false, true)) return;
         ACTIVE_CLIENTS.add(this);
-        webSocketClient = HostApi.sharedHttpClient().newBuilder()
+        webSocketClient = HostApi.httpClient(paired.tlsSpkiSha256).newBuilder()
                 .callTimeout(0, TimeUnit.MILLISECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -172,6 +172,13 @@ public final class RemoteSessionClient {
                 break;
             } catch (HostApi.ApiException apiError) {
                 if (!running.get()) break;
+                if ("certificate-pin-mismatch".equals(apiError.code)
+                        || "certificate-hostname-mismatch".equals(apiError.code)
+                        || "certificate-time-invalid".equals(apiError.code)) {
+                    terminal(RemoteRuntime.CONFIG_ERROR,
+                            apiError.getMessage() + " 若服务器证书已更换，请在 App 中解除配对后重新配对，并核对新的证书公钥指纹。");
+                    break;
+                }
                 if ("device-not-authorized".equals(apiError.code)) {
                     terminal(RemoteRuntime.REVOKED, "DSH 已撤销此设备的配对，请在 App 中重新配对。");
                     break;
@@ -248,7 +255,7 @@ public final class RemoteSessionClient {
         String deviceId = DeviceIdentity.deviceId();
         JSONObject challengeRequest = new JSONObject();
         challengeRequest.put("deviceId", deviceId);
-        JSONObject challenge = HostApi.createChallenge(paired.origin, challengeRequest);
+        JSONObject challenge = HostApi.createChallenge(paired.origin, challengeRequest, paired.tlsSpkiSha256);
         String challengeId = challenge.optString("challengeId", "");
         String nonce = challenge.optString("nonce", "");
         String hostId = challenge.optString("hostId", "");
@@ -270,7 +277,7 @@ public final class RemoteSessionClient {
         sessionRequest.put("clientNonce", clientNonce);
         sessionRequest.put("protocolVersion", DeviceProtocol.PROTOCOL_VERSION);
         sessionRequest.put("signature", signature);
-        JSONObject session = HostApi.createSessionTicket(paired.origin, sessionRequest);
+        JSONObject session = HostApi.createSessionTicket(paired.origin, sessionRequest, paired.tlsSpkiSha256);
         String ticket = session.optString("ticket", "");
         String sessionId = session.optString("sessionId", "");
         String hostProof = session.optString("hostProof", "");

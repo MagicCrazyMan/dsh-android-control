@@ -42,6 +42,7 @@ npm run check:client                           # 确认生成产物与源码同�
 node tools/validate.mjs                        # 校验 15 个工具定义
 node tools/buffer-test.mjs                     # 视频帧缓冲与截图回退测试（假流，不碰真机）
 node tools/executables-test.mjs                # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg）
+node tools/device-listener-test.mjs            # 独立 HTTPS 监听、证书校验与所有者路由测试（需 openssl）
 node tools/files-test.mjs                      # 文件传输测试（假 adb，不碰真机）
 node tools/client-loader-test.mjs              # Client loader/React external/slot 契约
 node tools/client-modules-test.mjs             # 提取后的纯客户端模块测试
@@ -88,6 +89,15 @@ plugin_manager set_plugin include:android-control enabled=true
   （例如要求输入锁屏密码、指纹/人脸验证或其他用户验证），立即停止并让用户自己完成，
   之后再用 `pm list packages` / `dumpsys package` 核实安装结果；不要猜测或代输密码。
 - 视频/音频编码在手机端（MediaCodec 硬件编码），宿主不转码。
+- **独立 HTTPS 设备监听默认关闭**：配置字段 `listenerEnabled` / `listeners` /
+  `tlsCertPath` / `tlsKeyPath` 均为 volatile；只允许显式 IPv4/IPv6 字面量（拒绝
+  `0.0.0.0`、`::` 与主机名），只把 `createDeviceRouteSet().deviceRoutes/deviceUpgrades`
+  挂在独立监听器上，所有者路由 `/android/app/listener*` 只能在 DSH 主服务器；不得增加
+  HTTP 回退、trust-all 或“忽略证书错误”选项。私钥只按绝对路径读取（POSIX 需 0600），
+  不进入配置值、状态接口或日志。
+- **Helper 的 TLS 固定是叶证书 SPKI SHA-256**：留空时走系统 CA（与旧公网流程一致），
+  填写后配对/轮询/挑战/票据/WebSocket 全部使用固定 pin，且不得放宽主机名校验；`PendingPairing` /
+  `PairedHost` 中损坏的 pin 字段必须失败关闭，不能静默降级为系统信任。
 
 ## Git 规范（重要）
 

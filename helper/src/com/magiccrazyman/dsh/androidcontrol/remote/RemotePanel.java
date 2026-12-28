@@ -70,6 +70,7 @@ public final class RemotePanel {
     private final Button shizukuAuthButton;
     private final LinearLayout pairingSection;
     private final EditText originInput;
+    private final EditText tlsPinInput;
     private final EditText codeInput;
     private final Button claimButton;
     private final LinearLayout pendingSection;
@@ -126,6 +127,7 @@ public final class RemotePanel {
         shizukuAuthButton = activity.findViewById(R.id.shizuku_auth_button);
         pairingSection = activity.findViewById(R.id.remote_pairing_section);
         originInput = activity.findViewById(R.id.remote_origin);
+        tlsPinInput = activity.findViewById(R.id.remote_tls_pin);
         codeInput = activity.findViewById(R.id.remote_code);
         claimButton = activity.findViewById(R.id.remote_claim_button);
         pendingSection = activity.findViewById(R.id.remote_pending_section);
@@ -145,6 +147,7 @@ public final class RemotePanel {
 
         originInput.setText(uiPrefs.getString(KEY_ORIGIN, ""));
         originInput.setSelectAllOnFocus(false);
+        tlsPinInput.setSelectAllOnFocus(false);
         claimButton.setOnClickListener(view -> beginClaim());
         shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
         pollButton.setOnClickListener(view -> pollPending(true));
@@ -240,14 +243,20 @@ public final class RemotePanel {
         if (!busy.isEmpty() || pending != null || paired != null) return;
         final String origin = originInput.getText().toString().trim();
         final String code = codeInput.getText().toString().trim();
+        final String tlsPin;
         try {
             HostApi.normalizeOrigin(origin);
             DeviceProtocol.normalizePairingCode(code);
+            tlsPin = ServerCertificatePin.normalize(tlsPinInput.getText().toString());
         } catch (IllegalArgumentException error) {
-            setError("请填写正确的 DSH HTTPS 地址和 12 位配对码");
+            String message = error.getMessage();
+            setError(message != null && message.contains("服务器证书公钥指纹")
+                    ? message : "请填写正确的 DSH HTTPS 地址和 12 位配对码");
+            updateUi();
             return;
         } catch (HostApi.ApiException error) {
             setError(error.getMessage());
+            updateUi();
             return;
         }
         if (code.length() > 24) {
@@ -260,8 +269,8 @@ public final class RemotePanel {
         updateUi();
         io.execute(() -> {
             try {
-                HostInfo host = PairingManager.fetchHost(origin);
-                post(() -> confirmHost(origin, code, host));
+                PairingManager.FetchedHost fetched = PairingManager.fetchHost(origin, tlsPin);
+                post(() -> confirmHost(origin, code, fetched));
             } catch (Exception error) {
                 post(() -> {
                     busy = "";
@@ -272,18 +281,22 @@ public final class RemotePanel {
         });
     }
 
-    private void confirmHost(String origin, String code, HostInfo host) {
+    private void confirmHost(String origin, String code, PairingManager.FetchedHost fetched) {
         if (destroyed || activity.isFinishing()) {
             busy = "";
             return;
         }
+        CheckBox confirm = new CheckBox(activity);
+        confirm.setText("我已核对服务器证书与 DSH 主机指纹和 DSH 设置页一致");
+        confirm.setTextSize(13f);
+        LinearLayout confirmWrap = new LinearLayout(activity);
+        confirmWrap.setPadding(48, 0, 48, 0);
+        confirmWrap.addView(confirm);
         AlertDialog dialog = new AlertDialog.Builder(activity)
-                .setTitle("核对 DSH 主机")
-                .setMessage("地址：\n" + origin
-                        + "\n\n主机公钥指纹：\n" + host.fingerprint
-                        + "\n\n请确认它与 DSH 设置页显示的主机指纹一致，再提交配对请求。提交后仍需要 DSH 所有者在设置页批准，本机不会因此自动获得权限。\n\n"
-                        + activity.getString(R.string.remote_security_warning))
-                .setPositiveButton("提交配对请求", (ignored, which) -> submitClaim(origin, code, host))
+                .setTitle("核对 DSH 主机与服务器证书")
+                .setMessage(pairingConfirmMessage(origin, fetched))
+                .setView(confirmWrap)
+                .setPositiveButton("提交配对请求", (ignored, which) -> submitClaim(origin, code, fetched.host, fetched.tlsSpkiSha256))
                 .setNegativeButton("取消", (ignored, which) -> {
                     busy = "";
                     updateUi();
@@ -294,16 +307,54 @@ public final class RemotePanel {
                 })
                 .create();
         dialog.show();
+        Button positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (positive != null) positive.setEnabled(false);
+        confirm.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            if (positive != null) positive.setEnabled(isChecked);
+        });
     }
 
-    private void submitClaim(String origin, String code, HostInfo host) {
+    private String pairingConfirmMessage(String origin, PairingManager.FetchedHost fetched) {
+        StringBuilder text = new StringBuilder();
+        text.append("地址：\n").append(origin);
+        ServerCertificatePin.CertificateInfo certificate = fetched.certificate;
+        if (certificate != null) {
+            text.append("\n\nTLS 证书指纹（SHA-256）：\n").append(certificate.certificateSha256);
+            text.append("\n证书公钥指纹（SHA-256）：\n").append(certificate.spkiSha256);
+            text.append("\n证书主题：").append(certificate.subject);
+            if (certificate.san != null && !certificate.san.isEmpty()) {
+                text.append("\n证书 SAN：").append(certificate.san);
+            }
+            text.append("\n证书有效期：").append(formatCertificateTime(certificate.notBefore))
+                    .append(" → ").append(formatCertificateTime(certificate.notAfter));
+        } else {
+            text.append("\n\n未能读取服务器证书指纹。");
+        }
+        text.append("\n\nDSH 主机公钥指纹：\n").append(fetched.host.fingerprint);
+        if (fetched.tlsSpkiSha256 != null) {
+            text.append("\n\n已固定服务器证书公钥指纹，且本次 TLS 握手校验通过。");
+        } else {
+            text.append("\n\n未配置服务器证书公钥指纹，使用系统 CA 校验。如 DSH 使用自签证书，请先在“服务器证书公钥指纹”中填写 DSH 设置页显示的值。");
+        }
+        text.append("\n\n若使用 DSH 独立 HTTPS 设备监听，请核对 TLS 证书指纹和证书公钥指纹与 DSH“设置 → Android 设备”页一致；无论哪种接入方式，都必须核对 DSH 主机公钥指纹一致。");
+        text.append("\n\n提交后仍需要 DSH 所有者在设置页批准，本机不会因此自动获得权限。\n\n");
+        text.append(activity.getString(R.string.remote_security_warning));
+        return text.toString();
+    }
+
+    private static String formatCertificateTime(long millis) {
+        if (millis <= 0) return "—";
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA).format(new Date(millis));
+    }
+
+    private void submitClaim(String origin, String code, HostInfo host, String tlsPin) {
         if (destroyed) return;
         busy = "claim";
         updateUi();
         io.execute(() -> {
             try {
                 PendingPairing created = PairingManager.claim(
-                        activity, origin, code, host, PairingManager.defaultDeviceName(activity));
+                        activity, origin, code, host, PairingManager.defaultDeviceName(activity), tlsPin);
                 post(() -> {
                     busy = "";
                     pending = created;
@@ -316,6 +367,7 @@ public final class RemotePanel {
                     lastError = "";
                     notice = "配对请求已提交。请到 DSH 的“设置 → Android 设备”中核对指纹并批准。";
                     codeInput.setText("");
+                    tlsPinInput.setText("");
                     uiPrefs.edit().putString(KEY_ORIGIN, created.origin).apply();
                     updateUi();
                 });
@@ -389,6 +441,11 @@ public final class RemotePanel {
     private boolean isPermanentPollError(Exception error) {
         if (!(error instanceof HostApi.ApiException)) return false;
         HostApi.ApiException api = (HostApi.ApiException) error;
+        if ("certificate-pin-mismatch".equals(api.code)
+                || "certificate-hostname-mismatch".equals(api.code)
+                || "certificate-time-invalid".equals(api.code)) {
+            return true;
+        }
         if ("network".equals(api.code) || "tls".equals(api.code) || "rate-limited".equals(api.code)) return false;
         return api.httpStatus >= 400 && api.httpStatus < 500 || "host-changed".equals(api.code);
     }
@@ -626,6 +683,7 @@ public final class RemotePanel {
         boolean canInteract = busy.isEmpty() && !polling;
         claimButton.setEnabled(canInteract);
         originInput.setEnabled(canInteract);
+        tlsPinInput.setEnabled(canInteract);
         codeInput.setEnabled(canInteract);
         updateShizukuUi();
 
@@ -633,6 +691,7 @@ public final class RemotePanel {
             StringBuilder text = new StringBuilder();
             text.append("DSH：").append(pending.origin).append("\n");
             text.append("主机指纹：").append(pending.host.fingerprint).append("\n");
+            text.append("服务器证书公钥指纹：").append(pending.tlsSpkiSha256 == null ? "未固定（系统信任）" : pending.tlsSpkiSha256).append("\n");
             text.append("本机设备指纹：").append(ownFingerprint.isEmpty() ? "计算中…" : ownFingerprint).append("\n");
             text.append("邀请允许：").append(scopeLabels(pending.allowedScopes)).append("\n");
             if ("denied".equals(pendingStatus)) {
@@ -666,6 +725,7 @@ public final class RemotePanel {
             StringBuilder text = new StringBuilder();
             text.append("DSH：").append(paired.origin).append("\n");
             text.append("主机指纹：").append(paired.host.fingerprint).append("\n");
+            text.append("服务器证书公钥指纹：").append(paired.tlsSpkiSha256 == null ? "未固定（系统信任）" : paired.tlsSpkiSha256).append("\n");
             text.append("DSH 批准：").append(scopeLabels(paired.hostScopes)).append("\n");
             text.append("本机接受：").append(scopeLabels(paired.localScopes));
             if (!runtime.scopes.isEmpty()) {

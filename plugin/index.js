@@ -18,6 +18,7 @@ import z from '@deepseek-ai/schemastery'
 import { AndroidController } from './lib/device.js'
 import { AppDeviceManager } from './lib/app-devices.js'
 import { DeviceConnectionHub } from './lib/device-channel.js'
+import { DeviceListenerManager, readListenerSettings } from './lib/device-listener.js'
 import { DevicePairingService } from './lib/device-pairing.js'
 import { createDeviceRouteSet } from './lib/device-routes.js'
 import { StreamBuffer } from './lib/buffer.js'
@@ -48,6 +49,21 @@ export const Config = z.object({
     .volatile(),
   ffmpegPath: z.string().default('')
     .description('Path to the ffmpeg executable. Leave empty to use DSH_FFMPEG or ffmpeg from PATH.')
+    .volatile(),
+  listenerEnabled: z.boolean().default(false)
+    .description('Expose the device endpoints on a dedicated HTTPS listener. Off by default.')
+    .volatile(),
+  listeners: z.array(z.object({
+    address: z.string().default(''),
+    port: z.number().min(1).max(65535).default(8443),
+  })).default([])
+    .description('Explicit interface addresses and ports for the dedicated listener. Wildcard addresses are rejected.')
+    .volatile(),
+  tlsCertPath: z.string().default('')
+    .description('Absolute path to the PEM certificate chain for the dedicated listener.')
+    .volatile(),
+  tlsKeyPath: z.string().default('')
+    .description('Absolute path to the PEM private key for the dedicated listener.')
     .volatile(),
 })
 
@@ -222,8 +238,10 @@ export function apply(ctx, config = {}) {
     adbPathSetting: initialExecutables.adbPath,
     ffmpegPathSetting: initialExecutables.ffmpegPath,
   })
+  let deviceListener = null
   ctx.on('loader/volatile-update', () => {
     controller.setExecutableSettings(readExecutableSettings())
+    if (deviceListener !== null) void deviceListener.reconcile(readListenerSettings(config))
   })
   const transfers = new FileTransferManager({ controller, logger: ctx.logger })
   const inputSessions = new InputSessionStore()
@@ -349,15 +367,18 @@ export function apply(ctx, config = {}) {
     let devicePairing = null
     let deviceChannel = null
     let appDevices = null
+    let devicePlane = null
+    let listenerManager = null
     try {
       devicePairing = new DevicePairingService({ stateDir: controller.stateDir, logger: ctx.logger })
       deviceChannel = new DeviceConnectionHub({ pairing: devicePairing, logger: ctx.logger })
       appDevices = new AppDeviceManager({ pairing: devicePairing, hub: deviceChannel, logger: ctx.logger })
       controller.appDevices = appDevices
-      const devicePlane = createDeviceRouteSet({
+      devicePlane = createDeviceRouteSet({
         pairing: devicePairing,
         hub: deviceChannel,
         logger: ctx.logger,
+        listener: () => listenerManager,
       })
       for (const route of devicePlane.routes) register(route, `android-control: ${route.path}`)
       for (const route of devicePlane.upgrades) registerUpgradeRoute(route, `android-control: ${route.path}`)
@@ -366,9 +387,32 @@ export function apply(ctx, config = {}) {
         deviceChannel?.dispose()
       }, 'android-control.device-channel')
     } catch (error) {
+      devicePlane = null
       if (controller.appDevices === appDevices) controller.appDevices = null
       deviceChannel?.dispose()
       ctx.logger?.warn?.(`[android-control] paired App device plane unavailable: ${String(error?.message ?? error)}`)
+    }
+    if (devicePlane !== null && devicePairing !== null && deviceChannel !== null) {
+      try {
+        listenerManager = new DeviceListenerManager({
+          routes: devicePlane.deviceRoutes,
+          upgrades: devicePlane.deviceUpgrades,
+          logger: ctx.logger,
+          readSettings: () => readListenerSettings(config),
+        })
+        const manager = listenerManager
+        deviceListener = manager
+        scope.effect(() => {
+          void manager.reconcile(readListenerSettings(config))
+          return () => {
+            if (deviceListener === manager) deviceListener = null
+            return manager.dispose()
+          }
+        }, 'android-control.device-listener')
+      } catch (error) {
+        listenerManager = null
+        ctx.logger?.warn?.(`[android-control] device listener unavailable: ${String(error?.message ?? error)}`)
+      }
     }
 
     register({

@@ -271,6 +271,44 @@ Environment overrides: `DSH_ANDROID_ADB`, `DSH_FFMPEG`, `DSH_ANDROID_SERIAL`,
 State lives in `${DSH_HOME}/android-control/` (`state.json`, optional screenshots
 under `shots/`, transient transfer staging under `transfers/`).
 
+## Paired Android app and dedicated HTTPS listener
+
+The optional paired App device plane can be reached either through the normal
+DSH web server / reverse proxy or, when the DSH host has no public domain
+(including DSH Desktop), through a **dedicated HTTPS listener** opened by this
+plugin. The listener is configured in the `android-control` row's Plugins-page
+settings (`listenerEnabled` default `false`, `listeners` as explicit
+`{address, port}` entries up to 16, and absolute `tlsCertPath` / `tlsKeyPath`
+paths for a PEM certificate chain and key). Wildcard binds (`0.0.0.0`, `::`),
+hostnames, duplicate entries and non-HTTPS listeners are rejected. Only the six
+anonymous `/android/device/*` routes are served; DSH Web pages and
+`/android/app/*` owner routes are 404 on this listener. The certificate must
+cover every bound IP in its SAN, be currently valid, use a supported key
+(RSA >= 2048, EC P-256/P-384/P-521 or Ed25519), and the private key file must
+be unencrypted PEM with `0600` permissions on POSIX. The private key is read
+from disk only and never appears in plugin config, logs or owner responses.
+
+The "Settings → Android devices" page and the plugin settings page show the
+listener endpoints, per-listener errors, SAN/validity, the DER SHA-256
+certificate fingerprint and the SPKI SHA-256 public-key fingerprint (both
+copyable), plus a reload/retry action. Owner-only status and reload routes are
+`GET /android/app/listener` and `POST /android/app/listener/reload`; they live
+only on the DSH main server.
+
+The Helper app accepts an optional "server certificate public-key fingerprint"
+field (leaf SPKI SHA-256, 64 hex characters, optional separators). Empty keeps
+the existing system-CA behavior. When set, all pairing and session HTTP/WS
+clients require the leaf certificate to match that pin, verify validity and
+serverAuth EKU, and still enforce strict hostname verification; there is no
+trust-all mode and user-installed CAs are not trusted implicitly. The pairing
+confirmation dialog shows the TLS certificate fingerprint, SPKI fingerprint,
+subject/SAN/validity and the DSH host identity fingerprint and requires an
+explicit confirmation checkbox. The pin is stored encrypted with pending/paired
+records; malformed stored pins fail closed. Renewing a certificate with the
+same key needs only "reload certificate"; changing the key requires unpairing
+and re-pairing after verifying the new fingerprint. For details see
+[`docs/app-connection.md`](../docs/app-connection.md).
+
 ## Coordinates
 
 `android_screenshot` reports `imageWidth`/`imageHeight` (the pixels the model
@@ -314,6 +352,12 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
 - Wi-Fi adb is exposed to the LAN: both TLS pairing and `tcpip 5555` only accept
   hosts holding an authorized key, but 5555 is plaintext — enable the fallback only
   on a trusted network.
+- **The dedicated HTTPS listener is off by default** and exposes only the App
+  device endpoints. It has no HTTP fallback or trust-all mode; self-signed
+  certificates must be pinned by SPKI SHA-256 in the Helper and managed by the
+  owner (generation, renewal, key protection). Direct public binding lacks an
+  edge proxy's DDoS protection, so bind only trusted LAN/Tailscale/VPN
+  addresses.
 - **File transfer is file-only**: directories are browse/upload targets, not
   recursive transfers; no delete/rename/mkdir/resume; symbolic links and special
   files are rejected; only configured writable roots are reachable (no `/data/data`,

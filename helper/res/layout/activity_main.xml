@@ -287,6 +287,21 @@
                     android:textSize="13sp" />
 
                 <EditText
+                    android:id="@+id/remote_tls_pin"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:autofillHints=""
+                    android:hint="@string/remote_tls_pin_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="textNoSuggestions"
+                    android:maxLength="96"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <EditText
                     android:id="@+id/remote_code"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

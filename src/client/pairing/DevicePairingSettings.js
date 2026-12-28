@@ -9,6 +9,7 @@
 
 import { APP_OWNER_PATHS } from '../../../plugin/lib/device-paths.js'
 import { h, React } from '../ui/runtime.js'
+import { ListenerStatusCard } from '../settings/ListenerStatusCard.js'
 
 const SCOPES = [
   { id: 'observe', label: '观察', detail: '截图、应用列表与无障碍界面树' },
@@ -380,6 +381,7 @@ export function DevicePairingSettings() {
     ]),
     error === '' ? null : h('div', { key: 'error', className: 'dsh-ac-banner is-error', role: 'alert' }, error),
     notice === '' ? null : h('div', { key: 'notice', className: 'dsh-ac-banner is-success', role: 'status' }, notice),
+    h(ListenerStatusCard, { key: 'listener-status' }),
 
     h('div', { key: 'invite', className: 'dsh-ac-pair-block' }, [
       h('div', { key: 'head', className: 'dsh-ac-section-head' }, [
@@ -419,7 +421,7 @@ export function DevicePairingSettings() {
           h('div', { key: 'scopes' }, [h('dt', { key: 'dt' }, '允许的能力'), h('dd', { key: 'dd' }, scopeText(invite.allowedScopes ?? []))]),
           h('div', { key: 'expires' }, [h('dt', { key: 'dt' }, '过期时间'), h('dd', { key: 'dd' }, formatTime(invite.expiresAt))]),
         ]),
-        h('p', { key: 'help', className: 'dsh-ac-muted dsh-ac-small' }, '在手机 helper App 中填写上面的 DSH 地址和配对码，核对主机指纹与能力范围后提交。若通过反向代理或桌面端打开本页，手机端需填写实际能访问的 HTTPS 地址。'),
+        h('p', { key: 'help', className: 'dsh-ac-muted dsh-ac-small' }, '在手机 helper App 中填写上面的 DSH 地址和配对码，核对主机指纹与能力范围后提交。若通过反向代理或桌面端打开本页，手机端需填写实际能访问的 HTTPS 地址；若使用上方“独立 HTTPS 设备监听”，请填写监听地址，并在 Helper 中填写对应的“服务器证书公钥指纹（SHA-256，SPKI）”。'),
         h('div', { key: 'actions', className: 'dsh-ac-button-row' }, [
           h('button', {
             key: 'cancel',
