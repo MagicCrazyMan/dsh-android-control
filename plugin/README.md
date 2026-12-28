@@ -4,8 +4,8 @@ Drive a **physical Android phone** from DeepSeek Harness over adb — USB or Wi-
 No root, no on-device agent, no APK (except the optional ADBKeyboard IME for
 Unicode text input).
 
-The plugin registers fifteen `android_*` tools, an `android-control` skill (loaded
-on demand), and a short prompt section. It runs in the Harness Host process, so
+The plugin registers sixteen `android_*` tools, `android-control` and `android-location`
+skills (loaded on demand), and a short prompt section. It runs in the Harness Host process, so
 `adb` sees exactly what your terminal sees: the same `~/.android` keypair, the
 same adb server, the same USB device nodes.
 
@@ -32,6 +32,7 @@ local root directory or its `plugin/` directory, also works.
 | Tool | What it does |
 |---|---|
 | `android_status` | Connection (USB/Wi-Fi), model, Android version, display, foreground app, screen/battery state |
+| `android_location` | Phone physical location (WGS84 coordinates, accuracy, age, provider); cached last-known fix by default, optional fresh fix; APP mode uses the helper app's own Android location permission and `location` scope, adb mode uses a bundled probe |
 | `android_connect` | List adb devices, remembered wireless endpoints and mDNS-discovered endpoints; force a wireless reconnect (only reports a transport that actually came up over Wi-Fi) |
 | `android_stream` | Start, stop, or inspect the headless video frame buffer used for fast repeated screenshots |
 | `android_screenshot` | Capture the screen as an image block for a vision model; uses the active video buffer by default, otherwise adb with foreground/lock/FLAG_SECURE metadata |
@@ -309,6 +310,31 @@ same key needs only "reload certificate"; changing the key requires unpairing
 and re-pairing after verifying the new fingerprint. For details see
 [`docs/app-connection.md`](../docs/app-connection.md).
 
+## Location
+
+`android_location` reports the phone's physical location from the cached last-known
+fix, or requests a fresh fix when `fresh: true` (or when no cached fix exists).
+`timeoutMs` bounds the wait (1000–30000 ms, default 10000). Results include WGS84
+`latitude`/`longitude`, `accuracyMeters`, `ageMs`, `fixTime`, `provider`, `source`
+(`fresh` or `last-known`), and `mock`. A failed fresh request falls back to the cached
+fix with `freshError` when one exists.
+
+- **APP connection**: the helper app uses its normal Android runtime location
+  permission (`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`) and a `location`
+  foreground service type. It requires the separate `location` scope granted by the
+  DSH owner, accepted on the phone during pairing, and Location permission granted to
+  the helper app ("授权定位权限"). It does not need the `shell` scope or Shizuku and
+  never runs adb shell commands. Existing helpers/pairings must be updated and
+  re-paired to obtain the new scope; missing scope/permission yields a clear error.
+- **adb connection**: a bundled probe jar is pushed to `/data/local/tmp` and run via
+  `app_process` as the shell user (which already holds location grants). ColorOS 14
+  redacts coordinates in `dumpsys location`, so the probe reads LocationManager
+  directly instead.
+- System Location must be on. Fresh fixes may activate GPS/network location and can
+  time out indoors; coordinates are WGS84 with no reverse geocoding, and `mock: true`
+  flags simulated locations. The `android-location` skill covers when to call, stale
+  data, permissions and privacy; coordinates are not logged or persisted by the plugin.
+
 ## Coordinates
 
 `android_screenshot` reports `imageWidth`/`imageHeight` (the pixels the model
@@ -358,6 +384,10 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   owner (generation, renewal, key protection). Direct public binding lacks an
   edge proxy's DDoS protection, so bind only trusted LAN/Tailscale/VPN
   addresses.
+- **Location is on demand only**: APP mode needs the updated helper APK, a re-pairing
+  that accepts `location`, and the phone runtime Location permission; adb mode needs
+  Location enabled and `app_process`. Fresh fixes may time out indoors; no reverse
+  geocoding, background tracking, or coordinate logging.
 - **File transfer is file-only**: directories are browse/upload targets, not
   recursive transfers; no delete/rename/mkdir/resume; symbolic links and special
   files are rejected; only configured writable roots are reachable (no `/data/data`,

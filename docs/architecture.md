@@ -4,7 +4,8 @@
 
 ```
 plugin/index.js          apply()：注册工具、skill、提示词、镜像路由、自愈定时器
-├── lib/tools.js         ToolDefinition[]（15 个工具）
+├── lib/tools.js         ToolDefinition[]（16 个工具）
+├── lib/location.js      LocationService：APP helper 定位 RPC + adb 探针与结果校验
 ├── lib/buffer.js        StreamBuffer：无头保活、最近 GOP 缓存、按需 ffmpeg 解码
 ├── lib/device.js        AndroidController：连接、互斥、截图、输入、UI、应用、屏幕
 │   └── lib/adb.js       Adb：进程执行、设备解析、mDNS 发现
@@ -88,6 +89,39 @@ factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行�
   “USB 用于”面板（BACK）→ 复查锁屏，仍然锁着就返回 `locked: true`。
 - `android_text`：ADBKeyboard 已安装时用 `ADB_INPUT_B64` 广播（Unicode 安全），
   否则退回 `input text`（仅 ASCII）；`clear` 用 `KEYCODE_MOVE_END` + 150 次退格。
+
+### 设备定位（`android_location`）
+
+`LocationService` 把两条路径归一到同一载荷（`locationEnabled`、`last`、`fresh`、
+`freshAttempted`、`freshError`），再由同一套纯函数校验坐标、按“最新年龄优先、其次精度、
+最后 provider 名称”选择缓存位置并格式化结果。
+
+- **APP 模式**：`controller.appLocation()` 通过已有设备通道发送 `location.get` RPC，
+  `scopes: ['location']`，超时 = fresh 等待上限 + 8s。helper 的 `LocationOperations`
+  使用 App 自身的 `LocationManager` 和 Android 运行时定位权限（`ACCESS_FINE_LOCATION` /
+  `ACCESS_COARSE_LOCATION`），不使用 Shizuku、不执行 shell 命令；`location.get` 与
+  `location` scope 在 `ShellDeviceOperations` 中独立于 Shizuku 提供，因此仅授予 location
+  的会话不需要 Shizuku 也能连接。Host 在发送 RPC 前检查设备会话的 `location` scope 与
+  `location.get` 能力（旧 helper 缺少能力时提示升级并重新配对）。
+- helper 常驻服务声明 `foregroundServiceType="specialUse|location"` 并持有
+  `FOREGROUND_SERVICE_LOCATION`；`goForeground()` 仅在已授予定位权限且配对本机接受
+  `location` 时带上 `FOREGROUND_SERVICE_TYPE_LOCATION`，系统拒绝补类型时退回仅
+  specialUse 以免崩溃。用户在 Activity 中授权后通过 refresh action 重新调用
+  `startForeground` 补充类型，不重启会话。`LocationOperations` 读取所有已启用 provider
+  的 last-known；fresh 请求 `fused/gps/network` 的可用 provider，忽略请求开始前缓存的
+  `onLocationChanged` 回调，最多等待 `timeoutMs`（1000–30000），精度 ≤50m 可提前结束，
+  finally 中移除定位监听。helper 未授予权限时抛 `location-permission-required`，系统定位
+  关闭时返回 `locationEnabled:false`。
+- **adb 模式**：`plugin/assets/dsh-location-probe.jar`（源码 `tools/java/LocationProbe.java`）
+  推送到 `/data/local/tmp/dsh-android-control-location.jar` 并校验 sha256；通过
+  `CLASSPATH=... /system/bin/app_process / com.magiccrazyman.dsh.location.LocationProbe
+  --timeout-ms N [--fresh]` 以 shell 身份运行。探针经 `ActivityThread.systemMain()` +
+  `createPackageContext("com.android.shell")` 获取包名匹配 UID 的 Context，再用
+  `LocationManager` 读取 last-known 或 fresh 结果，输出单行 `DSH_LOCATION:{...}`。
+  ColorOS 14 的 `dumpsys location` 会把坐标脱敏为 `xx.xx****`，因此不做 dumpsys 回退。
+- 结果：`serial`、`transport`、`source`（fresh/last-known）、`provider`、6 位小数的
+  WGS84 经纬度、精度、`ageMs`、`fixTime`、`mock`，fresh 失败但有缓存时附 `freshError`。
+  坐标只出现在本次工具结果中，不写日志、不写 `state.json`。
 
 ### 视频帧缓冲截图（`android_stream` / buffer 来源）
 

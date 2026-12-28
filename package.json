@@ -47,7 +47,8 @@
   "author": "MagicCrazyMan",
   "scripts": {
     "build:client": "node tools/build-client.mjs",
-    "check:client": "node tools/build-client.mjs --check"
+    "check:client": "node tools/build-client.mjs --check",
+    "build:location-probe": "node tools/build-location-probe.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.25.12"

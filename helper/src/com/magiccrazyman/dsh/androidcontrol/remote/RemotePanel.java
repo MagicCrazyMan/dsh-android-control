@@ -43,12 +43,14 @@ public final class RemotePanel {
     private static final String KEY_ORIGIN = "last_origin";
     private static final int REQUEST_SHIZUKU = 17325;
     private static final int REQUEST_NOTIFICATIONS = 17326;
+    private static final int REQUEST_LOCATION = 17327;
     private static final Map<String, String> SCOPE_LABELS = new LinkedHashMap<>();
 
     static {
         SCOPE_LABELS.put("observe", "观察");
         SCOPE_LABELS.put("input", "控制");
         SCOPE_LABELS.put("files", "文件");
+        SCOPE_LABELS.put("location", "定位");
         SCOPE_LABELS.put("clipboard", "剪贴板");
         SCOPE_LABELS.put("shell", "Shell");
     }
@@ -68,6 +70,8 @@ public final class RemotePanel {
     private final TextView detailView;
     private final TextView shizukuView;
     private final Button shizukuAuthButton;
+    private final TextView locationStatusView;
+    private final Button locationAuthButton;
     private final LinearLayout pairingSection;
     private final EditText originInput;
     private final EditText tlsPinInput;
@@ -101,6 +105,8 @@ public final class RemotePanel {
     private boolean fingerprintLoading;
     private volatile String ownFingerprint = "";
     private volatile boolean startAfterNotification;
+    private volatile boolean startAfterLocation;
+    private int lastLocationGrantState = -1;
     private String lastError = "";
     private String notice = "";
     private final Runnable ticker = new Runnable() {
@@ -125,6 +131,8 @@ public final class RemotePanel {
         detailView = activity.findViewById(R.id.remote_detail);
         shizukuView = activity.findViewById(R.id.shizuku_status);
         shizukuAuthButton = activity.findViewById(R.id.shizuku_auth_button);
+        locationStatusView = activity.findViewById(R.id.location_status);
+        locationAuthButton = activity.findViewById(R.id.location_auth_button);
         pairingSection = activity.findViewById(R.id.remote_pairing_section);
         originInput = activity.findViewById(R.id.remote_origin);
         tlsPinInput = activity.findViewById(R.id.remote_tls_pin);
@@ -150,6 +158,7 @@ public final class RemotePanel {
         tlsPinInput.setSelectAllOnFocus(false);
         claimButton.setOnClickListener(view -> beginClaim());
         shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
+        locationAuthButton.setOnClickListener(view -> requestLocationPermission());
         pollButton.setOnClickListener(view -> pollPending(true));
         cancelPendingButton.setOnClickListener(view -> cancelLocalPending());
         activateButton.setOnClickListener(view -> activatePending());
@@ -194,15 +203,33 @@ public final class RemotePanel {
     }
 
     public void onRequestPermissionsResult(int requestCode, int[] grantResults) {
-        if (requestCode != REQUEST_NOTIFICATIONS) return;
-        boolean start = startAfterNotification;
-        startAfterNotification = false;
-        if (start) {
-            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
-            if (!granted) {
-                notice = "未授予通知权限；常驻服务仍可运行，但状态可能只在系统任务管理器中可见。";
+        if (requestCode == REQUEST_NOTIFICATIONS) {
+            boolean start = startAfterNotification;
+            startAfterNotification = false;
+            if (start) {
+                boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+                if (!granted) {
+                    notice = "未授予通知权限；常驻服务仍可运行，但状态可能只在系统任务管理器中可见。";
+                }
+                startServiceAfterLocationPermission();
             }
-            RemoteDeviceService.enable(activity);
+            updateUi();
+            return;
+        }
+        if (requestCode == REQUEST_LOCATION) {
+            boolean start = startAfterLocation;
+            startAfterLocation = false;
+            if (!hasLocationPermission()) {
+                notice = "未授予定位权限；定位能力暂不可用，可在“授权定位权限”中重试。";
+            } else if (start || RemoteDeviceService.isRunning()) {
+                notice = "";
+            }
+            if (start) {
+                RemoteDeviceService.enable(activity);
+            } else if (hasLocationPermission() && RemoteDeviceService.isRunning()
+                    && paired != null && paired.localScopes.contains("location")) {
+                RemoteDeviceService.refreshForegroundType(activity);
+            }
             updateUi();
         }
     }
@@ -459,7 +486,7 @@ public final class RemotePanel {
             box.setText(scopeLabel(scope) + " — " + scopeDescription(scope));
             box.setTextSize(13f);
             box.setPadding(0, 0, 0, 0);
-            if (!"shell".equals(scope) && !"clipboard".equals(scope)) box.setChecked(true);
+            if (!"shell".equals(scope) && !"clipboard".equals(scope) && !"location".equals(scope)) box.setChecked(true);
             box.setOnCheckedChangeListener((button, checked) -> updateUi());
             scopeBoxes.put(scope, box);
             scopeContainer.addView(box);
@@ -577,7 +604,38 @@ public final class RemotePanel {
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
             return;
         }
+        startServiceAfterLocationPermission();
+    }
+
+    private void startServiceAfterLocationPermission() {
+        if (paired != null && paired.localScopes.contains("location") && !hasLocationPermission()) {
+            startAfterLocation = true;
+            requestLocationPermission();
+            return;
+        }
         RemoteDeviceService.enable(activity);
+    }
+
+    private boolean hasFineLocation() {
+        return activity.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasCoarseLocation() {
+        return activity.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasLocationPermission() {
+        return hasFineLocation() || hasCoarseLocation();
+    }
+
+    private void requestLocationPermission() {
+        if (hasLocationPermission()) return;
+        activity.requestPermissions(new String[]{
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+        }, REQUEST_LOCATION);
     }
 
     private void confirmUnpair() {
@@ -737,6 +795,29 @@ public final class RemotePanel {
             pauseButton.setEnabled(canInteract && !RemoteRuntime.STOPPED.equals(runtime.phase));
             unpairButton.setEnabled(canInteract);
         }
+        updateLocationUi(canInteract);
+    }
+
+    private void updateLocationUi(boolean canInteract) {
+        if (destroyed) return;
+        boolean fine = hasFineLocation();
+        boolean coarse = hasCoarseLocation();
+        int state = fine ? 2 : coarse ? 1 : 0;
+        if (fine) {
+            locationStatusView.setText("定位权限：已授予（精确位置）");
+        } else if (coarse) {
+            locationStatusView.setText("定位权限：已授予（粗略位置，精度较低；可在系统应用信息中改为精确位置）");
+        } else {
+            locationStatusView.setText("定位权限：未授予；“定位”能力需要先在手机授予定位权限。");
+        }
+        locationAuthButton.setVisibility(hasLocationPermission() ? View.GONE : View.VISIBLE);
+        locationAuthButton.setEnabled(canInteract);
+        if (lastLocationGrantState >= 0 && lastLocationGrantState == 0 && state > 0
+                && RemoteDeviceService.isRunning() && paired != null
+                && paired.localScopes.contains("location")) {
+            RemoteDeviceService.refreshForegroundType(activity);
+        }
+        lastLocationGrantState = state;
     }
 
     private void loadOwnFingerprint() {
@@ -764,7 +845,7 @@ public final class RemotePanel {
         if (ShizukuShell.rootBacked()) {
             text = "Shizuku：正在以 root 身份运行。本 App 只接受 ADB/无线调试启动的 shell 身份，不会使用 root 权限。";
         } else if (!ShizukuShell.binderAlive()) {
-            text = "Shizuku：未运行或未安装。控制与 shell 能力需要先安装 Shizuku，并用无线调试/ADB 启动后授权本 App；首次授权必须由你在手机上确认。";
+            text = "Shizuku：未运行或未安装。控制、文件与 shell 能力需要先安装 Shizuku，并用无线调试/ADB 启动后授权本 App；定位能力只使用系统定位权限，不需要 Shizuku。";
         } else if (ShizukuShell.canUse()) {
             text = "Shizuku：已授权，接口为 ADB shell 身份（非 root）。";
         } else {
@@ -777,7 +858,7 @@ public final class RemotePanel {
             if (granted) {
                 text = "Shizuku：接口版本或身份不受支持，需要从无线调试/ADB 启动的 Shizuku。";
             } else {
-                text = "Shizuku：运行中，尚未授权本 App。控制与 shell 能力在授权前不可用。";
+                text = "Shizuku：运行中，尚未授权本 App。控制、文件与 shell 能力在授权前不可用；定位不需要 Shizuku。";
                 showAuth = true;
             }
         }
@@ -805,6 +886,7 @@ public final class RemotePanel {
             case "observe": return "截图、实时画面、应用列表、前台与无障碍界面树";
             case "input": return "点击、滑动、按键和文本（非 ASCII 文本需要 ADBKeyboard）";
             case "files": return "在允许的目录内浏览、上传和下载";
+            case "location": return "使用本 App 的系统定位权限读取手机位置，默认不启用";
             case "clipboard": return "读写手机剪贴板";
             case "shell": return "以 Shizuku shell 身份执行命令，风险最高";
             default: return "";

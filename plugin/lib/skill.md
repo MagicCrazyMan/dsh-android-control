@@ -112,6 +112,13 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   specific commands. Do not use it for taps or text when the dedicated tools fit: those
   keep coordinate mapping and IME handling consistent.
 
+## Location
+
+- `android_location` returns the phone's physical location (last-known or fresh) with
+  accuracy, age and provider. Use it only when the task depends on where the phone is;
+  the `android-location` skill covers staleness, fresh-fix timeouts, APP-mode `location`
+  scope/permission handling and privacy. Do not use shell commands to obtain location.
+
 ## Files
 
 - `android_list_files` lists a directory; `android_pull_file` copies a phone file into the

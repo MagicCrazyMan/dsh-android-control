@@ -1,4 +1,4 @@
-# Bundled scrcpy server
+# Bundled assets
 
 `scrcpy-server-v5.0.1.jar` is the unmodified server component of
 [scrcpy](https://github.com/Genymobile/scrcpy) v5.0.1, downloaded from the
@@ -23,3 +23,17 @@ the workflow downloads the signed APK and manifest from the matching
 manifest sha256, and stages them here before `npm publish`. Local builds only create
 the debug APK under `helper/build/outputs/apk/debug/`; download a signed APK from
 GitHub Releases for manual installation.
+
+## Bundled location probe
+
+`dsh-location-probe.jar` is built from this repository's
+`tools/java/LocationProbe.java` by `node tools/build-location-probe.mjs`
+(JDK 8 target, Android SDK 35 `android.jar`, d8 `--min-api 26`). It is pushed
+to `/data/local/tmp/dsh-android-control-location.jar` only on the adb path and
+executed with `app_process` as the shell user to read LocationManager state;
+APP-mode location goes through the helper app's own Android location
+permission and never uses this jar.
+
+- License: GPL-3.0-or-later (same as this repository)
+- Size: 5714 bytes
+- sha256: `2559230b016db1291bf8688f0b92a48fe0b63a02e845b55ca68ef515010d788d`

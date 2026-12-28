@@ -3,14 +3,15 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
-- 15 个 `android_*` 工具 + 内置 `android-control` skill
+- 16 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
+- 设备定位：APP 模式通过 helper App 的系统定位权限读取（独立 `location` scope，不需要 `shell`/Shizuku）；adb 模式由随包探针读取，避免 ColorOS `dumpsys location` 坐标脱敏
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
   无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码，可选同步声音）与图片流（MJPEG）、触摸/鼠标（实验性）回控输入模式、点击/拖动/滚轮/触屏多点触控回控、客户端截图与录制
 - 已在 OnePlus 8T（Android 14 / ColorOS）上端到端验证
 
 > [!WARNING]
-> **不要连接不信任或来源不明的 DSH 服务。** 包括来历不明的 DSH 地址、配对码、邀请链接，以及由他人控制的 DSH 主机。APP 连接模式在你批准并授予能力后，可让对方读取屏幕截图、无障碍界面树、输入文本、剪贴板和文件，并可能通过 shell 在设备上执行命令；连接不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。请只连接你本人部署或明确信任的 DSH 主机，提交前核对 HTTPS 地址、服务器证书指纹（自签监听时）与主机身份公钥指纹，不要向不信任的主机授予 `shell`、`files` 等能力；发现异常立即暂停连接/解除配对，并在 DSH 中撤销该设备。
+> **不要连接不信任或来源不明的 DSH 服务。** 包括来历不明的 DSH 地址、配对码、邀请链接，以及由他人控制的 DSH 主机。APP 连接模式在你批准并授予能力后，可让对方读取屏幕截图、无障碍界面树、输入文本、剪贴板、文件和手机位置，并可能通过 shell 在设备上执行命令；连接不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。请只连接你本人部署或明确信任的 DSH 主机，提交前核对 HTTPS 地址、服务器证书指纹（自签监听时）与主机身份公钥指纹，不要向不信任的主机授予 `shell`、`files` 等能力；发现异常立即暂停连接/解除配对，并在 DSH 中撤销该设备。
 
 ```
 agent ──tools──▶ Host 插件（连接管理 + adb + 镜像流）──▶ adb server ──▶ 手机
@@ -29,7 +30,8 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   cordis.patch.yml      bundle 入口
   lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
-  lib/tools.js          15 个模型工具的 schema 与实现
+  lib/tools.js          16 个模型工具的 schema 与实现
+  lib/location.js       设备定位：APP helper 定位 RPC 与 adb 定位探针
   lib/files.js          文件传输引擎：路径限制、按设备排队、原子推拉
   lib/file-routes.js    面板文件接口：目录列表、流式上传/下载
   lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
@@ -37,8 +39,9 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   lib/buffer.js         无头视频流保活 + 最近 GOP 缓存 + 按需 ffmpeg 解码（快速截图）
   lib/control.js        scrcpy 控制通道：触摸/滚动/键盘/剪贴板/UHID 鼠标消息
   lib/uhid-mouse.js     UHID 虚拟鼠标：多设备轮换的绝对坐标映射与按键/拖动
-  assets/               随包分发的 scrcpy-server v5.0.1（Apache-2.0）
-  lib/skill.md          模型侧技能说明（按需加载）
+  assets/               随包分发的 scrcpy-server v5.0.1（Apache-2.0）与定位探针 jar
+  lib/skill.md          模型侧技能说明（android-control，按需加载）
+  lib/location-skill.md 模型侧技能说明（android-location，按需加载）
   locale/{en,zh}.json   插件显示名与描述
   README.md             插件安装、配置、限制（英文）
 docs/
@@ -233,6 +236,7 @@ adb install -r path/to/dsh-android-control-helper.apk
 | 工具 | 作用 |
 |---|---|
 | `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
+| `android_location` | 手机物理位置（WGS84 经纬度、精度、年龄、provider）；默认返回缓存，无缓存或 `fresh: true` 时尝试新定位 |
 | `android_connect` | 列出 USB / 记忆的无线端点 / mDNS 端点；强制无线重连（只认真正起来的无线传输） |
 | `android_stream` | 启动/停止/查看无头视频流帧缓冲；供重复或低延迟截图复用 |
 | `android_screenshot` | 截图并以图像块交给视觉模型；有活跃视频缓冲时默认走缓冲，否则用 adb 并返回前台/锁屏/安全窗口元数据 |
@@ -256,6 +260,14 @@ adb install -r path/to/dsh-android-control-helper.apk
 观察或对截图延迟敏感的流程，结束时调用 `android_stream action: "stop"`（空闲
 `streamTtlSeconds` 后也会自动释放）。缓冲截图返回 `source`、`frameAgeMs`，回退时带
 `fallbackReason`。
+
+## 设备定位
+
+`android_location` 返回手机位置（`latitude`/`longitude` 为 WGS84 十进制度、`accuracyMeters`、`ageMs`、`fixTime`、`provider`、`source`、`mock`）。默认优先返回最近的缓存位置；没有缓存或传 `fresh: true` 时尝试获取新定位，`timeoutMs` 默认 10000（1000–30000）。
+
+- **APP 模式（不走 adb shell）**：使用 helper App 自身的 Android 定位权限（`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`）与常驻服务的 `location` 前台服务类型，不经过 Shizuku，也不需要 `shell` scope。需要 DSH 所有者授予 `location` scope、手机配对时勾选“定位”，并在 helper App 中点击“授权定位权限”。旧版 helper 与既有配对需更新 helper APK 并重新配对后才能获得该能力；未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
+- **adb 模式**：随包的小探针 jar 通过 `app_process` 以 shell 身份读取 `LocationManager`，不安装 APK，也不修改系统定位开关。ColorOS 14 的 `dumpsys location` 会把坐标脱敏为 `xx.xx****`，因此不使用它作为位置来源。
+- 两者都要求手机系统定位已开启。`fresh` 可能短暂激活 GPS/网络定位；室内/信号差时可能超时，此时会返回缓存并附 `freshError`，否则返回可操作错误。坐标为 WGS84，不做逆地理编码；`mock: true` 表示位置被模拟。skill 要求仅在任务确实需要手机位置时调用，不轮询、不修改系统设置，也不在日志或状态文件保存坐标。
 
 ## 实时画面面板
 
@@ -525,6 +537,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 模型侧的 `android-control` skill 内置在 [plugin/lib/skill.md](plugin/lib/skill.md)，由插件通过 `ctx.skills.register` 注册，按需加载。它覆盖：
 
 - 观察 → 行动 → 复验循环，禁止盲点连击
+- 设备定位（`android-location` skill）：缓存/fresh 取舍、权限与关闭定位处理、WGS84 与隐私边界
 - 截图坐标、元素 id、物理像素三种坐标的取舍
 - UI 树与视觉的适用场景
 - 中文输入与 ADBKeyboard 的行为
@@ -701,6 +714,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
   被禁用，其他会重建流的操作会自动结束并导出录制。页面隐藏、切后台或关闭页面时的持续
   录制不受保证（隐藏会自动收尾）；长录制受浏览器 Blob 内存上限约束，不做分段落盘、
   暂停/续录，也不支持图片流模式录制。
+- **定位仅按需查询**：APP 模式需要更新后的 helper APK、接受 `location` scope 的重新配对以及手机定位权限（精确或粗略）；adb 模式需要系统定位开启且 `app_process` 可用。室内 fresh 定位可能超时，不支持逆地理编码、后台连续定位或坐标落盘日志。
 - **文件传输仅支持普通文件**：不支持上传/下载整个目录、断点续传、删除、重命名或新建
   目录；目标父目录必须已存在。只能访问 shell 用户可读写的 `fileRoots`，不支持
   `/data/data`、SAF `content://` URI 或云盘；符号链接不可传输。Agent 工具的本机路径
@@ -727,6 +741,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 | 截图全黑 | 屏幕休眠或 FLAG_SECURE；`android_screen action=wake` |
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
+| 定位失败 / 无结果 | 先确认手机系统定位开启；APP 模式检查 `location` scope、helper App 的“授权定位权限”和旧版 helper/配对升级；adb 模式检查当前设备与 `app_process` 可用 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
 | 视频流失败（画面提示「视频流失败」，不会自动切换图片流） | 检查 `android_shell` 里能否运行 `app_process`，或点「刷新」重试、手动切换到「图片流」使用 MJPEG |
 | 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
@@ -742,6 +757,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 ## 安全
 
 - 工具以手机 shell 用户身份执行，具备安装/卸载应用、修改设置的能力；`android_shell` 默认开启，可配置关闭。
+- 设备定位属于敏感数据：APP 模式需显式授予 `location` scope 与系统定位权限；位置只返回给当前模型调用，不写入插件日志或 `state.json`，也不做后台轮询。
 - skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
 - 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
 - 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence（由 web carrier 在投递 handler

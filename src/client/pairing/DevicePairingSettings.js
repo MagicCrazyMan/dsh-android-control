@@ -15,6 +15,7 @@ const SCOPES = [
   { id: 'observe', label: '观察', detail: '截图、应用列表与无障碍界面树' },
   { id: 'input', label: '控制', detail: '点击、滑动、按键和文字输入' },
   { id: 'files', label: '文件', detail: '在允许的目录内浏览、上传和下载' },
+  { id: 'location', label: '定位', detail: '读取手机当前位置，使用 helper App 的系统定位权限，默认不启用' },
   { id: 'clipboard', label: '剪贴板', detail: '读写手机剪贴板，默认不启用' },
   { id: 'shell', label: 'Shell', detail: '以 Shizuku 的 shell 身份执行命令，风险最高' },
 ]
@@ -100,6 +101,7 @@ function ScopePicker({ allowed, value, onChange, disabled = false, compact = fal
         h('span', { key: 'label', className: 'dsh-ac-scope-label' }, [
           scope.label,
           scope.id === 'shell' ? h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '高风险') : null,
+          scope.id === 'location' ? h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '敏感') : null,
         ]),
         h('span', { key: 'detail', className: 'dsh-ac-scope-detail' }, scope.detail),
       ]),

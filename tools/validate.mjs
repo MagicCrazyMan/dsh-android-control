@@ -21,6 +21,10 @@ console.log('validated', tools.length, 'tools:', tools.map(t => t.name).join(', 
 
 // The browser half cannot read package.json at runtime; its embedded version
 // must be bumped together with the package manifest on release.
+assert.ok(existsSync(new URL('../plugin/assets/dsh-location-probe.jar', import.meta.url)), 'bundled location probe jar must exist')
+assert.ok(existsSync(new URL('../plugin/lib/location-skill.md', import.meta.url)), 'android-location skill body must exist')
+assert.ok(existsSync(new URL('../plugin/lib/location.js', import.meta.url)), 'location service module must exist')
+
 const packageJson = JSON.parse(readFileSync(new URL('../plugin/package.json', import.meta.url), 'utf8'))
 const clientSource = readFileSync(new URL('../plugin/client.js', import.meta.url), 'utf8')
 

@@ -3,16 +3,16 @@
 这是 `dsh-android-control` 的**可选**手机端组件，有两个用途：
 
 1. **字段读取**：替代 `uiautomator dump` 读取当前焦点输入框，不占用 UiAutomation，因此可以和 GKD 等常驻无障碍/自动化应用同时运行。
-2. **APP 连接（开发中）**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。当前 APP 模式已支持截图、无障碍 UI 树、应用、屏幕控制、shell、随 APK 打包的 scrcpy-server H.264/H.265 视频、Opus 音频与控制流、MJPEG 图片流回退、剪贴板同步以及受根目录限制的文件浏览/上传/下载；音频听感与正式签名仍在验证/准备中。
+2. **APP 连接（开发中）**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件、定位或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。当前 APP 模式已支持截图、无障碍 UI 树、应用、屏幕控制、shell、随 APK 打包的 scrcpy-server H.264/H.265 视频、Opus 音频与控制流、MJPEG 图片流回退、剪贴板同步、按需定位以及受根目录限制的文件浏览/上传/下载；音频听感与正式签名仍在验证/准备中。
 
-> **安全警告**：不要连接不信任或来源不明的 DSH 服务（包括来源不明的地址、配对码或邀请链接）。APP 连接在你批准并授予能力后，可让 DSH 读取屏幕、无障碍界面、输入文本、剪贴板和文件，并可能通过 shell 执行设备命令；不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。只连接你本人部署或明确信任的主机，核对 HTTPS 地址、服务器证书指纹/证书公钥指纹（自签监听时）与主机身份指纹，并谨慎授予 `shell` 等高风险能力。自签证书和私钥由你自行生成、保管和续期。
+> **安全警告**：不要连接不信任或来源不明的 DSH 服务（包括来源不明的地址、配对码或邀请链接）。APP 连接在你批准并授予能力后，可让 DSH 读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 执行设备命令；不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。只连接你本人部署或明确信任的主机，核对 HTTPS 地址、服务器证书指纹/证书公钥指纹（自签监听时）与主机身份指纹，并谨慎授予 `shell` 等高风险能力。自签证书和私钥由你自行生成、保管和续期。
 
 - 包名：`com.magiccrazyman.dsh.androidcontrol`（debug 变体使用 `.dev` 后缀，可与正式版并存）
 - 正式版与 debug 版共用同一源码；正式发布必须使用仓库之外的长期签名密钥，不要使用 debug 签名分发
 - 随 npm 插件分发的 APK：发布时由 GitHub Actions 注入 `plugin/assets/dsh-android-control-helper.apk`；
   该文件和各版本 APK 不提交到 git，签名 APK 与 `helper-manifest.json` 归档在 GitHub Release 的 `helper-v<版本>` 中
 - 最低 Android 8.0（API 26），目标 Android 14（API 34）
-- 不需要 root；不申请悬浮窗、不抓屏、不监听按键、不保存输入内容
+- 不需要 root；不申请悬浮窗、不抓屏、不监听按键、不保存输入内容；仅在用户授予定位权限并接受 `location` 能力时按需读取位置，不后台持续定位、不保存或上传位置
 
 > 包名迁移：早期内部试用包使用 `com.magiccrazyman.dsh.fieldhelper`（debug 变体
 > `com.magiccrazyman.dsh.fieldhelper.dev`）；现已改为
@@ -97,6 +97,7 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
 - 只响应带正确 token 的 `/field` 请求；不抓屏、不记录按键、不持久化输入文本，
   不保存屏幕内容。
 - 可在系统无障碍设置中随时关闭。
+- `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`（可选）：仅用于 `location` scope 的按需定位。App 内“授权定位权限”按钮同时请求精确与粗略权限，用户可只授予粗略位置；不申请 `ACCESS_BACKGROUND_LOCATION`。常驻服务声明 `specialUse|location` 前台服务类型（`FOREGROUND_SERVICE_LOCATION`），仅在已授予定位权限且本机接受 `location` 时使用 location 类型；撤销权限后定位请求返回明确错误。
 
 ## 操作提示（Toast 与常驻通知）
 
@@ -104,7 +105,7 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 不会出现这些提示）：
 
 - **一次性操作走 Toast**：截图（包括 `android-control` skill 触发的 `android_screenshot`）、
-  UI 树读取、应用列表/启动/停止、shell 命令、文件目录浏览与读写、屏幕唤醒/关闭/解锁、
+  UI 树读取、应用列表/启动/停止、shell 命令、文件目录浏览与读写、位置读取、屏幕唤醒/关闭/解锁、
   亮度与充电保持唤醒设置、headless 进入/恢复等会显示一条短暂的 Toast，例如
   `DSH：触发截图`、`DSH：启动应用 com.example.app`；相同文案在 1.5 秒内重复触发只显示
   一次。
@@ -140,7 +141,7 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 
 如果 DSH 没有公网域名（包括桌面端），DSH 所有者可以在插件配置页开启“独立 HTTPS 设备监听”。此时在手机卡片的“APP 远程连接”区域填写 DSH 设置页显示的监听地址（`https://IP:端口`）和可选字段“服务器证书公钥指纹（64 位十六进制 SHA-256，可带冒号分隔）”。该指纹固定的是服务器叶证书的 SPKI SHA-256，与 DSH 设置页显示的“服务器证书公钥指纹（SHA-256，SPKI）”一致；留空时继续使用系统 CA 校验（适用于原有公网证书服务）。配置了指纹后，配对、状态查询、会话和 WebSocket 都要求服务器证书匹配；不匹配会在发送配对码前失败。提交前的确认对话框会显示 TLS 证书指纹、证书公钥指纹、证书主题/SAN/有效期和 DSH 主机身份指纹，必须手动勾选确认才能提交；提交后仍需 DSH 所有者核对设备公钥指纹并批准。App 不提供忽略证书错误、信任所有证书或自动信任用户安装 CA 的开关。证书同密钥续期无需改手机；更换密钥需先解除配对再重新配对并核对新指纹；运行期证书不匹配会进入配置错误并提示解除配对后重配，不会无限重试。详细安全边界与证书要求见 [docs/app-connection.md](../docs/app-connection.md)。
 
-当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树与焦点字段读取 `ui.field`）、控制（点击、滑动、按键及其 `input.key.repeat` 批量重复、文本、唤醒、应用启动/停止和屏幕控制）、IME 状态读取与切换（`ime.get` / `ime.set`）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树、焦点字段读取需要本机启用本 App 的无障碍服务。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
+当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树与焦点字段读取 `ui.field`）、定位（`location` scope / `location.get`，使用 App 自身的系统定位权限，不经过 Shizuku 或 shell，默认不在本机接受范围中勾选）、控制（点击、滑动、按键及其 `input.key.repeat` 批量重复、文本、唤醒、应用启动/停止和屏幕控制）、IME 状态读取与切换（`ime.get` / `ime.set`）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。除定位外的操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树、焦点字段读取需要本机启用本 App 的无障碍服务；定位只依赖系统定位权限，即使 Shizuku 未运行也能在仅接受 `location` 的配对中使用。旧版配对需更新并重新配对后才能在手机侧勾选“定位”。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
 
 需求 `JDK 17+`、Android SDK Platform 35 与 Build Tools 35.0.0。构建使用 Gradle Wrapper：
 

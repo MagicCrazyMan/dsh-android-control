@@ -725,6 +725,29 @@ export class AndroidController {
   }
 
   /**
+   * Query the helper app's native location provider. The helper reads its own
+   * Android LocationManager with the phone runtime location permission; no
+   * shell command or Shizuku operation is involved.
+   * @param {string} serial
+   * @param {{ fresh?: boolean, timeoutMs?: number }} [options]
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async appLocation(serial, options = {}) {
+    if (!this.#isAppSerial(serial)) throw new Error('appLocation is only used for APP devices')
+    const requested = Number(options.timeoutMs)
+    const timeoutMs = Number.isFinite(requested) && requested > 0
+      ? Math.max(1_000, Math.min(30_000, Math.round(requested)))
+      : 10_000
+    return this.#appRequest(serial, 'location.get', {
+      fresh: options.fresh === true,
+      timeoutMs,
+    }, {
+      scopes: ['location'],
+      timeoutMs: timeoutMs + 8_000,
+    })
+  }
+
+  /**
    * Whether the focused window sets FLAG_SECURE (screen capture shows black).
    * @param {string} serial
    * @returns {Promise<{ secure: boolean, window: string }>}

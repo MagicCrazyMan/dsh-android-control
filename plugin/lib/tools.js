@@ -154,6 +154,40 @@ export function createAndroidTools(ctx, controller, options) {
     }),
 
     tool({
+      name: 'android_location',
+      description: 'Report the phone\'s physical location (WGS84 latitude/longitude, accuracy, age, provider) from its cached last-known fix, or request a fresh fix when fresh is true or no cached fix exists. Use only when the task actually needs the phone\'s location; Location must be enabled on the phone.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          fresh: {
+            type: 'boolean',
+            description: 'Request a new location fix instead of returning a cached last-known fix. May take several seconds and activate GPS/network location.',
+          },
+          timeoutMs: {
+            type: 'number',
+            description: 'Maximum wait for a fresh fix in milliseconds (1000-30000, default 10000).',
+          },
+        },
+      },
+      timeoutMs: 60_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        const location = options.location
+        if (!location) throw new Error('location service is unavailable')
+        const fresh = args.fresh === true
+        let timeoutMs = 10_000
+        if (args.timeoutMs !== undefined) {
+          const requested = requireNumber(args.timeoutMs, 'timeoutMs')
+          timeoutMs = Math.max(1_000, Math.min(30_000, Math.round(requested)))
+        }
+        const result = await location.query({ fresh, timeoutMs, signal: exec.signal })
+        exec.signal?.throwIfAborted()
+        return result
+      },
+    }),
+
+    tool({
       name: 'android_connect',
       description: 'Inspect adb transports (USB and discovered Wi-Fi endpoints), paired APP devices, or select the active transport. "reconnect" dials remembered/discovered Wi-Fi endpoints (a USB cable does not count). "select" pins an adb serial or an "app:<id>" serial returned by "list" and never falls back silently to another transport.',
       parameters: {

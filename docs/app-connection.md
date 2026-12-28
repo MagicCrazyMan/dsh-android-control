@@ -4,7 +4,7 @@
 >
 > 包名：`com.magiccrazyman.dsh.androidcontrol`（debug 变体为 `com.magiccrazyman.dsh.androidcontrol.dev`）。早期内部试用包 `com.magiccrazyman.dsh.fieldhelper` / `.dev` 已停止使用；新旧包不共享应用数据、Shizuku 授权、无障碍状态、电池白名单或配对，安装新包前需卸载旧包并重新授权/配对。
 >
-> **安全警告**：不要连接不信任或来源不明的 DSH 服务。APP 连接在所有者批准且本机授予权限后，可读取屏幕、无障碍界面、输入文本、剪贴板和文件，并可能通过 shell 控制设备；不受信任的 DSH 服务会导致隐私泄露和设备被控制的风险。只连接你本人部署或明确信任的主机，并在提交配对前核对 HTTPS 地址与主机指纹。
+> **安全警告**：不要连接不信任或来源不明的 DSH 服务。APP 连接在所有者批准且本机授予权限后，可读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 控制设备；不受信任的 DSH 服务会导致隐私泄露和设备被控制的风险。只连接你本人部署或明确信任的主机，并在提交配对前核对 HTTPS 地址与主机指纹。
 
 ## 设计边界
 
@@ -194,6 +194,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `observe` | `ui.tree` | 从本 App 的无障碍服务读取当前活动窗口的紧凑界面树；需要用户已启用无障碍服务，密码框文本不返回 |
 | `observe` | `ui.field` | 从本 App 的无障碍服务读取当前焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本，需要用户已启用无障碍服务 |
 | `observe` | `device.size` | 通过 `wm size` 解析物理/覆盖显示尺寸，供面板归一化坐标与截图流使用 |
+| `location` | `location.get` | 使用 helper App 自身的 Android 定位权限（精确或粗略）读取最后已知位置或请求新定位；不经过 Shizuku 或 shell，不需要 `shell` scope；系统定位关闭或未授权时返回明确错误 |
 | `input` | `input.tap` | 通过 Shizuku shell 执行 `input tap` |
 | `input` | `input.swipe` | 通过 Shizuku shell 执行 `input swipe` |
 | `input` | `input.key` | 通过 Shizuku shell 执行 `input keyevent`；可选 `repeat`（1–100）批量发送，能力名 `input.key.repeat`（旧 helper 未上报时 Host 逐次发送） |
@@ -211,7 +212,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 | `files` | `files.writeChunk` / `files.rename` / `files.delete` | 按偏移写入分块（每块最多 160 KiB，第一块截断创建）、发布改名与清理暂存路径；由 Host 先做根目录与符号链接校验 |
 | `shell` | `shell.exec` | 通过 `/system/bin/sh -c` 执行命令，必须显式授予 `shell` |
 
-`android_screenshot`、`android_ui`、`android_text`、`android_app` 和 `android_screen` 已接入上述 APP 操作；截图结果中的 `source` 为 `"app"`。APP 模式下的 `android_ui` 只读取当前活动窗口，节点过滤/截断规则与 adb 路径一致，但可读范围取决于目标 App 暴露的无障碍节点；无障碍服务未启用时返回明确错误，不占用 UiAutomation。APP 模式下暂时拿不到 `windowInfo`，因此截图结果的前台应用和 FLAG_SECURE 提示可能为空/false，不能据此判断界面未被保护。
+`android_screenshot`、`android_ui`、`android_text`、`android_app`、`android_screen` 和 `android_location` 已接入上述 APP 操作；截图结果中的 `source` 为 `"app"`。APP 模式下的 `android_ui` 只读取当前活动窗口，节点过滤/截断规则与 adb 路径一致，但可读范围取决于目标 App 暴露的无障碍节点；无障碍服务未启用时返回明确错误，不占用 UiAutomation。APP 模式下暂时拿不到 `windowInfo`，因此截图结果的前台应用和 FLAG_SECURE 提示可能为空/false，不能据此判断界面未被保护。
 
 APP 模式下输入条与虚拟键盘的字段读取、IME 编辑状态检测和 ADBKeyboard 切换分别通过
 `ui.field`、`ime.get`、`ime.set` 走 APP 设备通道；退格、回车、光标移动和文本输入复用
@@ -270,6 +271,8 @@ MJPEG，视频流失败时停留并提示「视频流失败」，可手动切换
 `android_list_files` / `android_push_file` / `android_pull_file` 工具和面板 `/android/files/*`
 路由；当前没有断点续传，失败时的 `.dsh-part-*` 暂存文件按尽力清理处理。启用此功能需要在
 DSH 批准和手机本机接受时都包含 `files` scope。
+
+`location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 `location.get` 返回 `location-permission-required`；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要升级 helper APK 并重新配对（新邀请包含 `location`）后才能在手机侧接受；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
 
 Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当前 Shizuku API 13.1.5 已移除旧的 `newProcess` 接口；UserService 是官方支持的替代。使用 root 身份启动的 Shizuku 会被 App 拒绝，不会借道获得 root。每个命令是短生命周期进程，有超时、输出上限与截断标记；App 销毁服务时解绑。
 

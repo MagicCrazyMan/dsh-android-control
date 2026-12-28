@@ -16,8 +16,10 @@
     <string name="a11y_description">仅供 DeepSeek Harness 安卓远程控制面板使用：响应本机面板请求，读取当前焦点输入框的文本和选区；不抓屏、不记录按键。</string>
     <string name="remote_title">APP 远程连接</string>
     <string name="remote_intro">在 DSH 中生成一次性邀请并批准后，手机可主动连接 DSH，不需要 adb。配对只建立通道；本机会再次选择接受的能力，并可随时暂停或解除。</string>
-    <string name="remote_security_warning">安全警告：只可连接你本人控制且信任的 DSH 服务。不要连接来源不明的 DSH 地址、配对码或邀请。不受信任的 DSH 获得授权后可读取屏幕、无障碍界面、输入文本、剪贴板和文件，并可能通过 shell 控制设备，导致隐私泄露或设备被控制。请核对 HTTPS 地址、服务器证书指纹、证书公钥指纹与主机指纹，并只授予你信任的能力。自签证书和私钥由你自行生成、保管和续期。</string>
+    <string name="remote_security_warning">安全警告：只可连接你本人控制且信任的 DSH 服务。不要连接来源不明的 DSH 地址、配对码或邀请。不受信任的 DSH 获得授权后可读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 控制设备，导致隐私泄露或设备被控制。请核对 HTTPS 地址、服务器证书指纹、证书公钥指纹与主机指纹，并只授予你信任的能力。自签证书和私钥由你自行生成、保管和续期。</string>
     <string name="remote_shizuku_auth">授权 Shizuku</string>
+    <string name="remote_location_status">定位权限：检查中…</string>
+    <string name="remote_location_auth">授权定位权限</string>
     <string name="remote_origin_hint">https://dsh.example.com</string>
     <string name="remote_tls_pin_hint">服务器证书公钥指纹（可选，64 位十六进制 SHA-256）</string>
     <string name="remote_code_hint">XXXX-XXXX-XXXX</string>

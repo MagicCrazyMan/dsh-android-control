@@ -7,7 +7,7 @@
 DSH（DeepSeek Harness）插件 **dsh-android-control**：通过 adb（USB / Wi-Fi）控制一台
 真实 Android 手机，并提供 Web 实时画面面板。
 
-- 15 个 `android_*` 工具 + 内置 `android-control` skill（含文件传输、视频帧缓冲快速截图）；
+- 16 个 `android_*` 工具 + 内置 `android-control` / `android-location` skill（含文件传输、视频帧缓冲快速截图、设备定位）；
 - 无 root，手机端不常驻 agent（临时用 `app_process` 跑 scrcpy-server）；
 - 面板：WebSocket H.264/H.265 视频流 + MJPEG 图片流，点击/拖拽回控；
 - 已在 OnePlus 8T（Android 14 / ColorOS）上验证。
@@ -26,9 +26,10 @@ plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   lib/scrcpy.js   scrcpy-server 生命周期 + 视频协议解析
   lib/buffer.js   无头视频流保活 + 最近 GOP 缓存 + 按需 ffmpeg 解码
   lib/live.js     MJPEG 采集循环（图片流）
-  lib/tools.js    15 个工具定义
+  lib/tools.js    16 个工具定义
+  lib/location.js 设备定位：APP helper 原生定位 RPC 与 adb 定位探针
   lib/skill.md    模型侧技能说明（运行时注册）
-  assets/         scrcpy-server 5.0.1（Apache-2.0）
+  assets/         scrcpy-server 5.0.1（Apache-2.0）与 dsh-location-probe.jar
 docs/              architecture.md / development.md
 tools/             开发冒烟脚本（不参与运行时）
 ```
@@ -39,7 +40,10 @@ tools/             开发冒烟脚本（不参与运行时）
 npm install                                    # 安装 esbuild 等开发依赖
 npm run build:client                           # 从 src/client/ 生成 plugin/client.js
 npm run check:client                           # 确认生成产物与源码同步
-node tools/validate.mjs                        # 校验 15 个工具定义
+node tools/validate.mjs                        # 校验 16 个工具定义
+node tools/location-test.mjs                   # 定位解析/探针/APP scope 与工具离线测试
+node tools/location-probe.mjs                  # KB2000 定位真机冒烟（默认脱敏输出，--fresh 请求新定位）
+npm run build:location-probe                   # 从 tools/java/LocationProbe.java 重建定位探针 jar
 node tools/buffer-test.mjs                     # 视频帧缓冲与截图回退测试（假流，不碰真机）
 node tools/executables-test.mjs                # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg）
 node tools/device-listener-test.mjs            # 独立 HTTPS 监听、证书校验与所有者路由测试（需 openssl）
@@ -90,6 +94,7 @@ plugin_manager set_plugin include:android-control enabled=true
   （例如要求输入锁屏密码、指纹/人脸验证或其他用户验证），立即停止并让用户自己完成，
   之后再用 `pm list packages` / `dumpsys package` 核实安装结果；不要猜测或代输密码。
 - 视频/音频编码在手机端（MediaCodec 硬件编码），宿主不转码。
+- **设备定位分两条路径**：APP 模式必须由 helper App 用自身 Android 定位权限（`ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION`）和 `LocationManager` 读取，独立 `location` scope、`location.get` RPC，不依赖 Shizuku/shell；常驻服务声明 `specialUse|location` 前台服务类型并只在权限与配对含 location 时启用 location 类型，权限更新后通过 refresh action 补类型；旧配对需升级 helper 并重新配对。adb 模式用 `plugin/assets/dsh-location-probe.jar` 经 `app_process` 以 shell 身份运行（`dumpsys location` 在 ColorOS 坐标脱敏，不要用它）；不要记录坐标或写入状态文件。
 - **独立 HTTPS 设备监听默认关闭**：配置字段 `listenerEnabled` / `listeners` /
   `tlsCertPath` / `tlsKeyPath` 均为 volatile；只允许显式 IPv4/IPv6 字面量（拒绝
   `0.0.0.0`、`::` 与主机名），只把 `createDeviceRouteSet().deviceRoutes/deviceUpgrades`

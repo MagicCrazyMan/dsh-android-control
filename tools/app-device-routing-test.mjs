@@ -7,8 +7,10 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AppDeviceManager } from '../plugin/lib/app-devices.js'
 import { AndroidController } from '../plugin/lib/device.js'
+import { LocationService } from '../plugin/lib/location.js'
 import { createAndroidTools } from '../plugin/lib/tools.js'
 
 const deviceId = 'A'.repeat(43)
@@ -23,10 +25,10 @@ const device = {
   manufacturer: 'OnePlus',
   androidVersion: '14',
   appVersion: '0.2.0',
-  scopes: ['observe', 'input', 'shell'],
-  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
+  scopes: ['observe', 'input', 'location', 'shell'],
+  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
   online: true,
-  connection: { online: true, scopes: ['observe', 'input', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
+  connection: { online: true, scopes: ['observe', 'input', 'location', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
 }
 const pairing = { listDevices: () => [device] }
 const hub = {
@@ -150,6 +152,23 @@ const hub = {
       if (params.command === 'fail') return { code: 2, output: 'boom', truncated: false, timedOut: false }
       return { code: 0, output: 'ok\n', truncated: false, timedOut: false }
     }
+    if (method === 'location.get') {
+      return {
+        locationEnabled: true,
+        last: [{
+          provider: 'fused',
+          latitude: 12.345678,
+          longitude: 123.456789,
+          accuracyMeters: 20,
+          timeMs: 1_700_000_000_000,
+          ageMs: 1_000,
+          mock: false,
+        }],
+        fresh: null,
+        freshAttempted: false,
+        freshError: null,
+      }
+    }
     return {}
   },
 }
@@ -163,7 +182,11 @@ controller.adb = {
 controller.appDevices = new AppDeviceManager({ pairing, hub })
 await controller.ready
 
-const tools = createAndroidTools({ get: () => undefined }, controller, { visionHint: 'test' })
+const jarPath = fileURLToPath(new URL('../plugin/assets/dsh-location-probe.jar', import.meta.url))
+const tools = createAndroidTools({ get: () => undefined }, controller, {
+  visionHint: 'test',
+  location: new LocationService({ controller, jarPath }),
+})
 const tool = name => tools.find(item => item.name === name)
 
 try {
@@ -324,6 +347,14 @@ try {
   assert.ok(calls.slice(wakeCount).some(call => call.method === 'input.tap'))
   const shellResult = await tool('android_shell').execute({ command: 'echo ok' }, {})
   assert.equal(shellResult.output, 'ok')
+  const locationResult = await tool('android_location').execute({ fresh: true, timeoutMs: 3000 }, {})
+  assert.equal(locationResult.transport, 'app')
+  assert.equal(locationResult.source, 'last-known')
+  assert.equal(locationResult.provider, 'fused')
+  assert.equal(locationResult.serial, appSerial)
+  const locationCall = calls.find(call => call.method === 'location.get')
+  assert.deepEqual(locationCall.params, { fresh: true, timeoutMs: 3000 })
+  assert.deepEqual(locationCall.options.scopes, ['location'])
   const typed = await tool('android_text').execute({ text: 'hello', clear: true }, {})
   assert.deepEqual(typed, { method: 'input', characters: 5, cleared: true })
   assert.equal(calls.find(call => call.method === 'input.text').options.scopes[0], 'input')

@@ -2,6 +2,20 @@
 
 ## [未发布]
 
+### Added
+
+- **设备定位工具与 skill**：新增 `android_location` 工具与独立 `android-location`
+  skill，按需返回手机物理位置（WGS84 经纬度、精度、年龄、provider、是否 mock），默认
+  使用缓存位置，无缓存或 `fresh: true` 时请求新定位并支持 1000–30000 ms 超时；fresh
+  失败但有缓存时返回缓存并附 `freshError`。APP 模式通过 helper App 自身的 Android 定位
+  权限（精确或粗略）与 `LocationManager` 读取，新增独立 `location` scope 与 `location.get`
+  能力，不经过 Shizuku 或 adb shell，不需要 `shell` scope；helper 常驻服务声明
+  `specialUse|location` 前台服务类型、提供“授权定位权限”按钮并在权限变更后刷新前台类型。
+  adb 模式使用随包分发的 `dsh-location-probe.jar` 通过 `app_process` 读取 LocationManager
+  （ColorOS 14 的 `dumpsys location` 会脱敏坐标）。Host 校验并规范化结果、保留 mock 标记，
+  不在日志或 `state.json` 保存坐标；旧版 helper 与既有配对需更新 helper APK 并重新配对后
+  才能授予 `location` 能力。
+
 ### Fixed
 
 - **APP 连接模式下的输入条与虚拟键盘**：helper 新增 `ui.field`（无障碍读取当前焦点

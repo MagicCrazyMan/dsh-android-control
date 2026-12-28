@@ -11,6 +11,7 @@ public class DeviceNoticeFormatterTest {
         assertEquals("DSH：触发截图", DeviceNoticeFormatter.screenshot());
         assertEquals("DSH：读取界面树", DeviceNoticeFormatter.uiTree());
         assertEquals("DSH：执行 shell 命令", DeviceNoticeFormatter.shell());
+        assertEquals("DSH：读取设备位置", DeviceNoticeFormatter.location());
         assertEquals("DSH：充电保持唤醒：开", DeviceNoticeFormatter.screenStayAwake(true));
         assertEquals("DSH：充电保持唤醒：关", DeviceNoticeFormatter.screenStayAwake(false));
         assertEquals("DSH：设置亮度 42%", DeviceNoticeFormatter.screenBrightness(42));

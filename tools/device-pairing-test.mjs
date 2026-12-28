@@ -542,6 +542,18 @@ try {
     assert.equal(registry.includes('signature'), false)
     assert.equal(registry.includes('ticket'), false)
   })
+
+  check('Location scope is normalized in canonical order and granted only when requested', () => {
+    const dir = join(root, 'location-scope')
+    const service = new DevicePairingService({ stateDir: dir })
+    const device = makeDevice()
+    const invitation = service.createInvitation({ scopes: ['shell', 'location', 'observe'] })
+    assert.deepEqual(invitation.allowedScopes, ['observe', 'location', 'shell'])
+    const pending = claim(service, invitation, device)
+    service.decidePending({ pendingId: pending.pendingId, approve: true, scopes: ['observe', 'location'] })
+    const ticket = deviceTicket(service, device).ticket
+    assert.deepEqual(ticket.scopes, ['observe', 'location'])
+  })
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

@@ -30,6 +30,7 @@ import { FILES_DOWNLOAD_PATH, FILES_LIST_PATH, FILES_UPLOAD_PATH, createFileRout
 import { InputSessionStore } from './lib/input.js'
 import { encodeLiveWsEvent } from './lib/live-ws.js'
 import { MirrorHub } from './lib/live.js'
+import { LocationService } from './lib/location.js'
 import { createOps, OP_LANES } from './lib/ops.js'
 import { ScrcpyStream, SCRCPY_VERSION } from './lib/scrcpy.js'
 import { createAndroidTools } from './lib/tools.js'
@@ -131,9 +132,10 @@ const PANEL_WS_PATH = '/android/panel.ws'
 /** Legacy alias for the generic panel channel: capture-mode key stream. */
 const KEY_WS_PATH = '/android/keys.ws'
 
-const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. For repeated or latency-sensitive screenshots, start the headless video buffer with `android_stream` and stop it when finished. Load the `android-control` skill before a multi-step phone task.'
+const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. For repeated or latency-sensitive screenshots, start the headless video buffer with `android_stream` and stop it when finished. Use `android_location` only when the task needs the phone\'s physical location. Load the `android-control` skill before a multi-step phone task.'
 
 const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: lossless or fast buffered screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch, screen state and file transfer.'
+const LOCATION_SKILL_DESCRIPTION = 'Read the Android phone\'s physical location (WGS84 coordinates, accuracy, age, provider) when a task needs it: last-known cache vs fresh fix, helper location permission, disabled location, timeouts and privacy.'
 
 /**
  * Resolve the plugin state directory.
@@ -245,6 +247,11 @@ export function apply(ctx, config = {}) {
   })
   const transfers = new FileTransferManager({ controller, logger: ctx.logger })
   const inputSessions = new InputSessionStore()
+  const location = new LocationService({
+    controller,
+    jarPath: fileURLToPath(new URL('./assets/dsh-location-probe.jar', import.meta.url)),
+    logger: ctx.logger,
+  })
   const debugEnabled = () => controller.config.debug === true
   const jarPath = fileURLToPath(new URL(`./assets/scrcpy-server-v${SCRCPY_VERSION}.jar`, import.meta.url))
   // The browser panel keeps its own stream instance so H.265/audio/60fps
@@ -289,6 +296,7 @@ export function apply(ctx, config = {}) {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
     transfers,
     streamBuffer,
+    location,
     onSelect: () => inputSessions.invalidate(),
   })) {
     if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
@@ -1306,19 +1314,24 @@ export function apply(ctx, config = {}) {
 
   const skills = ctx.get('skills')
   if (skills) {
-    let content = ''
-    try {
-      content = readFileSync(new URL('./lib/skill.md', import.meta.url), 'utf8')
-    } catch (error) {
-      ctx.logger?.warn?.(`[android-control] skill body unavailable: ${error?.message ?? error}`)
-    }
-    if (content !== '') {
-      ctx.effect(() => skills.register({
-        name: 'android-control',
-        description: SKILL_DESCRIPTION,
-        source: 'runtime',
-        content,
-      }), 'android-control.skill')
+    for (const skill of [
+      { name: 'android-control', description: SKILL_DESCRIPTION, file: './lib/skill.md' },
+      { name: 'android-location', description: LOCATION_SKILL_DESCRIPTION, file: './lib/location-skill.md' },
+    ]) {
+      let content = ''
+      try {
+        content = readFileSync(new URL(skill.file, import.meta.url), 'utf8')
+      } catch (error) {
+        ctx.logger?.warn?.(`[android-control] skill ${skill.name} body unavailable: ${error?.message ?? error}`)
+      }
+      if (content !== '') {
+        ctx.effect(() => skills.register({
+          name: skill.name,
+          description: skill.description,
+          source: 'runtime',
+          content,
+        }), `${skill.name}.skill`)
+      }
     }
   }
 }

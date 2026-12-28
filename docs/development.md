@@ -36,6 +36,10 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 （`Ctrl+F5`）。`npm run check:client` 会检查 `plugin/client.js` 是否与源码同步；
 `plugin/client.js` 是生成产物，不要直接修改。
 
+定位探针 jar（`plugin/assets/dsh-location-probe.jar`）由 `npm run build:location-probe` 从
+`tools/java/LocationProbe.java` 构建（需要 JDK、Android SDK 35 `android.jar` 与 `d8`），
+产物提交到仓库；修改探针后重新构建并更新 `plugin/assets/README.md` 中的大小与 sha256。
+
 只有替换整个已安装包、或改动 profile 的 bundle 列表时才需要重启 dsh web。
 
 ## 冒烟脚本
@@ -49,7 +53,9 @@ export ADB_SERVER_SOCKET=tcp:127.0.0.1:5037
 node tools/smoke.mjs        # status + 截图 + UI dump（dump 不可用时记录跳过，不算失败）
 node tools/client-loader-test.mjs # Client loader factory/React external/slot/样式注入契约
 node tools/client-modules-test.mjs # 媒体、键盘布局、输入能力等纯客户端模块测试
-node tools/validate.mjs     # 15 个工具的 schema/定义校验
+node tools/validate.mjs     # 16 个工具的 schema/定义校验
+node tools/location-test.mjs # 定位解析/探针/APP scope/工具契约离线测试
+node tools/location-probe.mjs # KB2000 定位真机冒烟（默认输出脱敏，--fresh 请求新定位）
 node tools/window-info-test.mjs # 单次 dumpsys window 的前台窗口/FLAG_SECURE 解析测试
 node tools/buffer-test.mjs  # 视频帧缓冲、TTL 与缓冲/回退截图路径测试（假流，离线）
 node tools/executables-test.mjs # adb/ffmpeg 路径设置优先级与解码回退测试（假 ffmpeg，离线）
@@ -185,6 +191,7 @@ node tools/mirror-activity-test.mjs         # 图片流建立/设备切换/关�
 node tools/device-protocol-interop-test.mjs # Node↔Java 签名文本、密钥 ID 与双向验签
 node tools/app-files-test.mjs                # APP 文件浏览/上传/下载与路径边界
 ./helper/gradlew -p helper testDebugUnitTest assembleDebug
+node tools/location-test.mjs                # 定位：载荷校验、adb 探针 staging、APP helper 定位权限路由
 ```
 
 真机（KB2000）验证项、当前已实现的操作范围与部署前提见 `docs/app-connection.md`。在

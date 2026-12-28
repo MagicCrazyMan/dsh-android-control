@@ -26,6 +26,10 @@ final class DeviceNoticeFormatter {
         return "DSH：读取前台应用";
     }
 
+    static String location() {
+        return "DSH：读取设备位置";
+    }
+
     static String appLaunch(String packageName) {
         return "DSH：启动应用 " + shorten(packageName, MAX_DETAIL_CHARS);
     }

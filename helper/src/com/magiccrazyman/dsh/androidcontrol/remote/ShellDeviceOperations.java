@@ -26,16 +26,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * APP-mode operations backed by Shizuku's shell-UID UserService.
+ * APP-mode operations. Shizuku's shell-UID UserService backs input, app
+ * management, screen state/settings, files and raw shell; location uses the
+ * helper app's own runtime location permission and never touches Shizuku.
  *
  * Every operation checks the effective session scope again on the device.
- * This set covers input, app management, screen state/settings and raw shell;
- * screenshot/video, UI trees, text input and files require the binary channel
- * or additional accessibility work and are not advertised yet.
  */
 final class ShellDeviceOperations implements DeviceOperations {
     private static final List<String> SUPPORTED_SCOPES =
-            Collections.unmodifiableList(Arrays.asList("observe", "input", "files", "shell"));
+            Collections.unmodifiableList(Arrays.asList("observe", "input", "files", "location", "shell"));
     private static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
             "apps.current", "apps.launch", "apps.list", "apps.stop",
             "device.size",
@@ -62,6 +61,7 @@ final class ShellDeviceOperations implements DeviceOperations {
             + "editor { print; left--; if (left<=0) editor=0 }'";
     private final Context context;
     private final DeviceActivityNotifier notifier;
+    private final LocationOperations locationOperations;
     private long lastUiTreeAt;
     /** Non-secret display brightness backup used only by screen.headless/restore. */
     private String displayBackup;
@@ -76,6 +76,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     ShellDeviceOperations(Context context) {
         this.context = context.getApplicationContext();
         this.notifier = new DeviceActivityNotifier(this.context);
+        this.locationOperations = new LocationOperations(this.context);
     }
 
     static List<String> supportedLocalScopes() {
@@ -84,17 +85,28 @@ final class ShellDeviceOperations implements DeviceOperations {
 
     @Override
     public List<String> availableScopes() {
-        if (!ShizukuShell.canUse()) return new ArrayList<>();
-        return new ArrayList<>(SUPPORTED_SCOPES);
+        List<String> scopes = new ArrayList<>();
+        if (ShizukuShell.canUse()) {
+            scopes.add("observe");
+            scopes.add("input");
+            scopes.add("files");
+        }
+        scopes.add("location");
+        if (ShizukuShell.canUse()) scopes.add("shell");
+        return scopes;
     }
 
     @Override
     public List<String> capabilities() {
-        if (!ShizukuShell.canUse()) return new ArrayList<>();
-        List<String> capabilities = new ArrayList<>(CAPABILITIES);
-        if (hasHevcEncoder()) capabilities.add("scrcpy.h265");
-        if (android.os.Build.VERSION.SDK_INT >= 29) capabilities.add("scrcpy.audio");
-        if (FieldAccessibilityService.isRunning()) capabilities.add("ui.tree");
+        List<String> capabilities = new ArrayList<>();
+        // Location uses the helper app's own runtime permission, not Shizuku.
+        capabilities.add("location.get");
+        if (ShizukuShell.canUse()) {
+            capabilities.addAll(CAPABILITIES);
+            if (hasHevcEncoder()) capabilities.add("scrcpy.h265");
+            if (android.os.Build.VERSION.SDK_INT >= 29) capabilities.add("scrcpy.audio");
+            if (FieldAccessibilityService.isRunning()) capabilities.add("ui.tree");
+        }
         return capabilities;
     }
 
@@ -121,6 +133,10 @@ final class ShellDeviceOperations implements DeviceOperations {
         switch (method) {
             case "device.status":
                 return status();
+            case "location.get":
+                operation.requireScope("location");
+                notifier.toast(DeviceNoticeFormatter.location());
+                return locationOperations.get(params, operation);
             case "device.size":
                 operation.requireScope("observe");
                 return deviceSize(operation);
