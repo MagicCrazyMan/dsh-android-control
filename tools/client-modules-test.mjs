@@ -121,4 +121,15 @@ assert.ok(callStart >= 0, 'AndroidMirror must call renderMirrorView')
 const callBlock = indexSource.slice(callStart, indexSource.indexOf('\n  })', callStart))
 assert.match(callBlock, /\n    imeState,/, 'AndroidMirror must pass imeState to renderMirrorView')
 
+// Video stream failure stays in the video view and reports the failure instead
+// of silently falling back to the MJPEG image stream.
+const videoSessionSource = readClientFile('mirror/videoSession.js')
+assert.ok(!videoSessionSource.includes('setView'), 'video session must not switch the view on failure')
+assert.ok(!videoSessionSource.includes('已切回图片流'), 'video session failure must not mention image fallback')
+assert.match(videoSessionSource, /setFailed\(true\)/, 'video session marks the stream as failed')
+assert.match(videoSessionSource, /setStatus\(`视频流失败：\$\{message\}`, 'error'\)/, 'video session reports an error')
+assert.ok(!indexSource.includes('videoStreamAvailable !== true'), 'APP capability does not auto-switch to image stream')
+const mirrorViewSource = readClientFile('mirror/MirrorView.js')
+assert.ok(mirrorViewSource.includes('dsh-android-stream-failed'), 'video failure overlay is rendered')
+
 console.log('validated extracted client media, keyboard and input-capability modules')

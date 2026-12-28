@@ -192,16 +192,6 @@ function AndroidMirror() {
   /** Host-side mouse backend lifecycle: idle → pending → enabled. */
   const mouseBackendRef = React.useRef({ state: 'idle', mode: null, token: 0 })
   const [info, setInfo] = React.useState(null)
-  const lastTransportRef = React.useRef(null)
-  React.useEffect(() => {
-    const transport = info?.transport ?? null
-    if (transport !== lastTransportRef.current) {
-      // APP devices without the scrcpy bridge expose only the MJPEG screenshot
-      // path; select it automatically but still let the user try video manually.
-      if (transport === 'app' && info?.videoStreamAvailable !== true) setView(VIEW.image)
-      lastTransportRef.current = transport
-    }
-  }, [info])
   const [debugOn, setDebugOn] = React.useState(false)
   const [stayAwakeBusy, setStayAwakeBusy] = React.useState(false)
   const [bitrate, setBitrate] = React.useState(0)
@@ -746,7 +736,6 @@ function AndroidMirror() {
     setFrameReadyKey,
     setStatus,
     setFailed,
-    setView,
     view,
     soundOn,
     setSoundNotice,

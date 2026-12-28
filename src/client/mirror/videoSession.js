@@ -12,7 +12,6 @@ export function startVideoSession({
   setFrameReadyKey,
   setStatus,
   setFailed,
-  setView,
   view,
   soundOn,
   setSoundNotice,
@@ -104,8 +103,8 @@ export function startVideoSession({
       setReload(value => value + 1)
       return
     }
-    setStatus(`视频流不可用（${message}），已切回图片流`, 'warning')
-    setView(VIEW.image)
+    setFailed(true)
+    setStatus(`视频流失败：${message}`, 'error')
   }
 
   const drawFrame = (frame) => {

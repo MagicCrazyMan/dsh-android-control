@@ -815,6 +815,14 @@ if (mode === MODE.ready) {
         h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '受保护内容'),
         h('div', { style: { opacity: 0.8 } }, '当前页面设置了 FLAG_SECURE，画面被系统屏蔽；点击、滑动与按键仍然有效'))
       : null,
+    view === VIEW.video && failed
+      ? h('div', {
+        className: 'dsh-android-stream-failed',
+        role: 'alert',
+      },
+        h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '视频流失败'),
+        h('div', { style: { opacity: 0.8 } }, '点击右侧「刷新」重试，或切换到图片流'))
+      : null,
     messageLayer,
     recordingIsland,
     inputBarVisible

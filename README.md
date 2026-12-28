@@ -134,7 +134,7 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
    常驻自动化工具共存；未安装/未启用时 Host 自动回退到 `uiautomator dump`。
 2. **配对式 APP 远程连接**：通过一次性邀请与 DSH 所有者配对，由手机主动连接受信任的 DSH
    服务，无需 adb 即可使用观察、控制、文件、Shell 等已授权能力，并支持实时画面面板
-   （H.264/H.265 视频、Opus 音频、MJPEG 回退与回控）。配对、scope 与协议细节见
+  （H.264/H.265 视频、Opus 音频、MJPEG 图片流与回控）。配对、scope 与协议细节见
    [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
    [helper/README.md](helper/README.md) 与 [docs/release.md](docs/release.md)。
    APP 模式下，截图、UI 树、应用/文件/Shell 等一次性操作会在手机上显示简短 Toast；
@@ -260,8 +260,10 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   支持 HEVC 解码时才启用 H.265；没有已保存的编码选择时，支持则默认 H.265，否则
   H.264。用户在详细信息里选过编码后会保存到 localStorage，下次优先尝试已保存的
   选择；若已保存 H.265 但当前环境不支持，会自动回退 H.264，弹出 Warning 消息
-  「已自动退回 H.264」，完整原因显示在详细信息浮窗的「提示信息」行
-- **图片流**：切到 MJPEG（2–3 fps，WebCodecs 不可用时自动回退）
+  「已自动退回 H.264」，完整原因显示在详细信息浮窗的「提示信息」行。连接或解码最终
+  失败时停留在视频流视图并提示「视频流失败」，不会自动切换到图片流；可点「刷新」
+  重试，或在右侧栏手动切换到图片流
+- **图片流**：手动切换到 MJPEG（2–3 fps）；浏览器不支持 WebCodecs 时默认使用图片流
 - **声音（可选）**：视频流模式下展开右侧栏点「切换手机声音」按钮可在浏览器中同步播放手机声音。默认关闭；
   点击后宿主以 Opus 48 kHz 双声道采集手机播放输出，浏览器用 WebCodecs `AudioDecoder` 解码、
   Web Audio 播放，并按统一 PTS 时钟把解码画面延迟到与声音对齐（约 120 ms 抖动缓冲，卡顿或积压时
@@ -293,7 +295,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   缩放）；声音已开启且 Web Audio 就绪时一并录制。格式按浏览器支持情况选择：优先
   MP4（H.264/AAC），否则 WebM（VP9/VP8 + Opus），不支持时按钮禁用并提示。文件名
   `android-recording-YYYYMMDD-HHmmss-SSS.mp4|webm`。录制期间会禁用切换画面模式、声音和
-  刷新；收起面板、切换设备/编码、流重连/退回图片流、画面分辨率变化、检测到
+  刷新；收起面板、切换设备/编码、流重连/切换画面模式、画面分辨率变化、检测到
   `FLAG_SECURE` 或页面隐藏时，会自动结束并导出已录部分；刷新/关闭页面前会提示确认。
   录制是浏览器二次编码而非原始码流直存；未开启声音时录成无声视频，需要在录制前先打开
   声音。后台标签页不保证持续录制，长录制以 Blob 分片保存在页面内存中，受浏览器 Blob
@@ -591,7 +593,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 无线掉线 → mDNS → 重连 → 首帧 | 1.2 s |
 | 重启 → USB 恢复 → 无线恢复（`tcpip` 兜底） | 68 s / 87 s，全程无人工 |
 | adb server 重启 → 两台手机无线恢复（按身份记忆的端点） | ≈2 s，下一轮 `maintain` |
-| 镜像帧（MJPEG 回退） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
+| 镜像帧（MJPEG 图片流） | 540×1200 JPEG，约 30–100 KB，2–3 fps |
 | 视频流（scrcpy H.264/H.265） | 486×1080，静止 10 fps / 运动至 60 fps，约 0.3–1 MB/s |
 | 文件目录列表（USB，`/sdcard` 154 项） | 优化前 ≈13 s（逐项 `stat`）→ 优化后 0.12 s（预热）/ 0.22 s（首次） |
 
@@ -645,7 +647,8 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   消息「已自动退回 H.264」，完整原因见详细信息浮窗的「提示信息」行。
 - **视频流依赖 scrcpy-server**：jar 随插件分发（734 KB，Apache-2.0），首次使用时
   push 到 `/data/local/tmp` 并由 `app_process` 启动；服务端启动后会删除自己的 jar，
-  所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则自动回退 MJPEG。
+  所以每次会话都会重新 push。浏览器需要 WebCodecs（Chrome/Edge 94+），否则默认使用
+  MJPEG 图片流。
 - **真息屏采集仍未实现**：scrcpy 的 `power_off` 模式可以关屏继续编码，但目前插件
   只做了镜像；息屏时画面仍会中断。
 - **声音采集的限制**：仅视频流模式提供声音且默认关闭，不提供麦克风采集或单应用选择；
@@ -693,7 +696,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
-| 面板黑屏且状态显示「视频流不可用」 | 已自动回退图片流；检查 `android_shell` 里能否运行 `app_process`，或点「图片流」直接用 MJPEG |
+| 视频流失败（画面提示「视频流失败」，不会自动切换图片流） | 检查 `android_shell` 里能否运行 `app_process`，或点「刷新」重试、手动切换到「图片流」使用 MJPEG |
 | 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
 
 ## 开发

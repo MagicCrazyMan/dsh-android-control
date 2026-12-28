@@ -101,14 +101,14 @@ own history navigation is suppressed. This relies on the browser delivering
 the buttons as mouse buttons 3/4; drivers or browsers that consume or remap
 them cannot be intercepted. Forward only works in apps that handle
 `KEYCODE_FORWARD`.
-The MJPEG fallback stream is read with `fetch` + `AbortController`, so
+The MJPEG image stream is read with `fetch` + `AbortController`, so
 collapsing the panel aborts the request and the host capture loop stops.
 
 | Route | Purpose |
 |---|---|
 | `WS /android/live.ws` | primary video transport: one JSON text frame, then one binary frame per scrcpy packet; with `?audio=opus` (opt-in synchronized sound) every binary frame is prefixed by a 1-byte channel id (0 video / 1 audio) and `audio-meta` / `audio-error` JSON text frames are added |
 | `GET /android/live.h264` | legacy HTTP variant of the same stream (kept for diagnostics) |
-| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (图片流/fallback) |
+| `GET /android/live.mjpg` | `multipart/x-mixed-replace` JPEG stream (图片流) |
 | `GET /android/version` | `{ name, version }` — current Host plugin version for the panel's version tooltip (no device needed; GET/HEAD only) |
 | `GET /android/info` | Device metadata used by the Details window, including `stayAwake`, `debug`, `hevcHardwareEncoder` (whether the phone reports a hardware HEVC encoder via scrcpy-server `list_encoders`) and `audioCaptureSupported` (Android 11+, shown as the sound button capability) |
 | `GET /android/stay-awake` | `{ on, value }` — current Developer options "Stay awake while charging" state read from the phone (also included as `stayAwake` in `GET /android/info`) |

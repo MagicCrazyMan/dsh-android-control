@@ -25,7 +25,7 @@ plugin/           可安装的 DSH bundle（Host 插件 + Web 客户端）
   lib/file-routes.js 面板文件列表/上传/下载路由
   lib/scrcpy.js   scrcpy-server 生命周期 + 视频协议解析
   lib/buffer.js   无头视频流保活 + 最近 GOP 缓存 + 按需 ffmpeg 解码
-  lib/live.js     MJPEG 采集循环（图片流/回退）
+  lib/live.js     MJPEG 采集循环（图片流）
   lib/tools.js    15 个工具定义
   lib/skill.md    模型侧技能说明（运行时注册）
   assets/         scrcpy-server 5.0.1（Apache-2.0）

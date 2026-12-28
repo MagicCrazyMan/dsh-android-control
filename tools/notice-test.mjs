@@ -33,6 +33,7 @@ assert.equal(compactNotice('切换失败：HTTP 409'), '切换失败')
 assert.equal(compactNotice('录制失败（画面源已变化）：没有生成视频数据'), '录制失败')
 assert.equal(compactNotice('声音不可用：浏览器阻止了声音播放'), '声音不可用')
 assert.equal(compactNotice('无法创建音频输出：denied'), '无法创建音频输出')
+assert.equal(compactNotice('视频流失败：连接关闭（1006）'), '视频流失败')
 
 // Codec fallbacks keep a readable warning while parenthetical reasons move to
 // the details row.

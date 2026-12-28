@@ -352,7 +352,9 @@ config 包是 Annex-B 的 SPS/PPS；从 SPS 的 profile/constraint/level 三个�
 - 收到元数据后配置解码器（优先 description + AVCC/hvcc，失败退回 Annex-B）；
 - 把 config 包拼到下一个关键帧前面，作为 `type: 'key'` 的 `EncodedVideoChunk` 送入；
 - 解码结果直接 `drawImage` 到 canvas，`timestamp` 用 PTS（µs，单调递增保证）；
-- 任何一步失败（不支持 WebCodecs、HTTP 错误、解码器 error）都切换到 MJPEG 路径。
+- 任何一步失败（HTTP 错误、解码器 error、等待关键帧超时）都不会自动切换到 MJPEG
+  路径，而是停留在视频流视图并提示「视频流失败」，由用户刷新重试或手动切换图片流；
+  浏览器不支持 WebCodecs 时初始默认使用图片流。
 - **声音播放与同步**：侧栏「切换手机声音」按钮默认关闭且不持久化；点击时在用户手势内创建/恢复
   `AudioContext`（浏览器自动播放策略要求），随后视频 WebSocket 以 `audio=opus` 重连。
   客户端探测 `AudioDecoder`/`AudioContext` 与 `/android/info` 的 `audioCaptureSupported`
@@ -416,7 +418,7 @@ adb 或手机，也不新增 WebSocket 字段：
   2 s 兜底导出已收集分片。没有数据或 Blob 为空时不下载并提示。
 - **生命周期**：一条录制只属于一个画面源会话键（打开状态、视图、模式、reload、编码、
   设备、声音开关）。录制期间禁用切换画面模式、声音和刷新按钮；收起面板、切换设备/编码、
-  流重连或退回图片流、画布分辨率变化、已知 `FLAG_SECURE`、页面隐藏时自动收尾并导出
+  流重连或切换画面模式、画布分辨率变化、已知 `FLAG_SECURE`、页面隐藏时自动收尾并导出
   已录部分。页面卸载/刷新用 `beforeunload` 提醒，组件卸载时尽力停止并导出；新流不会
   自动续录。`document.hidden` 时自动结束是因为音画同步绘制依赖 `requestAnimationFrame`，
   隐藏后继续录会出现冻结画面；不承诺后台或关闭页面后的录制。
@@ -875,7 +877,7 @@ z-index 69，可拖动并记忆位置 `dsh-android-control-files-pos`）。关�
 - **只依赖 adb**：无 root、无端上进程；换机只改 vendor id / serial。
 - **Agent 工具走 adb `input`，面板回控走 scrcpy 控制通道**：Agent 侧保持 adb
   简单可靠；面板回控优先 scrcpy 控制通道（毫秒级注入），没有流时回退 adb。
-- **视频先 MJPEG、后 H.264**：MJPEG 零依赖、任何浏览器都能看，作为省流/回退路径保留；
+- **视频先 MJPEG、后 H.264**：MJPEG 零依赖、任何浏览器都能看，作为省流/手动切换路径保留；
   H.264 走 WebCodecs 换取帧率和跟手感。
 - **归一化坐标**：比“相信帧尺寸元数据”更稳，踩过一次坑（ffmpeg 兜底没回填尺寸导致缩放为 1）。
 - **路由放在 `ctx.inject` 作用域**：与 DSH 的服务启动顺序解耦。

@@ -195,8 +195,9 @@ H.264 帧、点击/拖拽/滚动/鼠标/剪贴板沿用现有 scrcpy 协议；�
 视频（H.264 或 H.265）与音频需要观察、控制两个 scope，`scrcpy.start` 在设备端再次校验编解码器与参数。
 
 如果设备未上报 `scrcpy.h264`（旧版 helper）、Shizuku 不可用或 scope 不足，`/android/info`
-返回 `videoStreamAvailable:false`、`imageStreamAvailable:true`，浏览器自动回退到 MJPEG
-截图图片流。回退模式下点击、长按（用同点滑动模拟）、滑动和无修饰键按键走 APP 的 `input.*`
+返回 `videoStreamAvailable:false`、`imageStreamAvailable:true`；浏览器不会自动切换到
+MJPEG，视频流失败时停留并提示「视频流失败」，可手动切换到 MJPEG 截图图片流。图片流
+模式下点击、长按（用同点滑动模拟）、滑动和无修饰键按键走 APP 的 `input.*`
 操作（`via:"app"`）；带修饰键的按键组合、拖拽的 `hold`/`move`/`release`、滚轮和原生鼠标/
 触摸控制不支持。剪贴板读写路由复用 scrcpy 控制通道；非空文本写入、读回与滑动/滚轮控制
 已在真实验证中通过（见下方记录）。未迁移的操作在 APP 设备上会明确报错，不会回退到其他设备。
@@ -226,7 +227,7 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
   工具调用仍使用 `app:<deviceId>` 作为串行标识。
 - 已选中的 APP 设备离线或被撤销时，所有相关调用失败，不自动回落到 adb 设备。
 - 重新选择 adb serial 会清除 `appDeviceId`。最后一次 adb serial 仍被保留，便于切回。
-- APP 远程控制面板默认可启动内置 scrcpy-server 的 H.264/H.265 视频流、Opus 音频流和 scrcpy 控制通道；无 scrcpy 能力时自动回退 MJPEG 图片流与基础 APP 输入操作。音频听感验证仍待完成。
+- APP 远程控制面板默认可启动内置 scrcpy-server 的 H.264/H.265 视频流、Opus 音频流和 scrcpy 控制通道；无 scrcpy 能力时视频流失败提示后可手动切换到 MJPEG 图片流，并使用基础 APP 输入操作。音频听感验证仍待完成。
 
 ## 安全存储与撤销
 
@@ -286,6 +287,6 @@ Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当
 
 - ColorOS 上更长时间的后台保持，以及关闭电池优化白名单后的断连行为。
 - 错误配对码的穷举/限速响应与更严格的撤销后审计记录检查。
-- scrcpy 音频听感/非静音内容、拖拽/长按移动与鼠标模式的真机验证，以及旧 helper 无 `scrcpy.h264` 时的 MJPEG 回退回归。
+- scrcpy 音频听感/非静音内容、拖拽/长按移动与鼠标模式的真机验证，以及旧 helper 无 `scrcpy.h264` 时的视频流失败提示与手动 MJPEG 图片流回归。
 - 正式签名发布：GitHub Actions 发布 workflow 与校验脚本已就绪（见 [docs/release.md](release.md)）；仍需在仓库添加签名/npm secrets 后执行首次 `helper-v*` 与 `v*` 发布。当前手机仍使用 debug 签名与 `.dev` 包名。
 - 新版 helper 与新版 Host 的 `screen.mirror` 配对端到端回归（官方签名 helper 需通过发布 workflow 构建后覆盖安装）。

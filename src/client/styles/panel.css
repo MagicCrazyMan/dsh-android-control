@@ -1112,7 +1112,8 @@
 .dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }
 .dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }
 @keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }
-.dsh-android-secure {
+.dsh-android-secure,
+.dsh-android-stream-failed {
   position: absolute;
   left: 6px;
   right: 6px;
