@@ -2,12 +2,13 @@
 
 ## [未发布]
 
+## [0.27.0] - 2026-12-28
+
 ### Added
 
-- **APP 模式原生能力与可选 Shizuku**：helper 改为原生优先、Shizuku 可选，无需 Shizuku 即可连接并使用定位、无障碍 UI 树/字段、当前焦点字段文本替换与输入法动作、单指点击/滑动、系统导航与媒体音量、应用列表/前台/启动、设备尺寸、Android 11+ 无障碍截图和共享存储内文件（需 Android 11+ 且用户授予所有文件访问）。Shizuku 仅在已授权时作为可选后端解锁 scrcpy 视频/音频/控制与剪贴板、键盘输入/ADBKeyboard、`ime.set`、强制停止应用、电源/亮度/常亮/headless、非共享存储文件和 shell，不会扩大已批准的 scope。
+- **APP 模式原生能力与可选 Shizuku（配套 helper APK 0.4.0）**：helper 改为原生优先、Shizuku 可选，无需 Shizuku 即可连接并使用定位、无障碍 UI 树/字段、当前焦点字段文本替换与输入法动作、单指点击/滑动、系统导航与媒体音量、应用列表/前台/启动、设备尺寸、Android 11+ 无障碍截图和共享存储内文件（需 Android 11+ 且用户授予所有文件访问）。Shizuku 仅在已授权时作为可选后端解锁 scrcpy 视频/音频/控制与剪贴板、键盘输入/ADBKeyboard、`ime.set`、强制停止应用、电源/亮度/常亮/headless、非共享存储文件和 shell，不会扩大已批准的 scope。
 - **APP 模式能力状态与插件禁用提示**：设备通道在 `hello` 中新增可选的 `operationStates`/`backendStates`，并在 `hello-ack` 的 `features: ["capability-update"]` 协商后支持实时 `capability-update`；Host 按在线状态、scope、本地权限与 Shizuku 状态计算每个入口可用性并返回具体原因。Web 面板、虚拟键盘、文件、剪贴板、详情和配对设备页对当前不可用的功能禁用，并在可悬停的 `title` 中说明需开启无障碍、授予定位/文件权限或授权 Shizuku 等处理方式；协议版本保持 1，旧 helper 继续按 `capabilities` 回退，旧 Host 忽略新增字段。
 - **helper 原生文件与原生输入**：新增共享存储原生文件浏览/读取/分块写入/改名/删除（`MANAGE_EXTERNAL_STORAGE`，仅 Android 11+、仅共享存储白名单并继续使用 `O_NOFOLLOW`）；补充 `ui.field.setText`、`ui.field.imeAction`、`input.global`、`input.volume` RPC，以及 `QUERY_ALL_PACKAGES`、`MODIFY_AUDIO_SETTINGS` 权限和无障碍手势/截图配置。
-
 - **设备定位工具与 skill**：新增 `android_location` 工具与独立 `android-location`
   skill，按需返回手机物理位置（WGS84 经纬度、精度、年龄、provider、是否 mock），默认
   使用缓存位置，无缓存或 `fresh: true` 时请求新定位并支持 1000–30000 ms 超时；fresh
@@ -22,17 +23,14 @@
 
 ### Changed
 
-- **APP 模式启动与提醒**：helper 常驻服务不再因缺少 Shizuku 或无可用能力而拒绝启动；配对 scope 只作为授权上限，本机未授予的权限只影响对应能力的可用性。Shizuku 授权弹窗与状态改为可选增强说明，新增原生能力状态、所有文件访问授权入口和无障碍/定位状态展示；`android_status` 与面板详细信息展示原生可用功能。Shizuku 唤醒不再强制阻塞原生动作，未授权时由用户点亮屏幕。
-- **输入与文本路径**：APP 模式的输入条/虚拟键盘在无障碍可用时使用整字段替换与输入法动作，不需要 ADBKeyboard 或 Shizuku；返回/主页/最近任务和音量键优先走原生能力。键盘输入、修饰键、ADBKeyboard 和 IME 切换仍明确需要 Shizuku；无 Shizuku 时仅原生可用的按键保持可用，其余禁用并提示。
-- **文件与截图路径**：APP 模式截图优先使用 Android 11+ 无障碍截图并在为旧版本/不可用时回退 Shizuku；图片流由原生截图驱动，视频流仍需要 Shizuku。文件界面按根目录显示原生或 Shizuku 可用性并禁用不可用根目录的上传/下载。
-
+- **APP 模式启动与提醒**：helper 常驻服务不再因缺少 Shizuku 或无可用能力而拒绝启动；配对 scope 只作为授权上限，本机未授予的权限只影响对应能力的可用性。Shizuku 授权弹窗与状态改为可选增强说明（明确列出剪贴板同步、键盘输入、电源/亮度控制等需要 Shizuku 的功能），新增原生能力状态、所有文件访问授权入口和无障碍/定位状态展示；`android_status` 与面板详细信息展示原生可用功能。Shizuku 唤醒不再强制阻塞原生动作，未授权时由用户点亮屏幕。
+- **输入、截图与文件路径**：APP 模式的输入条/虚拟键盘在无障碍可用时使用整字段替换与输入法动作，不需要 ADBKeyboard 或 Shizuku；返回/主页/最近任务和音量键优先走原生能力。键盘输入、修饰键、ADBKeyboard 和 IME 切换仍明确需要 Shizuku；无 Shizuku 时仅原生可用的按键保持可用，其余禁用并提示。截图优先使用 Android 11+ 无障碍截图并在旧版本/不可用时回退 Shizuku；图片流由原生截图驱动，视频流仍需要 Shizuku。文件界面按根目录显示原生或 Shizuku 可用性并禁用不可用根目录的上传/下载。
 - **APP 配对权限提示**：权限选择器把除“观察”外的能力（控制、文件、定位、剪贴板）
   标为“敏感”，`shell` 保留“高风险”标记；观察不带警告标签。
 
 ### Fixed
 
-- **APP 模式能力缺失提示**：旧 helper 缺少能力时仍提示升级 helper APK；新 helper 会给出无障碍未开启、定位/文件权限缺失、Shizuku 未安装/未运行/未授权/身份不支持等具体原因，而不是统一要求 Shizuku。新 helper 连接旧 Host 时仍可工作。
-
+- **APP 模式能力缺失与剪贴板门控**：旧 helper 缺少能力时仍提示升级 helper APK；新 helper 会给出无障碍未开启、定位/文件权限缺失、Shizuku 未安装/未运行/未授权/身份不支持等具体原因，而不是统一要求 Shizuku。新 helper 连接旧 Host 时仍可工作。剪贴板按钮、浮窗快捷同步、手动同步与静默同步在 Shizuku 能力不可用时禁用并显示原因，静默同步自动停止并清除本地开启状态；Host 剪贴板接口同时拒绝不可用设备。
 - **APP 连接模式下的输入条与虚拟键盘**：helper 新增 `ui.field`（无障碍读取当前焦点
   输入框）、`ime.get` / `ime.set`（解析 IME 编辑器状态、切换/恢复 ADBKeyboard）与
   `input.key` 的 `repeat` 支持；Host 在 APP 模式下将字段读取、IME 查询/切换、退格、
