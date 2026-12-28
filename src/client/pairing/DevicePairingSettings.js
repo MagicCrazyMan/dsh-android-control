@@ -100,8 +100,11 @@ function ScopePicker({ allowed, value, onChange, disabled = false, compact = fal
       h('span', { key: 'body', className: 'dsh-ac-scope-body' }, [
         h('span', { key: 'label', className: 'dsh-ac-scope-label' }, [
           scope.label,
-          scope.id === 'shell' ? h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '高风险') : null,
-          scope.id === 'location' ? h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '敏感') : null,
+          scope.id === 'shell'
+            ? h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '高风险')
+            : scope.id === 'observe'
+              ? null
+              : h('span', { key: 'warning', className: 'dsh-ac-scope-warning' }, '敏感'),
         ]),
         h('span', { key: 'detail', className: 'dsh-ac-scope-detail' }, scope.detail),
       ]),
