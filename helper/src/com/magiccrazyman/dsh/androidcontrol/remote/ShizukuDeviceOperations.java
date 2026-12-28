@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  *
  * Every operation checks the effective session scope again on the device.
  */
-final class ShellDeviceOperations implements DeviceOperations {
+final class ShizukuDeviceOperations implements DeviceOperations {
     private static final List<String> SUPPORTED_SCOPES =
             Collections.unmodifiableList(Arrays.asList("observe", "input", "files", "location", "shell"));
     private static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
@@ -73,14 +73,14 @@ final class ShellDeviceOperations implements DeviceOperations {
     private static Boolean hevcEncoderAvailable;
     private final Map<String, Integer> scrcpyPorts = new ConcurrentHashMap<>();
 
-    ShellDeviceOperations(Context context) {
+    ShizukuDeviceOperations(Context context, DeviceActivityNotifier notifier) {
         this.context = context.getApplicationContext();
-        this.notifier = new DeviceActivityNotifier(this.context);
+        this.notifier = notifier;
         this.locationOperations = new LocationOperations(this.context);
     }
 
     static List<String> supportedLocalScopes() {
-        return new ArrayList<>(SUPPORTED_SCOPES);
+        return DeviceCapabilities.supportedLocalScopes();
     }
 
     @Override
@@ -111,7 +111,7 @@ final class ShellDeviceOperations implements DeviceOperations {
     }
 
     /** Query MediaCodec once; scrcpy H.265 only works when an HEVC encoder exists. */
-    private static boolean hasHevcEncoder() {
+    static boolean hasHevcEncoder() {
         if (hevcEncoderAvailable != null) return hevcEncoderAvailable;
         boolean found = false;
         try {

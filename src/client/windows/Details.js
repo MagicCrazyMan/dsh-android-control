@@ -4,6 +4,7 @@ import { MODE, VIEW, VIEW_LABEL, Z_INDEX } from '../constants.js'
 import { clampPosition, detailsDefaultPosition, floatingPosition, readPosition, storePosition } from '../platform/geometry.js'
 import { Button, Card, IconButton } from '../ui/primitives.js'
 import { React, h } from '../ui/runtime.js'
+import { Gated, useCapabilities } from '../ui/Capability.js'
 
 export const DETAILS_POS_KEY = 'dsh-android-control-details-pos'
 
@@ -55,6 +56,7 @@ export function useDetailsUi() {
 
 export function AndroidDetails() {
   const ui = useDetailsUi()
+  const capabilities = useCapabilities()
   const state = ui.state
   const actions = ui.actions ?? {}
   const [position, setPosition] = React.useState(() => readPosition(DETAILS_POS_KEY))
@@ -107,17 +109,20 @@ export function AndroidDetails() {
     }
   }
 
+  const videoGate = capabilities.gate('scrcpy.h264')
+  const h265Gate = capabilities.gate('scrcpy.h265')
+  const stayAwakeGate = capabilities.gate('input.stayAwake')
   const info = state.info
   const stayAwakeOn = info !== null && typeof info.stayAwake === 'boolean' ? info.stayAwake : null
   const codecKnown = state.codec === 'h264' || state.codec === 'h265'
   const codecLabel = state.codec === 'h265' ? 'H.265' : state.codec === 'h264' ? 'H.264' : '检测中…'
-  const hevcSupported = state.hevcSupported === true
+  const hevcSupported = state.hevcSupported === true && h265Gate.available
   const hevcChecking = state.hevcSupported === null
   const codecTitle = hevcSupported
     ? '视频编码（H.264 / H.265）'
     : hevcChecking
       ? '正在检测 H.265 支持…'
-      : `H.265 当前不可用：${state.hevcReason || '不支持'}`
+      : `H.265 当前不可用：${h265Gate.available ? (state.hevcReason || '不支持') : h265Gate.text}`
   const detailsRows = [
     ['设备', state.deviceLabel],
     ['手机型号', info ? `${info.model}（Android ${info.android}）` : '—'],
@@ -184,24 +189,26 @@ export function AndroidDetails() {
           onClick: () => { if (typeof actions.toggleDebug === 'function') actions.toggleDebug() },
         })
         : label === '充电不休眠'
-        ? h(Button, {
+        ? h(Gated, { gate: stayAwakeGate }, h(Button, {
           variant: 'link',
           active: stayAwakeOn === true,
           label: state.stayAwakeBusy ? '切换中…' : value,
-          title: '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）',
-          disabled: state.stayAwakeBusy || stayAwakeOn === null,
+          title: stayAwakeGate.available
+            ? '开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）'
+            : stayAwakeGate.text,
+          disabled: state.stayAwakeBusy || stayAwakeOn === null || !stayAwakeGate.available,
           onClick: () => {
-            if (state.stayAwakeBusy || stayAwakeOn === null) return
+            if (state.stayAwakeBusy || stayAwakeOn === null || !stayAwakeGate.available) return
             if (typeof actions.toggleStayAwake === 'function') actions.toggleStayAwake()
           },
-        })
+        }))
         : label === '编码' && state.view === VIEW.video
-        ? h('select', {
+        ? h(Gated, { gate: videoGate }, h('select', {
           className: 'dsh-android-input dsh-android-codec-select',
           value: codecKnown ? state.codec : '',
           'aria-label': '视频编码',
-          title: codecTitle,
-          disabled: !codecKnown,
+          title: videoGate.available ? codecTitle : videoGate.text,
+          disabled: !codecKnown || !videoGate.available,
           onChange: (event) => {
             const next = event.target.value
             if (next !== 'h264' && next !== 'h265') return
@@ -212,8 +219,11 @@ export function AndroidDetails() {
           codecKnown ? null : h('option', { value: '', disabled: true }, '检测中…'),
           h('option', { value: 'h264' }, 'H.264'),
           h('option', { value: 'h265', disabled: !hevcSupported },
-            hevcSupported ? 'H.265' : hevcChecking ? 'H.265（检测中…）' : 'H.265（不支持）'),
-        )
+            hevcSupported ? 'H.265'
+              : h265Gate.available
+                ? (hevcChecking ? 'H.265（检测中…）' : 'H.265（不支持）')
+                : 'H.265（需要 Shizuku 或设备支持）'),
+        ))
         : h('span', { style: { flex: 1, wordBreak: 'break-all' } }, value),
     )),
   )

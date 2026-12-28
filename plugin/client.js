@@ -1141,7 +1141,7 @@ window.__ModuleLoader__.load({
       };
       var panelChannel = /* @__PURE__ */ (() => {
         let socket = null;
-        let state = "closed";
+        let state2 = "closed";
         let refs = 0;
         let nextId = 1;
         let reconnectAttempt = 0;
@@ -1149,12 +1149,12 @@ window.__ModuleLoader__.load({
         const pending = /* @__PURE__ */ new Map();
         const stateListeners = /* @__PURE__ */ new Set();
         const errorListeners = /* @__PURE__ */ new Set();
-        function setState(next) {
-          if (state === next) return;
-          state = next;
+        function setState2(next) {
+          if (state2 === next) return;
+          state2 = next;
           for (const listener of stateListeners) {
             try {
-              listener(state);
+              listener(state2);
             } catch {
             }
           }
@@ -1208,7 +1208,7 @@ window.__ModuleLoader__.load({
           if (reconnectTimer !== null || refs <= 0) return;
           const delay = Math.min(WS_RECONNECT_MAX_MS, WS_RECONNECT_BASE_MS * 2 ** reconnectAttempt);
           reconnectAttempt += 1;
-          setState("connecting");
+          setState2("connecting");
           reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             if (refs > 0) openSocket();
@@ -1217,7 +1217,7 @@ window.__ModuleLoader__.load({
         function openSocket() {
           if (socket !== null) return;
           if (typeof WebSocket !== "function") {
-            setState("closed");
+            setState2("closed");
             return;
           }
           let ws;
@@ -1228,11 +1228,11 @@ window.__ModuleLoader__.load({
             return;
           }
           socket = ws;
-          setState("connecting");
+          setState2("connecting");
           ws.onopen = () => {
             if (socket !== ws) return;
             reconnectAttempt = 0;
-            setState("open");
+            setState2("open");
           };
           ws.onmessage = (event) => {
             if (socket !== ws) return;
@@ -1245,7 +1245,7 @@ window.__ModuleLoader__.load({
             socket = null;
             rejectPending("面板 WebSocket 已断开");
             if (refs > 0) scheduleReconnect();
-            else setState("closed");
+            else setState2("closed");
           };
         }
         function retain() {
@@ -1275,7 +1275,7 @@ window.__ModuleLoader__.load({
             } catch {
             }
           }
-          setState("closed");
+          setState2("closed");
         }
         function isOpen() {
           return socket !== null && typeof WebSocket === "function" && socket.readyState === WebSocket.OPEN;
@@ -1602,8 +1602,277 @@ window.__ModuleLoader__.load({
         }, ...kids);
       }
 
+      // plugin/lib/app-capabilities.js
+      var SCOPE_LABELS = Object.freeze({
+        observe: "观察",
+        input: "控制",
+        files: "文件",
+        location: "定位",
+        clipboard: "剪贴板",
+        shell: "Shell"
+      });
+      var CAPABILITY_CATALOG = Object.freeze({
+        "location.get": { label: "读取定位", scopes: ["location"], backends: ["native"] },
+        "ui.tree": { label: "读取无障碍界面树", scopes: ["observe"], backends: ["native"] },
+        "ui.field": { label: "读取焦点输入框", scopes: ["observe"], backends: ["native"] },
+        "ui.field.setText": { label: "写入焦点输入框文本", scopes: ["input"], backends: ["native"] },
+        "ui.field.imeAction": { label: "发送输入法动作", scopes: ["input"], backends: ["native"] },
+        "apps.list": { label: "列出应用", scopes: ["observe"], backends: ["native"] },
+        "apps.current": { label: "读取前台应用", scopes: ["observe"], backends: ["native", "shizuku"] },
+        "apps.launch": { label: "启动应用", scopes: ["input"], backends: ["native", "shizuku"] },
+        "apps.stop": { label: "强制停止应用", scopes: ["input"], backends: ["shizuku"] },
+        "device.size": { label: "读取屏幕尺寸", scopes: ["observe"], backends: ["native"] },
+        "ime.get": { label: "读取输入法状态", anyScopes: ["observe", "input"], backends: ["native", "shizuku"] },
+        "ime.set": { label: "切换 ADBKeyboard", scopes: ["input"], backends: ["shizuku"] },
+        "input.tap": { label: "点击屏幕", scopes: ["input"], backends: ["native", "shizuku"] },
+        "input.swipe": { label: "滑动屏幕", scopes: ["input"], backends: ["native", "shizuku"] },
+        "input.key": { label: "键盘输入", scopes: ["input"], backends: ["shizuku"] },
+        "input.key.repeat": { label: "批量重复按键", scopes: ["input"], backends: ["shizuku"] },
+        "input.text": { label: "ADBKeyboard 文本输入", scopes: ["input"], backends: ["shizuku"] },
+        "input.global": { label: "系统导航动作", scopes: ["input"], backends: ["native"] },
+        "input.volume": { label: "调整音量", scopes: ["input"], backends: ["native"] },
+        "input.wake": { label: "唤醒设备", anyScopes: ["observe", "input"], backends: ["shizuku"] },
+        "screen.capture": { label: "截取屏幕", scopes: ["observe"], backends: ["native", "shizuku"] },
+        "screen.mirror": { label: "图片流提示", scopes: ["observe"], backends: ["native"] },
+        "screen.wake": { label: "唤醒屏幕", scopes: ["input"], backends: ["shizuku"] },
+        "screen.sleep": { label: "关闭屏幕", scopes: ["input"], backends: ["shizuku"] },
+        "screen.unlock": { label: "尝试解锁屏幕", scopes: ["input"], backends: ["shizuku"] },
+        "screen.stayAwake": { label: "充电时保持唤醒", scopes: ["input"], backends: ["shizuku"] },
+        "screen.brightness": { label: "调整屏幕亮度", scopes: ["input"], backends: ["shizuku"] },
+        "screen.headless": { label: "进入息屏保活", scopes: ["input"], backends: ["shizuku"] },
+        "screen.restore": { label: "恢复屏幕亮度", scopes: ["input"], backends: ["shizuku"] },
+        "scrcpy.start": { label: "启动 scrcpy 视频流", scopes: ["observe", "input"], backends: ["shizuku"] },
+        "scrcpy.stop": { label: "停止 scrcpy 视频流", scopes: ["observe"], backends: ["shizuku"] },
+        "scrcpy.h264": { label: "H.264 视频流", scopes: ["observe", "input"], backends: ["shizuku"] },
+        "scrcpy.h265": { label: "H.265 视频流", scopes: ["observe", "input"], backends: ["shizuku"] },
+        "scrcpy.audio": { label: "音频流", scopes: ["observe", "input"], backends: ["shizuku"] },
+        "shell.exec": { label: "执行 Shell 命令", scopes: ["shell"], backends: ["shizuku"] },
+        "files.list": { label: "浏览文件", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.read": { label: "读取文件", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.stat": { label: "查询文件信息", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.write": { label: "写入文件", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.realpath": { label: "解析文件路径", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.rename": { label: "重命名文件", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.delete": { label: "删除文件", scopes: ["files"], backends: ["native", "shizuku"] },
+        "files.shared": { label: "共享存储原生文件访问", scopes: ["files"], backends: ["native"] },
+        "files.privileged": { label: "任意路径文件访问", scopes: ["files"], backends: ["shizuku"] },
+        "clipboard.read": { label: "读取剪贴板", scopes: ["observe", "input"], backends: ["shizuku"] },
+        "clipboard.write": { label: "写入剪贴板", scopes: ["observe", "input"], backends: ["shizuku"] }
+      });
+      var REASON_TEXT = Object.freeze({
+        "shizuku-not-installed": "需要 Shizuku：手机上尚未安装 Shizuku",
+        "shizuku-not-running": "需要 Shizuku：Shizuku 未运行，请先在手机上启动",
+        "shizuku-not-authorized": "需要 Shizuku 授权：请在手机上打开 DSH 助手并授权",
+        "shizuku-unsupported-identity": "需要 Shizuku：当前身份或版本不受支持，请使用 ADB/无线调试启动的非 root 版本",
+        "accessibility-disabled": "需要启用 DSH 助手的无障碍服务",
+        "location-permission-required": "需要定位权限：请在手机上打开 DSH 助手并允许定位",
+        "files-access-required": "需要授予 DSH 助手“所有文件访问”权限（Android 11+）",
+        "android-version-too-low": "当前 Android 版本不支持该原生能力",
+        "not-supported": "当前设备或 helper 版本不支持该能力"
+      });
+      var SHIZUKU_BACKEND_TEXT = Object.freeze({
+        "not-installed": "未安装",
+        "not-running": "未运行",
+        "not-authorized": "未授权",
+        "unsupported-identity": "身份不受支持",
+        "ready": "已就绪"
+      });
+      function isObject(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+      }
+      function hasState(value) {
+        return isObject(value) && isObject(value.operationStates);
+      }
+      function evaluateCapability(device, name) {
+        const spec = CAPABILITY_CATALOG[name];
+        if (spec === void 0) {
+          return { available: false, reason: "not-supported", text: "未知能力", backend: null };
+        }
+        if (!isObject(device) || device.online !== true) {
+          return { available: false, reason: "offline", text: "设备离线，请在手机上打开 DSH 助手并启用常驻连接", backend: null };
+        }
+        const scopes = Array.isArray(device.scopes) ? device.scopes : [];
+        const required = Array.isArray(spec.scopes) ? spec.scopes : [];
+        const missing = required.filter((scope) => !scopes.includes(scope));
+        if (missing.length > 0) {
+          const labels = missing.map((scope) => SCOPE_LABELS[scope] ?? scope).join("、");
+          return {
+            available: false,
+            reason: "scope-missing",
+            text: `尚未授予“${labels}”能力，请在设置 → Android 设备中调整授权`,
+            backend: null
+          };
+        }
+        if (Array.isArray(spec.anyScopes) && !spec.anyScopes.some((scope) => scopes.includes(scope))) {
+          const labels = spec.anyScopes.map((scope) => SCOPE_LABELS[scope] ?? scope).join(" 或 ");
+          return {
+            available: false,
+            reason: "scope-missing",
+            text: `尚未授予“${labels}”能力，请在设置 → Android 设备中调整授权`,
+            backend: null
+          };
+        }
+        const capabilities = Array.isArray(device.capabilities) ? device.capabilities : [];
+        if (!hasState(device)) {
+          if (capabilities.includes(name)) {
+            return { available: true, reason: null, text: spec.label, backend: null };
+          }
+          return { available: false, reason: "helper-unsupported", text: "当前 helper 版本不支持此能力，请升级 helper APK", backend: null };
+        }
+        const state2 = device.operationStates[name];
+        if (!isObject(state2)) {
+          return { available: false, reason: "helper-unsupported", text: "当前 helper 版本不支持此能力，请升级 helper APK", backend: null };
+        }
+        if (state2.available === true) {
+          return { available: true, reason: null, text: spec.label, backend: state2.backend ?? null };
+        }
+        const reason = typeof state2.reason === "string" ? state2.reason : "not-supported";
+        let text = REASON_TEXT[reason] ?? "当前无法执行该操作";
+        const shizukuState = isObject(device.backendStates) ? device.backendStates.shizuku : null;
+        const shizukuAlternative = Array.isArray(spec.backends) && spec.backends.includes("shizuku");
+        if (shizukuAlternative && !reason.startsWith("shizuku-") && shizukuState !== "ready") {
+          const status = typeof shizukuState === "string" && SHIZUKU_BACKEND_TEXT[shizukuState] !== void 0 ? `；也可授权 Shizuku（当前：${SHIZUKU_BACKEND_TEXT[shizukuState]}）` : "；也可在手机上授权 Shizuku 后使用";
+          text += status;
+        }
+        return { available: false, reason, text, backend: null };
+      }
+      function evaluateDeviceCapabilities(device) {
+        const operations = {};
+        for (const name of Object.keys(CAPABILITY_CATALOG)) {
+          operations[name] = evaluateCapability(device, name);
+        }
+        return operations;
+      }
+
+      // src/client/platform/capabilities.js
+      var listeners = /* @__PURE__ */ new Set();
+      var state = {
+        mode: "unknown",
+        snapshot: null,
+        operations: null,
+        fileRoots: []
+      };
+      var lastSignature = "";
+      function notify() {
+        for (const listener of listeners) {
+          try {
+            listener();
+          } catch {
+          }
+        }
+      }
+      function applyCapabilityInfo(info) {
+        if (info === null || info === void 0 || typeof info !== "object") {
+          setState({ mode: "unknown", snapshot: null, operations: null, fileRoots: [] });
+          return;
+        }
+        if (info.transport !== "app") {
+          setState({ mode: "adb", snapshot: null, operations: null, fileRoots: [] });
+          return;
+        }
+        const snapshot = info.appConnection && typeof info.appConnection === "object" ? info.appConnection : null;
+        const operations = snapshot === null ? null : evaluateDeviceCapabilities(snapshot);
+        const fileRoots = Array.isArray(info.fileRoots) ? info.fileRoots : [];
+        setState({ mode: "app", snapshot, operations, fileRoots });
+      }
+      function setState(next) {
+        const signature = JSON.stringify(next);
+        if (signature === lastSignature) return;
+        lastSignature = signature;
+        state = next;
+        notify();
+      }
+      function resetCapabilityInfo() {
+        setState({ mode: "unknown", snapshot: null, operations: null, fileRoots: [] });
+      }
+      function subscribeCapabilities(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      }
+      function capabilityMode() {
+        return state.mode;
+      }
+      function unavailable(text) {
+        return { available: false, text: text || "当前操作不可用" };
+      }
+      function evaluateOne(name) {
+        if (state.mode !== "app") return { available: true, text: "" };
+        if (state.operations === null) {
+          if (state.snapshot === null) return unavailable("设备能力状态尚未就绪");
+          return evaluateCapability(state.snapshot, name);
+        }
+        return state.operations[name] ?? evaluateCapability(state.snapshot, name);
+      }
+      function capabilityGate(capability) {
+        const names = Array.isArray(capability) ? capability : [capability];
+        const missing = [];
+        for (const name of names) {
+          const result = evaluateOne(name);
+          if (result.available) return { available: true, text: "" };
+          if (result.text && !missing.includes(result.text)) missing.push(result.text);
+        }
+        if (missing.length === 0) return unavailable("当前操作不可用");
+        return unavailable(missing.length === 1 ? missing[0] : missing.join("；或 "));
+      }
+      function capabilityGateAll(names) {
+        for (const name of names) {
+          const result = evaluateOne(name);
+          if (!result.available) return result;
+        }
+        return { available: true, text: "" };
+      }
+      function fileRootGate(path) {
+        if (state.mode !== "app") return { available: true, text: "" };
+        const value = typeof path === "string" ? path : "";
+        let match = null;
+        for (const root of state.fileRoots) {
+          if (typeof root?.path !== "string" || root.path === "") continue;
+          if (value === root.path || value.startsWith(`${root.path}/`)) {
+            if (match === null || root.path.length > match.path.length) match = root;
+          }
+        }
+        if (match === null) return { available: true, text: "" };
+        if (match.available === true) return { available: true, text: "" };
+        return unavailable(match.message || "当前根目录不可用");
+      }
+
+      // src/client/ui/Capability.js
+      function useCapabilities() {
+        const [, forceRender] = import_react.default.useState(0);
+        import_react.default.useEffect(() => subscribeCapabilities(() => forceRender((value) => value + 1)), []);
+        return {
+          mode: capabilityMode(),
+          gate: capabilityGate,
+          gateAll: capabilityGateAll,
+          fileRootGate
+        };
+      }
+      function Gated(props) {
+        const { gate, children, className = "", style } = props;
+        if (gate === null || gate === void 0 || gate.available === true) return children;
+        let child = children;
+        if (import_react.default.isValidElement(child)) {
+          child = import_react.default.cloneElement(child, {
+            disabled: true,
+            title: void 0,
+            "aria-disabled": true
+          });
+        }
+        return h("span", {
+          className: `dsh-ac-gate-wrap${typeof className === "string" && className !== "" ? ` ${className}` : ""}`,
+          title: gate.text,
+          "data-capability-disabled": "true",
+          style
+        }, child);
+      }
+
       // src/client/ui/InputBar.js
       function InputBarView(props) {
+        const capabilities = useCapabilities();
+        const readGate = capabilities.gate("ui.field");
+        const writeGate = capabilities.gate(["ui.field.setText", "input.text"]);
+        const inputGate = !readGate.available ? readGate : writeGate;
+        const submitGate = capabilities.gate(["ui.field.imeAction", "input.key"]);
         const inputRef = import_react.default.useRef(null);
         const composingRef = import_react.default.useRef(false);
         import_react.default.useEffect(() => {
@@ -1614,14 +1883,17 @@ window.__ModuleLoader__.load({
         return h(
           "div",
           { style: { display: "flex", gap: 6, marginTop: props.overlay === true ? 0 : 8, alignItems: "center" } },
-          h("input", {
+          h(Gated, {
+            gate: inputGate,
+            style: { flex: 1, display: "inline-flex", minWidth: 0 }
+          }, h("input", {
             type: "text",
             ref: inputRef,
             defaultValue: props.value,
             autoFocus: props.autoFocus === true,
             spellCheck: false,
-            disabled: props.loading || !props.ready,
-            placeholder: props.loading ? "正在读取手机输入框…" : props.error ? props.error : !props.ready ? "未检测到可编辑输入框" : props.imeState !== null && props.imeState.editable === true ? "输入框已就绪，键入即同步…" : "输入框已同步，键入即更新手机…",
+            disabled: props.loading || !props.ready || !inputGate.available,
+            placeholder: !inputGate.available ? inputGate.text : props.loading ? "正在读取手机输入框…" : props.error ? props.error : !props.ready ? "未检测到可编辑输入框" : props.imeState !== null && props.imeState.editable === true ? "输入框已就绪，键入即同步…" : "输入框已同步，键入即更新手机…",
             onChange: (event) => {
               if (composingRef.current) return;
               props.onChange(event.target.value);
@@ -1637,13 +1909,15 @@ window.__ModuleLoader__.load({
               else props.onChange(next);
             },
             onKeyDown: props.onKeyDown,
-            className: "dsh-android-input"
-          }),
-          h(Button, {
+            className: "dsh-android-input",
+            style: { flex: 1, minWidth: 0 }
+          })),
+          h(Gated, { gate: submitGate }, h(Button, {
             label: "确认",
             title: "发送到手机并回车",
+            disabled: !submitGate.available,
             onClick: props.onSubmit
-          }),
+          })),
           h(Button, {
             icon: h(UiIcon, { name: "x", size: 12 }),
             title: "关闭输入",
@@ -1826,7 +2100,13 @@ window.__ModuleLoader__.load({
       }
       function AndroidKeyboard() {
         const ui = useKeyboardUi();
-        const state = ui.state;
+        const capabilities = useCapabilities();
+        const keyGate = capabilities.gate("input.key");
+        const navGate = capabilities.gate(["input.global", "input.key"]);
+        const readGate = capabilities.gate("ui.field");
+        const writeGate = capabilities.gate(["ui.field.setText", "input.text"]);
+        const inputGate = !readGate.available ? readGate : writeGate;
+        const state2 = ui.state;
         const actions = ui.actions;
         const [layoutId, setLayoutId] = import_react.default.useState(readStoredKeyboardLayout);
         const layout = KEYBOARD_LAYOUTS[layoutId] ?? KEYBOARD_LAYOUTS["104"];
@@ -1854,7 +2134,7 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener("resize", onResize);
         }, []);
         import_react.default.useEffect(() => {
-          if (!state.keyboardOpen) {
+          if (!state2.keyboardOpen) {
             setMods({ shift: false, caps: false, ctrl: false, alt: false, meta: false });
             dragRef.current = null;
             if (captureActiveRef.current) {
@@ -1868,14 +2148,14 @@ window.__ModuleLoader__.load({
               captureWasInputOpenRef.current = false;
             }
           }
-        }, [state.keyboardOpen]);
+        }, [state2.keyboardOpen]);
         import_react.default.useEffect(() => {
-          if (!state.keyboardOpen) return void 0;
+          if (!state2.keyboardOpen) return void 0;
           panelChannel.retain();
           return () => panelChannel.release();
-        }, [state.keyboardOpen]);
+        }, [state2.keyboardOpen]);
         import_react.default.useEffect(() => {
-          if (!captureActive || !state.keyboardOpen) return void 0;
+          if (!captureActive || !state2.keyboardOpen) return void 0;
           const root = windowRef.current;
           if (!root || typeof root.focus !== "function") return void 0;
           const schedule = typeof requestAnimationFrame === "function" ? requestAnimationFrame : (callback) => setTimeout(callback, 0);
@@ -1890,9 +2170,9 @@ window.__ModuleLoader__.load({
             }
           });
           return () => cancel(handle);
-        }, [captureActive, state.keyboardOpen]);
+        }, [captureActive, state2.keyboardOpen]);
         import_react.default.useEffect(() => {
-          if (!captureActive || !state.keyboardOpen) return void 0;
+          if (!captureActive || !state2.keyboardOpen) return void 0;
           setCaptureTransport(panelChannel.isOpen() ? "websocket" : "http");
           const unsubscribeState = panelChannel.subscribe(() => {
             const open = panelChannel.isOpen();
@@ -1906,16 +2186,16 @@ window.__ModuleLoader__.load({
             unsubscribeState();
             unsubscribeError();
           };
-        }, [captureActive, state.keyboardOpen]);
+        }, [captureActive, state2.keyboardOpen]);
         import_react.default.useEffect(() => {
-          if (!captureActive || !state.keyboardOpen) return void 0;
+          if (!captureActive || !state2.keyboardOpen) return void 0;
           return () => {
             keyboardLockGenerationRef.current += 1;
             unlockKeyboardQuietly();
           };
-        }, [captureActive, state.keyboardOpen]);
+        }, [captureActive, state2.keyboardOpen]);
         import_react.default.useEffect(() => {
-          if (!captureActive || !state.keyboardOpen) return void 0;
+          if (!captureActive || !state2.keyboardOpen) return void 0;
           const root = windowRef.current;
           const addPressed = (code) => {
             setCapturePressed((previous) => {
@@ -1995,8 +2275,8 @@ window.__ModuleLoader__.load({
             window.removeEventListener("blur", onWindowBlur);
             document.removeEventListener("visibilitychange", onVisibilityChange);
           };
-        }, [captureActive, state.keyboardOpen]);
-        if (!state.keyboardOpen) return null;
+        }, [captureActive, state2.keyboardOpen]);
+        if (!state2.keyboardOpen) return null;
         const width = Math.min(layout.windowWidth, Math.max(280, window.innerWidth - 16));
         const defaultPosition = {
           x: Math.max(8, Math.round((window.innerWidth - width) / 2)),
@@ -2040,15 +2320,15 @@ window.__ModuleLoader__.load({
           keyboardLockGenerationRef.current += 1;
           setCaptureLock({ mode: "off", message: "" });
           unlockKeyboardQuietly();
-          const shouldRestore = restoreInput && captureWasInputOpenRef.current && state.keyboardOpen;
+          const shouldRestore = restoreInput && captureWasInputOpenRef.current && state2.keyboardOpen;
           captureWasInputOpenRef.current = false;
           if (shouldRestore && typeof actions.openInputBar === "function") actions.openInputBar(true);
         };
         exitCaptureRef.current = disableCapture;
         const enableCapture = () => {
           if (captureActiveRef.current) return;
-          captureWasInputOpenRef.current = state.inputOpen === true;
-          if (state.inputOpen && typeof actions.closeInputBar === "function") actions.closeInputBar();
+          captureWasInputOpenRef.current = state2.inputOpen === true;
+          if (state2.inputOpen && typeof actions.closeInputBar === "function") actions.closeInputBar();
           captureActiveRef.current = true;
           setCaptureActive(true);
           setCapturePressed(/* @__PURE__ */ new Set());
@@ -2181,12 +2461,12 @@ window.__ModuleLoader__.load({
             if (rect) storePosition(KEYBOARD_POS_KEY, clampPosition(rect.left, rect.top, width, height));
           }
         };
-        const inputBar = state.inputOpen && state.mode === MODE.ready && !captureActive ? h(InputBarView, {
-          value: state.inputValue,
-          loading: state.inputLoading,
-          ready: state.inputReady,
-          error: state.inputError,
-          imeState: state.imeState,
+        const inputBar = state2.inputOpen && state2.mode === MODE.ready && !captureActive ? h(InputBarView, {
+          value: state2.inputValue,
+          loading: state2.inputLoading,
+          ready: state2.inputReady,
+          error: state2.inputError,
+          imeState: state2.imeState,
           onChange: actions.setInputText,
           onCompositionStart: actions.compositionStart,
           onCompositionEnd: actions.compositionEnd,
@@ -2252,53 +2532,58 @@ window.__ModuleLoader__.load({
           h(
             "div",
             { style: { display: "flex", gap: 6, alignItems: "center", marginTop: 8 } },
-            h(Button, {
+            h(Gated, { gate: navGate }, h(Button, {
               label: "返回",
               icon: h(UiIcon, { name: "arrow-left" }),
               title: "手机返回键",
+              disabled: !navGate.available,
               onClick: () => pressToolbarKey(4)
-            }),
-            h(Button, {
+            })),
+            h(Gated, { gate: navGate }, h(Button, {
               label: "主页",
               icon: h(UiIcon, { name: "home" }),
               title: "手机 Home 键",
+              disabled: !navGate.available,
               onClick: () => pressToolbarKey(3)
-            }),
-            h(Button, {
+            })),
+            h(Gated, { gate: navGate }, h(Button, {
               label: "最近",
               icon: h(UiIcon, { name: "recents" }),
               title: "手机最近任务键",
+              disabled: !navGate.available,
               onClick: () => pressToolbarKey(187)
-            }),
+            })),
             h("span", { style: { flex: 1 } }),
-            h(Button, {
+            h(Gated, { gate: state2.inputOpen ? null : inputGate }, h(Button, {
               label: "输入框",
-              active: state.inputOpen,
-              disabled: captureActive,
-              title: captureActive ? "捕获模式下已禁用输入框" : state.inputOpen ? "隐藏输入框" : "显示输入框",
+              active: state2.inputOpen,
+              disabled: captureActive || !state2.inputOpen && !inputGate.available,
+              title: !state2.inputOpen && !inputGate.available ? inputGate.text : captureActive ? "捕获模式下已禁用输入框" : state2.inputOpen ? "隐藏输入框" : "显示输入框",
               onClick: () => {
-                if (captureActive) return;
+                if (captureActive || !state2.inputOpen && !inputGate.available) return;
                 if (!actions.openInputBar) return;
-                if (state.inputOpen) actions.closeInputBar && actions.closeInputBar();
+                if (state2.inputOpen) actions.closeInputBar && actions.closeInputBar();
                 else actions.openInputBar(true);
               }
-            }),
-            h(Button, {
+            })),
+            h(Gated, { gate: captureActive ? null : keyGate }, h(Button, {
               label: captureActive ? "捕获中" : "捕获",
               active: captureActive,
-              title: captureActive ? "关闭键盘捕获" : "捕获电脑键盘输入，直接发送到手机（Termux 等）",
+              disabled: !captureActive && !keyGate.available,
+              title: !captureActive && !keyGate.available ? keyGate.text : captureActive ? "关闭键盘捕获" : "捕获电脑键盘输入，直接发送到手机（Termux 等）",
               onClick: () => {
+                if (!captureActive && !keyGate.available) return;
                 if (captureActiveRef.current) disableCapture(true);
                 else enableCapture();
               }
-            })
+            }))
           ),
           captureActive ? h(
             "div",
             { className: "dsh-android-caption dsh-android-warn", style: { marginTop: 6, minHeight: 14 } },
             `键盘捕获中 · ${captureTransport === "websocket" ? "WebSocket" : "HTTP"}${captureLock.mode === "locked" ? " · 完整捕获" : ""}：按键直接发送到手机（点击「捕获中」退出）`
-          ) : state.status ? h("div", { className: "dsh-android-caption", style: { marginTop: 6, minHeight: 14 } }, state.status) : null,
-          captureActive && /失败/.test(state.status) ? h("div", { className: "dsh-android-caption dsh-android-danger", style: { marginTop: 2 } }, state.status) : null,
+          ) : state2.status ? h("div", { className: "dsh-android-caption", style: { marginTop: 6, minHeight: 14 } }, state2.status) : null,
+          captureActive && /失败/.test(state2.status) ? h("div", { className: "dsh-android-caption dsh-android-danger", style: { marginTop: 2 } }, state2.status) : null,
           captureActive && captureError !== "" ? h("div", { className: "dsh-android-caption dsh-android-danger", style: { marginTop: 2 } }, `按键失败：${captureError}`) : null,
           captureActive && captureLock.message !== "" ? h("div", {
             className: `dsh-android-caption ${captureLock.mode === "locked" ? "dsh-android-success" : captureLock.mode === "pending" ? "dsh-android-accent" : "dsh-android-danger"}`,
@@ -2306,7 +2591,7 @@ window.__ModuleLoader__.load({
           }, captureLock.message) : null,
           h(
             "div",
-            { style: { marginTop: captureActive || state.status ? 2 : 8 } },
+            { style: { marginTop: captureActive || state2.status ? 2 : 8 } },
             layout.rows.map((row, rowIndex) => h("div", {
               key: `row-${layout.id}-${rowIndex}`,
               style: {
@@ -2324,23 +2609,35 @@ window.__ModuleLoader__.load({
               const active = captureActive ? item.type === "modifier" ? (CAPTURE_MODIFIER_CODES_BY_KIND[item.modifier] ?? []).some((code) => capturePressed.has(code)) : item.type === "capslock" ? capturePressed.has("CapsLock") : item.type === "key" && item.code === 143 ? capturePressed.has("NumLock") : (CAPTURE_CODES_BY_KEYCODE.get(item.code) ?? []).some((code) => capturePressed.has(code)) : item.type === "modifier" && mods[item.modifier] === true || item.type === "capslock" && mods.caps === true;
               const isFunctionKey = item.type === "key" && !item.label.startsWith("F");
               const isFn = isFunctionKey || item.type === "capslock" || item.type === "modifier";
+              const nativeKey = item.type === "key" && [3, 4, 187, 24, 25, 164].includes(item.code);
+              const needsShizukuKey = item.type === "key" && !nativeKey || item.type === "modifier" && item.modifier !== "shift";
+              const unavailable2 = needsShizukuKey && !keyGate.available;
               const style = {
                 gridColumn: `span ${Math.round(item.width * 4)}`,
                 fontSize: item.width >= 2 ? 9 : 10
               };
-              return h("button", {
-                key: `key-${rowIndex}-${itemIndex}`,
+              const keyButton = h("button", {
                 className: `dsh-android-key${isFn ? " is-fn" : ""}${active ? " is-active" : ""}`,
                 type: "button",
                 tabIndex: -1,
-                title: item.label ?? item.normal,
+                title: unavailable2 ? keyGate.text : item.label ?? item.normal,
                 "aria-label": item.label ?? item.normal,
                 "aria-pressed": item.type === "modifier" || item.type === "capslock" ? active : void 0,
+                disabled: unavailable2,
                 onMouseDown: (event) => event.preventDefault(),
                 onFocus: (event) => event.currentTarget.blur(),
                 onClick: (event) => handleKeyDef(event, item),
-                style
+                style: unavailable2 ? { ...style, gridColumn: void 0, width: void 0, flex: 1, minWidth: 0 } : style
               }, displayLabelFor(item));
+              if (unavailable2) {
+                return h("span", {
+                  key: `key-${rowIndex}-${itemIndex}`,
+                  className: "dsh-ac-gate-wrap",
+                  title: keyGate.text,
+                  style: { gridColumn: style.gridColumn, display: "flex" }
+                }, import_react.default.cloneElement(keyButton, { key: "key" }));
+              }
+              return import_react.default.cloneElement(keyButton, { key: `key-${rowIndex}-${itemIndex}` });
             })))
           )
         );
@@ -2398,8 +2695,8 @@ window.__ModuleLoader__.load({
       function reloadListener() {
         return requestListenerJson(APP_OWNER_PATHS.listenerReload, { method: "POST", body: {} });
       }
-      function listenerStateLabel(state) {
-        switch (state) {
+      function listenerStateLabel(state2) {
+        switch (state2) {
           case "listening":
             return "监听中";
           case "pending":
@@ -2409,7 +2706,7 @@ window.__ModuleLoader__.load({
           case "stopped":
             return "已停止";
           default:
-            return state ?? "未知";
+            return state2 ?? "未知";
         }
       }
       function formatFingerprintDisplay(value) {
@@ -2436,14 +2733,14 @@ window.__ModuleLoader__.load({
         }
       }
       function CopyButton({ value, label }) {
-        const [state, setState] = import_react.default.useState("idle");
+        const [state2, setState2] = import_react.default.useState("idle");
         const copy = async () => {
           try {
             if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) throw new Error("clipboard unavailable");
             await navigator.clipboard.writeText(value);
-            setState("copied");
+            setState2("copied");
           } catch {
-            setState("error");
+            setState2("error");
           }
         };
         return h("button", {
@@ -2452,7 +2749,7 @@ window.__ModuleLoader__.load({
           disabled: typeof value !== "string" || value === "",
           "aria-label": label,
           onClick: copy
-        }, state === "copied" ? "已复制" : state === "error" ? "复制失败" : "复制");
+        }, state2 === "copied" ? "已复制" : state2 === "error" ? "复制失败" : "复制");
       }
       function FingerprintRow({ label, value, hint, copyLabel }) {
         return h("div", { className: "dsh-ac-fingerprint" }, [
@@ -2500,7 +2797,7 @@ window.__ModuleLoader__.load({
           };
         }, [load]);
         const certificate = status?.certificate ?? null;
-        const listeners = Array.isArray(status?.listeners) ? status.listeners : [];
+        const listeners2 = Array.isArray(status?.listeners) ? status.listeners : [];
         const errors = Array.isArray(status?.errors) ? status.errors : [];
         const days = typeof certificate?.daysRemaining === "number" ? certificate.daysRemaining : null;
         const sanText = certificate === null ? "" : [...certificate.ips ?? [], ...certificate.dnsNames ?? []].join("、") || "—";
@@ -2535,7 +2832,7 @@ window.__ModuleLoader__.load({
               h("div", { key: "title", className: "dsh-ac-field-label" }, "监听配置错误"),
               ...errors.map((item, index) => h("div", { key: `error-${index}` }, `${item.code ? `[${item.code}] ` : ""}${item.message ?? ""}`))
             ]),
-            listeners.length === 0 ? h("p", { key: "none", className: "dsh-ac-muted dsh-ac-small" }, "已启用监听，但当前没有正在运行的监听器，请检查上方的配置错误。") : h("div", { key: "listeners", style: { display: "grid", gap: "8px", marginTop: "8px" } }, listeners.map((listener) => h("div", {
+            listeners2.length === 0 ? h("p", { key: "none", className: "dsh-ac-muted dsh-ac-small" }, "已启用监听，但当前没有正在运行的监听器，请检查上方的配置错误。") : h("div", { key: "listeners", style: { display: "grid", gap: "8px", marginTop: "8px" } }, listeners2.map((listener) => h("div", {
               key: `${listener.address}:${listener.port}`,
               className: "dsh-ac-kv-row",
               style: { display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px" }
@@ -2577,14 +2874,21 @@ window.__ModuleLoader__.load({
 
       // src/client/pairing/DevicePairingSettings.js
       var SCOPES = [
-        { id: "observe", label: "观察", detail: "截图、应用列表与无障碍界面树" },
-        { id: "input", label: "控制", detail: "点击、滑动、按键和文字输入" },
-        { id: "files", label: "文件", detail: "在允许的目录内浏览、上传和下载" },
+        { id: "observe", label: "观察", detail: "截图、应用列表与无障碍界面树；原生可用的部分不需要 Shizuku" },
+        { id: "input", label: "控制", detail: "点击、滑动、按键和文字输入；键盘输入、ADBKeyboard 与强制停止需要 Shizuku" },
+        { id: "files", label: "文件", detail: "在允许的目录内浏览、上传和下载；共享存储可原生访问，其他路径需要 Shizuku" },
         { id: "location", label: "定位", detail: "读取手机当前位置，使用 helper App 的系统定位权限，默认不启用" },
-        { id: "clipboard", label: "剪贴板", detail: "读写手机剪贴板，默认不启用" },
+        { id: "clipboard", label: "剪贴板", detail: "读写手机剪贴板；当前通过 scrcpy 控制通道实现，需要授权 Shizuku，默认不启用" },
         { id: "shell", label: "Shell", detail: "以 Shizuku 的 shell 身份执行命令，风险最高" }
       ];
-      var SCOPE_LABELS = Object.fromEntries(SCOPES.map((scope) => [scope.id, scope.label]));
+      var SHIZUKU_STATE_TEXT = {
+        ready: "已授权（ADB shell 身份）",
+        "not-authorized": "运行中，未授权",
+        "not-running": "未运行",
+        "not-installed": "未安装",
+        "unsupported-identity": "版本或身份不受支持"
+      };
+      var SCOPE_LABELS2 = Object.fromEntries(SCOPES.map((scope) => [scope.id, scope.label]));
       var DEFAULT_SCOPES = ["observe"];
       var POLL_MS = 3e3;
       async function requestJson(path, options = {}) {
@@ -2634,7 +2938,7 @@ window.__ModuleLoader__.load({
         return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
       }
       function scopeText(scopes) {
-        return scopes.length === 0 ? "无" : scopes.map((scope) => SCOPE_LABELS[scope] ?? scope).join("、");
+        return scopes.length === 0 ? "无" : scopes.map((scope) => SCOPE_LABELS2[scope] ?? scope).join("、");
       }
       function deviceSummary(device) {
         return [device.model, device.manufacturer, device.androidVersion === "" ? "" : `Android ${device.androidVersion}`].filter(Boolean).join(" · ") || "设备信息未上报";
@@ -2721,6 +3025,8 @@ window.__ModuleLoader__.load({
           setScopes(device.scopes);
         }, [device.deviceId, device.name, device.scopes.join(",")]);
         const online = device.connection?.online === true;
+        const shizukuState = online && typeof device.connection?.backendStates?.shizuku === "string" ? device.connection.backendStates.shizuku : null;
+        const backendText = shizukuState === null ? "" : `Shizuku（可选）：${SHIZUKU_STATE_TEXT[shizukuState] ?? shizukuState}`;
         const dirty = name.trim() !== device.name || scopes.join(",") !== device.scopes.join(",");
         const invalid = name.trim().length === 0 || scopes.length === 0;
         return h("article", { className: `dsh-ac-card${online ? " is-online" : ""}` }, [
@@ -2738,6 +3044,10 @@ window.__ModuleLoader__.load({
           h("div", { key: "live", className: "dsh-ac-kv-row" }, [
             h("span", { key: "label", className: "dsh-ac-field-label" }, "当前连接"),
             h("span", { key: "value" }, online ? `会话权限：${scopeText(device.connection.scopes)}${device.connection.appVersion ? ` · App ${device.connection.appVersion}` : ""}` : `最后使用：${device.lastSeenAt === null ? "尚未连接" : formatTime(device.lastSeenAt)}`)
+          ]),
+          backendText === "" ? null : h("div", { key: "backends", className: "dsh-ac-kv-row" }, [
+            h("span", { key: "label", className: "dsh-ac-field-label" }, "当前后端"),
+            h("span", { key: "value" }, backendText)
           ]),
           h("div", { key: "edit", className: "dsh-ac-device-edit" }, [
             h("label", { key: "name", className: "dsh-ac-input-wrap" }, [
@@ -2996,7 +3306,7 @@ window.__ModuleLoader__.load({
               onRevoke: revokeDevice
             }))
           ]),
-          h("p", { key: "limits", className: "dsh-ac-muted dsh-ac-small dsh-ac-pair-footer" }, "配对只建立控制通道。手机必须正在运行常驻服务、授予 Shizuku/无障碍等所需权限，并接受相应能力；本功能不会绕过锁屏、系统截屏保护或后台限制。")
+          h("p", { key: "limits", className: "dsh-ac-muted dsh-ac-small dsh-ac-pair-footer" }, "配对只建立控制通道。手机必须正在运行常驻服务并接受相应能力；无障碍、定位、文件访问等按需授予，Shizuku 是可选的增强后端，未授权时仅原生可用的功能可用。本功能不会绕过锁屏、系统截屏保护或后台限制。")
         ]);
       }
 
@@ -3630,7 +3940,8 @@ window.__ModuleLoader__.load({
       }
       function AndroidClipboard() {
         const ui = useClipboardUi();
-        const state = ui.state;
+        const capabilities = useCapabilities();
+        const state2 = ui.state;
         const actions = ui.actions ?? {};
         const [position, setPosition] = import_react.default.useState(() => readPosition(CLIPBOARD_POS_KEY));
         const [, setViewportTick] = import_react.default.useState(0);
@@ -3642,21 +3953,24 @@ window.__ModuleLoader__.load({
           return () => window.removeEventListener("resize", onResize);
         }, []);
         import_react.default.useEffect(() => {
-          if (state.clipboardOpen && state.mode === MODE.ready) return;
+          if (state2.clipboardOpen && state2.mode === MODE.ready) return;
           const resetManual = clipboardUi.actions?.resetManual;
           if (typeof resetManual === "function") resetManual();
-        }, [state.clipboardOpen, state.mode, state.serial]);
-        if (!state.clipboardOpen || state.mode !== MODE.ready) return null;
+        }, [state2.clipboardOpen, state2.mode, state2.serial]);
+        if (!state2.clipboardOpen || state2.mode !== MODE.ready) return null;
+        const readGate = capabilities.gate("clipboard.read");
+        const writeGate = capabilities.gate("clipboard.write");
+        const syncGate = !readGate.available ? readGate : writeGate;
         const width = Math.min(CLIPBOARD_WIDTH, Math.max(240, window.innerWidth - 16));
-        const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds);
-        const sessionReady = typeof state.serial === "string" && state.serial !== "";
+        const effectivePosition = position ?? detailsDefaultPosition(width, 380, state2.panelBounds);
+        const sessionReady = typeof state2.serial === "string" && state2.serial !== "";
         const apiUsable = clipboardApiUsable();
-        const manualBusy = state.manualBusy;
-        const notice = state.manualNotice;
-        const pendingCopy = state.pendingCopy;
-        const manualCopyOpen = state.manualCopyOpen;
-        const pasteOpen = state.pasteOpen;
-        const pasteText = state.pasteText;
+        const manualBusy = state2.manualBusy;
+        const notice = state2.manualNotice;
+        const pendingCopy = state2.pendingCopy;
+        const manualCopyOpen = state2.manualCopyOpen;
+        const pasteOpen = state2.pasteOpen;
+        const pasteText = state2.pasteText;
         const onHeaderPointerDown = (event) => {
           if (event.button !== void 0 && event.button !== 0) return;
           const target = event.target;
@@ -3694,8 +4008,8 @@ window.__ModuleLoader__.load({
           }
         };
         const toggleSilent = async () => {
-          if (state.busy || !state.supported) return;
-          const next = !state.silentOn;
+          if (state2.busy || !state2.supported || !syncGate.available) return;
+          const next = !state2.silentOn;
           if (typeof actions.clearManualNotice === "function") actions.clearManualNotice();
           try {
             if (typeof actions.setSilent === "function") await actions.setSilent(next);
@@ -3705,12 +4019,12 @@ window.__ModuleLoader__.load({
             }
           }
         };
-        const phaseTitle = state.phase === "active" ? "静默同步中" : state.phase === "waiting" ? "等待手势" : "自动同步已关闭";
-        const lastDirection = state.lastDirection === "phone-to-browser" ? "手机 → 浏览器" : state.lastDirection === "browser-to-phone" ? "浏览器 → 手机" : "";
+        const phaseTitle = state2.phase === "active" ? "静默同步中" : state2.phase === "waiting" ? "等待手势" : "自动同步已关闭";
+        const lastDirection = state2.lastDirection === "phone-to-browser" ? "手机 → 浏览器" : state2.lastDirection === "browser-to-phone" ? "浏览器 → 手机" : "";
         let lastSync = "";
-        if (state.lastSyncAt > 0) {
+        if (state2.lastSyncAt > 0) {
           try {
-            lastSync = new Date(state.lastSyncAt).toLocaleTimeString([], { hour12: false });
+            lastSync = new Date(state2.lastSyncAt).toLocaleTimeString([], { hour12: false });
           } catch {
             lastSync = "";
           }
@@ -3766,27 +4080,27 @@ window.__ModuleLoader__.load({
               "span",
               null,
               "静默同步（纯文本）",
-              state.supported ? null : h("span", {
+              state2.supported ? null : h("span", {
                 className: "dsh-android-clipboard-note",
                 style: { display: "block" }
-              }, state.supportReason || "当前浏览器不支持自动同步")
+              }, state2.supportReason || "当前浏览器不支持自动同步")
             ),
-            h(Button, {
+            h(Gated, { gate: syncGate }, h(Button, {
               variant: "link",
-              active: state.silentOn,
-              label: state.busy ? "…" : state.silentOn ? "开" : "关",
-              title: state.silentOn ? "关闭静默同步（不影响手动同步）" : "开启静默同步（只在页面处于前台且手势有效时运行）",
-              disabled: state.busy || !state.supported,
+              active: state2.silentOn,
+              label: state2.busy ? "…" : state2.silentOn ? "开" : "关",
+              title: state2.silentOn ? "关闭静默同步（不影响手动同步）" : "开启静默同步（只在页面处于前台且手势有效时运行）",
+              disabled: state2.busy || !state2.supported || !syncGate.available,
               onClick: () => {
                 void toggleSilent();
               }
-            })
+            }))
           ),
           h(
             "div",
-            { className: `dsh-android-clipboard-status${state.phase === "active" ? " is-active" : ""}` },
+            { className: `dsh-android-clipboard-status${state2.phase === "active" ? " is-active" : ""}` },
             h("div", null, phaseTitle),
-            state.detail !== "" ? h("div", null, state.detail) : null,
+            state2.detail !== "" ? h("div", null, state2.detail) : null,
             lastSync !== "" ? h("div", null, `最近同步：${lastDirection}${lastSync === "" ? "" : ` · ${lastSync}`}`) : null
           ),
           h(
@@ -3799,7 +4113,7 @@ window.__ModuleLoader__.load({
             { className: "dsh-android-clipboard-note" },
             "只支持纯文本；图片、HTML、文件等格式不会同步。内容不保存、不写入日志。"
           ),
-          state.supported ? null : h(
+          state2.supported ? null : h(
             "div",
             { className: "dsh-android-clipboard-note dsh-android-warn" },
             "仍可使用下方的手动复制、粘贴操作。"
@@ -3810,27 +4124,27 @@ window.__ModuleLoader__.load({
             h(
               "div",
               { className: "dsh-android-clipboard-note", style: { marginTop: 0 } },
-              sessionReady ? `手动同步 · ${state.deviceLabel}` : "手动同步 · 镜像未连接"
+              sessionReady ? `手动同步 · ${state2.deviceLabel}` : "手动同步 · 镜像未连接"
             ),
             h(
               "div",
               { className: "dsh-android-clipboard-actions" },
-              h(Button, {
+              h(Gated, { gate: readGate }, h(Button, {
                 label: "手机 → 浏览器",
                 title: "读取手机剪贴板并写入浏览器剪贴板",
-                disabled: manualBusy || !sessionReady,
+                disabled: manualBusy || !sessionReady || !readGate.available,
                 onClick: () => {
                   if (typeof actions.pullFromPhone === "function") void actions.pullFromPhone();
                 }
-              }),
-              h(Button, {
+              })),
+              h(Gated, { gate: writeGate }, h(Button, {
                 label: "浏览器 → 手机",
                 title: "读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）",
-                disabled: manualBusy || !sessionReady,
+                disabled: manualBusy || !sessionReady || !writeGate.available,
                 onClick: () => {
                   if (typeof actions.pushToPhone === "function") void actions.pushToPhone();
                 }
-              })
+              }))
             ),
             pendingCopy !== null && !manualCopyOpen ? h(
               "div",
@@ -3883,14 +4197,14 @@ window.__ModuleLoader__.load({
               h(
                 "div",
                 { className: "dsh-android-clipboard-actions" },
-                h(Button, {
+                h(Gated, { gate: writeGate }, h(Button, {
                   label: manualBusy ? "发送中…" : "发送到手机",
                   className: "is-accent",
-                  disabled: manualBusy || pasteText === "",
+                  disabled: manualBusy || pasteText === "" || !writeGate.available,
                   onClick: () => {
                     if (typeof actions.sendPastedText === "function") void actions.sendPastedText();
                   }
-                })
+                }))
               )
             ) : null,
             notice !== "" ? h("div", { className: "dsh-android-clipboard-note", role: "status" }, notice) : null
@@ -3911,11 +4225,14 @@ window.__ModuleLoader__.load({
         onKeyDown
       }) {
         const ui = useClipboardUi();
+        const capabilities = useCapabilities();
         if (box === null) return null;
-        const state = ui.state;
+        const readGate = capabilities.gate("clipboard.read");
+        const writeGate = capabilities.gate("clipboard.write");
+        const state2 = ui.state;
         const actions = ui.actions ?? {};
-        const sessionReady = typeof state.serial === "string" && state.serial !== "";
-        const disabled = state.manualBusy === true || !sessionReady;
+        const sessionReady = typeof state2.serial === "string" && state2.serial !== "";
+        const disabled = state2.manualBusy === true || !sessionReady;
         return h("div", {
           ref: rootRef,
           id: CLIPBOARD_SHORTCUTS_ID,
@@ -3931,28 +4248,28 @@ window.__ModuleLoader__.load({
           onKeyDown,
           onContextMenu: (event) => event.preventDefault()
         }, [
-          h(IconButton, {
+          h(Gated, { key: "phone-to-browser-gate", gate: readGate }, h(IconButton, {
             key: "phone-to-browser",
             name: "download",
             title: "手机同步到浏览器（读取手机剪贴板并写入浏览器剪贴板）",
             ariaLabel: "手机同步到浏览器",
             className: "dsh-android-clipboard-flyout-btn",
-            disabled,
+            disabled: disabled || !readGate.available,
             onClick: () => {
               if (typeof actions.pullFromPhone === "function") void actions.pullFromPhone({ notify: true });
             }
-          }),
-          h(IconButton, {
+          })),
+          h(Gated, { key: "browser-to-phone-gate", gate: writeGate }, h(IconButton, {
             key: "browser-to-phone",
             name: "upload",
             title: "浏览器同步到手机（读取浏览器剪贴板并写入手机剪贴板，不自动粘贴）",
             ariaLabel: "浏览器同步到手机",
             className: "dsh-android-clipboard-flyout-btn",
-            disabled,
+            disabled: disabled || !writeGate.available,
             onClick: () => {
               if (typeof actions.pushToPhone === "function") void actions.pushToPhone({ notify: true });
             }
-          })
+          }))
         ]);
       }
 
@@ -4115,6 +4432,18 @@ window.__ModuleLoader__.load({
         closeClipboardFlyout,
         resetPanelSize
       }) {
+        const capabilities = useCapabilities();
+        const videoGate = capabilities.gate("scrcpy.h264");
+        const audioGate = capabilities.gate("scrcpy.audio");
+        const captureGate = capabilities.gate("screen.capture");
+        const filesGate = capabilities.gate("files.list");
+        const clipboardGate = capabilities.gate(["clipboard.read", "clipboard.write"]);
+        const controlGate = capabilities.gate("scrcpy.start");
+        const wakeGate = capabilities.gate("input.wake");
+        const fieldReadGate = capabilities.gate("ui.field");
+        const inputWriteGate = capabilities.gate(["ui.field.setText", "input.text"]);
+        const inputGate = !fieldReadGate.available ? fieldReadGate : inputWriteGate;
+        const keyboardGate = inputGate;
         const messageLayer = notices.length === 0 ? null : h("div", {
           className: "dsh-android-ui dsh-android-messages",
           role: "region",
@@ -4324,26 +4653,32 @@ window.__ModuleLoader__.load({
           )
         ) : null;
         if (mode === MODE.ready) {
-          const railButton = (options) => h(IconButton, {
-            key: options.key,
-            name: options.name,
-            size: 15,
-            buttonRef: options.buttonRef,
-            className: `dsh-android-railbtn${typeof options.className === "string" && options.className !== "" ? ` ${options.className}` : ""}`,
-            title: options.title,
-            ariaLabel: options.ariaLabel,
-            active: options.active,
-            disabled: options.disabled === true,
-            "aria-expanded": options.expanded,
-            "aria-controls": options.controls,
-            "aria-haspopup": options.haspopup,
-            onPointerDown: railPointerDown,
-            onPointerMove: railPointerMove,
-            onPointerUp: railPointerUp,
-            onPointerCancel: railPointerCancel,
-            ...options.extra ?? {},
-            onClick: railClick(options.onClick)
-          });
+          const railButton = (options) => {
+            const button = h(IconButton, {
+              key: options.key,
+              name: options.name,
+              size: 15,
+              buttonRef: options.buttonRef,
+              className: `dsh-android-railbtn${typeof options.className === "string" && options.className !== "" ? ` ${options.className}` : ""}`,
+              title: options.title,
+              ariaLabel: options.ariaLabel,
+              active: options.active,
+              disabled: options.disabled === true,
+              "aria-expanded": options.expanded,
+              "aria-controls": options.controls,
+              "aria-haspopup": options.haspopup,
+              onPointerDown: railPointerDown,
+              onPointerMove: railPointerMove,
+              onPointerUp: railPointerUp,
+              onPointerCancel: railPointerCancel,
+              ...options.extra ?? {},
+              onClick: railClick(options.onClick)
+            });
+            if (options.gate !== void 0 && options.gate !== null && options.gate.available === false) {
+              return h(Gated, { key: options.key, gate: options.gate }, button);
+            }
+            return button;
+          };
           const toggleAbout = () => {
             if (aboutOpen) {
               setAboutOpen(false);
@@ -4372,6 +4707,7 @@ window.__ModuleLoader__.load({
             void refreshDevices();
           };
           const toggleInputBar = () => {
+            if (!inputOpen && !inputGate.available) return;
             if (inputOpen) {
               closeInputBar();
               return;
@@ -4380,15 +4716,19 @@ window.__ModuleLoader__.load({
             void refreshIme();
           };
           const toggleKeyboardWindow = () => {
+            if (!keyboardOpen && !keyboardGate.available) return;
             if (keyboardOpen) closeKeyboardWindow();
             else openKeyboardWindow();
           };
           const refreshStream = () => {
+            const gate = view === VIEW.video ? videoGate : captureGate;
+            if (!gate.available) return;
             setFrame(null);
             setFailed(false);
             setReload((value) => value + 1);
           };
           const switchView = () => {
+            if (view === VIEW.image && !videoGate.available) return;
             setStatus("");
             setFailed(false);
             setMarker(null);
@@ -4432,6 +4772,7 @@ window.__ModuleLoader__.load({
               key: "refresh",
               name: "refresh",
               disabled: isRecording,
+              gate: view === VIEW.video ? videoGate : captureGate,
               title: isRecording ? "录制中，请先停止录制再刷新视频流" : "刷新视频流",
               ariaLabel: "刷新视频流",
               onClick: refreshStream
@@ -4440,6 +4781,7 @@ window.__ModuleLoader__.load({
               key: "view",
               name: view === VIEW.video ? "image" : "video",
               disabled: isRecording,
+              gate: view === VIEW.image ? videoGate : null,
               title: isRecording ? "录制中，请先停止录制再切换画面模式" : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
               ariaLabel: view === VIEW.video ? "切换图片流" : "切换视频流",
               onClick: switchView
@@ -4449,6 +4791,7 @@ window.__ModuleLoader__.load({
               name: soundOn && soundError === "" ? "sound" : "mute",
               active: soundOn && soundError === "",
               disabled: soundDisabled || isRecording,
+              gate: soundOn ? null : audioGate,
               title: isRecording ? "录制中，请先停止录制再切换声音" : soundOn ? soundError !== "" ? `声音不可用：${soundError}（点击关闭）` : "关闭手机声音" : soundBlockedReason === "" ? "开启手机声音（同步播放手机声音）" : `开启声音不可用：${soundBlockedReason}`,
               ariaLabel: soundOn ? "关闭声音" : "开启声音",
               onClick: toggleSound
@@ -4461,6 +4804,7 @@ window.__ModuleLoader__.load({
               title: recordTitle,
               ariaLabel: isRecording ? "停止录制并导出视频" : "开始录制视频",
               disabled: recordingDisabled,
+              gate: isRecording ? null : videoGate,
               onClick: isRecording ? () => stopRecording("manual") : startRecording
             }),
             capture: railButton({
@@ -4469,6 +4813,7 @@ window.__ModuleLoader__.load({
               title: captureTitle,
               ariaLabel: "截取当前画面",
               disabled: captureDisabled,
+              gate: captureGate,
               onClick: () => {
                 void captureFrame();
               }
@@ -4479,6 +4824,7 @@ window.__ModuleLoader__.load({
               active: filesOpen,
               title: filesOpen ? "关闭文件传输浮窗" : "文件传输",
               ariaLabel: "文件传输",
+              gate: filesOpen ? null : filesGate,
               onClick: toggleFilesWindow
             }),
             input: railButton({
@@ -4487,6 +4833,7 @@ window.__ModuleLoader__.load({
               active: inputOpen,
               title: inputOpen ? "关闭输入框" : "打开输入框（输入文本到手机焦点）",
               ariaLabel: "输入框",
+              gate: inputOpen ? null : inputGate,
               onClick: toggleInputBar
             }),
             clipboard: railButton({
@@ -4496,6 +4843,7 @@ window.__ModuleLoader__.load({
               active: clipboardOpen || silentClipboardOn,
               title: `${clipboardOpen ? "关闭" : "打开"}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? "；静默同步已开启" : ""}）`,
               ariaLabel: "粘贴板",
+              gate: clipboardGate,
               expanded: clipboardFlyoutOpen,
               controls: clipboardFlyoutOpen ? CLIPBOARD_SHORTCUTS_ID : void 0,
               extra: {
@@ -4514,6 +4862,7 @@ window.__ModuleLoader__.load({
               title: `回控：${control ? "已开启" : "已关闭"} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
               ariaLabel: "回控",
               active: control,
+              gate: control ? null : controlGate,
               haspopup: "menu",
               expanded: inputModeMenuOpen,
               extra: {
@@ -4544,6 +4893,7 @@ window.__ModuleLoader__.load({
               active: keyboardOpen,
               title: keyboardOpen ? "关闭虚拟键盘窗口" : "打开虚拟键盘窗口（独立浮窗）",
               ariaLabel: "虚拟键盘",
+              gate: keyboardOpen ? null : keyboardGate,
               onClick: toggleKeyboardWindow
             }),
             wake: railButton({
@@ -4551,6 +4901,7 @@ window.__ModuleLoader__.load({
               name: "sun",
               title: "唤醒屏幕（息屏后重新点亮）",
               ariaLabel: "唤醒屏幕",
+              gate: wakeGate,
               onClick: sendWake
             })
           };
@@ -4615,6 +4966,7 @@ window.__ModuleLoader__.load({
                 active: keyboardOpen,
                 title: keyboardOpen ? "关闭虚拟键盘窗口" : "打开虚拟键盘窗口（独立浮窗）",
                 ariaLabel: "虚拟键盘",
+                gate: keyboardOpen ? null : keyboardGate,
                 onClick: toggleKeyboardWindow
               }),
               railButton({
@@ -4622,6 +4974,7 @@ window.__ModuleLoader__.load({
                 name: "sun",
                 title: "唤醒屏幕（息屏后重新点亮）",
                 ariaLabel: "唤醒屏幕",
+                gate: wakeGate,
                 onClick: sendWake
               }),
               railButton({
@@ -4682,7 +5035,11 @@ window.__ModuleLoader__.load({
                 touchAction: control ? "none" : "auto",
                 cursor: control ? "crosshair" : "default"
               }
-            }) : frame === null ? h("span", { className: "dsh-android-caption", style: { padding: "28px 0" } }, failed ? "画面断开" : "连接中…") : h("img", {
+            }) : frame === null ? h("span", {
+              className: "dsh-android-caption",
+              style: { padding: "28px 0" },
+              title: captureGate.available ? void 0 : captureGate.text
+            }, failed ? "画面断开" : !captureGate.available ? `图片流不可用：${captureGate.text}` : "连接中…") : h("img", {
               src: frame,
               alt: "手机实时画面",
               onLoad: (event) => {
@@ -5780,6 +6137,7 @@ window.__ModuleLoader__.load({
           void sendAndroidKey(66, []);
         }, [sendAndroidKey, submitInput]);
         const switchKeyboardIme = import_react.default.useCallback((use) => {
+          if (!capabilityGate("ime.set").available) return;
           requestPanelOp("ime.set", { action: use ? "use-adb-keyboard" : "restore-adb-keyboard" }).then((body) => {
             if (use && body.installed === false) {
               setStatus("未安装 ADBKeyboard，中文/emoji 可能无法输入", "warning", { toast: "未安装 ADBKeyboard" });
@@ -5931,7 +6289,8 @@ window.__ModuleLoader__.load({
       }
       function AndroidDetails() {
         const ui = useDetailsUi();
-        const state = ui.state;
+        const capabilities = useCapabilities();
+        const state2 = ui.state;
         const actions = ui.actions ?? {};
         const [position, setPosition] = import_react.default.useState(() => readPosition(DETAILS_POS_KEY));
         const [, setViewportTick] = import_react.default.useState(0);
@@ -5942,9 +6301,9 @@ window.__ModuleLoader__.load({
           window.addEventListener("resize", onResize);
           return () => window.removeEventListener("resize", onResize);
         }, []);
-        if (!state.detailsOpen || state.mode !== MODE.ready) return null;
+        if (!state2.detailsOpen || state2.mode !== MODE.ready) return null;
         const width = Math.min(DETAILS_WIDTH, Math.max(200, window.innerWidth - 16));
-        const effectivePosition = position ?? detailsDefaultPosition(width, 320, state.panelBounds);
+        const effectivePosition = position ?? detailsDefaultPosition(width, 320, state2.panelBounds);
         const onHeaderPointerDown = (event) => {
           if (event.button !== void 0 && event.button !== 0) return;
           const target = event.target;
@@ -5981,27 +6340,30 @@ window.__ModuleLoader__.load({
             if (rect) storePosition(DETAILS_POS_KEY, clampPosition(rect.left, rect.top, width, height));
           }
         };
-        const info = state.info;
+        const videoGate = capabilities.gate("scrcpy.h264");
+        const h265Gate = capabilities.gate("scrcpy.h265");
+        const stayAwakeGate = capabilities.gate("input.stayAwake");
+        const info = state2.info;
         const stayAwakeOn = info !== null && typeof info.stayAwake === "boolean" ? info.stayAwake : null;
-        const codecKnown = state.codec === "h264" || state.codec === "h265";
-        const codecLabel = state.codec === "h265" ? "H.265" : state.codec === "h264" ? "H.264" : "检测中…";
-        const hevcSupported = state.hevcSupported === true;
-        const hevcChecking = state.hevcSupported === null;
-        const codecTitle = hevcSupported ? "视频编码（H.264 / H.265）" : hevcChecking ? "正在检测 H.265 支持…" : `H.265 当前不可用：${state.hevcReason || "不支持"}`;
+        const codecKnown = state2.codec === "h264" || state2.codec === "h265";
+        const codecLabel = state2.codec === "h265" ? "H.265" : state2.codec === "h264" ? "H.264" : "检测中…";
+        const hevcSupported = state2.hevcSupported === true && h265Gate.available;
+        const hevcChecking = state2.hevcSupported === null;
+        const codecTitle = hevcSupported ? "视频编码（H.264 / H.265）" : hevcChecking ? "正在检测 H.265 支持…" : `H.265 当前不可用：${h265Gate.available ? state2.hevcReason || "不支持" : h265Gate.text}`;
         const detailsRows = [
-          ["设备", state.deviceLabel],
+          ["设备", state2.deviceLabel],
           ["手机型号", info ? `${info.model}（Android ${info.android}）` : "—"],
           ["手机名称", info && info.name ? info.name : "—"],
           ["分辨率", info ? `${info.deviceWidth}×${info.deviceHeight}` : "—"],
-          ["浏览模式", VIEW_LABEL[state.view]],
+          ["浏览模式", VIEW_LABEL[state2.view]],
           [
             "帧率",
-            state.view === VIEW.video ? `${state.fps} fps${state.bitrate > 0 ? ` · ${state.bitrate.toFixed(1)} Mbps` : ""}` : "—"
+            state2.view === VIEW.video ? `${state2.fps} fps${state2.bitrate > 0 ? ` · ${state2.bitrate.toFixed(1)} Mbps` : ""}` : "—"
           ],
-          ["编码", state.view === VIEW.video ? codecLabel : "JPEG"],
+          ["编码", state2.view === VIEW.video ? codecLabel : "JPEG"],
           ["充电不休眠", info && typeof info.stayAwake === "boolean" ? info.stayAwake ? "开" : "关" : "—"],
-          ["调试日志", state.debugOn ? "开" : "关"],
-          ["提示信息", state.notice !== "" ? state.notice : "—"]
+          ["调试日志", state2.debugOn ? "开" : "关"],
+          ["提示信息", state2.notice !== "" ? state2.notice : "—"]
         ];
         return h(
           Card,
@@ -6056,34 +6418,34 @@ window.__ModuleLoader__.load({
             h("span", { className: "dsh-android-detail-label" }, label),
             label === "调试日志" ? h(Button, {
               variant: "link",
-              active: state.debugOn,
+              active: state2.debugOn,
               label: value,
               title: "调试日志（stream.log 与客户端阶段上报）",
               onClick: () => {
                 if (typeof actions.toggleDebug === "function") actions.toggleDebug();
               }
-            }) : label === "充电不休眠" ? h(Button, {
+            }) : label === "充电不休眠" ? h(Gated, { gate: stayAwakeGate }, h(Button, {
               variant: "link",
               active: stayAwakeOn === true,
-              label: state.stayAwakeBusy ? "切换中…" : value,
-              title: "开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）",
-              disabled: state.stayAwakeBusy || stayAwakeOn === null,
+              label: state2.stayAwakeBusy ? "切换中…" : value,
+              title: stayAwakeGate.available ? "开发者选项：充电时屏幕不休眠（点击手动切换；连接时从手机同步状态）" : stayAwakeGate.text,
+              disabled: state2.stayAwakeBusy || stayAwakeOn === null || !stayAwakeGate.available,
               onClick: () => {
-                if (state.stayAwakeBusy || stayAwakeOn === null) return;
+                if (state2.stayAwakeBusy || stayAwakeOn === null || !stayAwakeGate.available) return;
                 if (typeof actions.toggleStayAwake === "function") actions.toggleStayAwake();
               }
-            }) : label === "编码" && state.view === VIEW.video ? h(
+            })) : label === "编码" && state2.view === VIEW.video ? h(Gated, { gate: videoGate }, h(
               "select",
               {
                 className: "dsh-android-input dsh-android-codec-select",
-                value: codecKnown ? state.codec : "",
+                value: codecKnown ? state2.codec : "",
                 "aria-label": "视频编码",
-                title: codecTitle,
-                disabled: !codecKnown,
+                title: videoGate.available ? codecTitle : videoGate.text,
+                disabled: !codecKnown || !videoGate.available,
                 onChange: (event) => {
                   const next = event.target.value;
                   if (next !== "h264" && next !== "h265") return;
-                  if (next === "h265" && state.hevcSupported !== true) return;
+                  if (next === "h265" && state2.hevcSupported !== true) return;
                   if (typeof actions.selectCodec === "function") actions.selectCodec(next);
                 }
               },
@@ -6092,9 +6454,9 @@ window.__ModuleLoader__.load({
               h(
                 "option",
                 { value: "h265", disabled: !hevcSupported },
-                hevcSupported ? "H.265" : hevcChecking ? "H.265（检测中…）" : "H.265（不支持）"
+                hevcSupported ? "H.265" : h265Gate.available ? hevcChecking ? "H.265（检测中…）" : "H.265（不支持）" : "H.265（需要 Shizuku 或设备支持）"
               )
-            ) : h("span", { style: { flex: 1, wordBreak: "break-all" } }, value)
+            )) : h("span", { style: { flex: 1, wordBreak: "break-all" } }, value)
           ))
         );
       }
@@ -6142,7 +6504,8 @@ window.__ModuleLoader__.load({
       }
       function AndroidFiles() {
         const ui = useFilesUi();
-        const state = ui.state;
+        const capabilities = useCapabilities();
+        const state2 = ui.state;
         const actions = ui.actions ?? {};
         const [position, setPosition] = import_react.default.useState(() => readPosition(FILES_POS_KEY));
         const [, setViewportTick] = import_react.default.useState(0);
@@ -6183,6 +6546,13 @@ window.__ModuleLoader__.load({
           setJobs((previous) => previous.map((job) => job.id === id ? { ...job, ...patch } : job));
         }, []);
         const loadDirectory = import_react.default.useCallback(async (path, hidden) => {
+          const listGate2 = capabilityGate("files.list");
+          const rootGate = fileRootGate(path);
+          if (!listGate2.available || !rootGate.available) {
+            setLoading(false);
+            setListError(!listGate2.available ? listGate2.text : rootGate.text);
+            return;
+          }
           const seq = ++listSeqRef.current;
           listAbortRef.current?.abort();
           const controller = new AbortController();
@@ -6213,7 +6583,7 @@ window.__ModuleLoader__.load({
           }
         }, []);
         import_react.default.useEffect(() => {
-          if (!state.filesOpen || state.mode !== MODE.ready) {
+          if (!state2.filesOpen || state2.mode !== MODE.ready) {
             listSeqRef.current += 1;
             listAbortRef.current?.abort();
             for (const controller of controllersRef.current.values()) controller.abort();
@@ -6241,7 +6611,7 @@ window.__ModuleLoader__.load({
           includeHiddenRef.current = false;
           setDragActive(false);
           void loadDirectory("/sdcard", false);
-        }, [state.filesOpen, state.mode, state.serial, loadDirectory]);
+        }, [state2.filesOpen, state2.mode, state2.serial, loadDirectory]);
         const runUploadJob = import_react.default.useCallback((job, controller) => new Promise((resolve, reject) => {
           const xhr = new XMLHttpRequest();
           let settled = false;
@@ -6380,7 +6750,7 @@ window.__ModuleLoader__.load({
           return { bytes: loaded };
         }, [updateJob]);
         import_react.default.useEffect(() => {
-          if (!state.filesOpen || state.mode !== MODE.ready) return;
+          if (!state2.filesOpen || state2.mode !== MODE.ready) return;
           if (jobs.some((job) => job.status === "running")) return;
           const next = jobs.find((job) => job.status === "queued");
           if (!next) return;
@@ -6419,8 +6789,14 @@ window.__ModuleLoader__.load({
           }).finally(() => {
             controllersRef.current.delete(next.id);
           });
-        }, [jobs, state.filesOpen, state.mode, runUploadJob, runDownloadJob, updateJob, loadDirectory]);
+        }, [jobs, state2.filesOpen, state2.mode, runUploadJob, runDownloadJob, updateJob, loadDirectory]);
         const enqueueUploads = (files, dir) => {
+          const writeGate2 = capabilityGate("files.write");
+          const rootGate = fileRootGate(dir);
+          if (!writeGate2.available || !rootGate.available) {
+            setNotice(!writeGate2.available ? writeGate2.text : rootGate.text);
+            return;
+          }
           const list = Array.from(files).filter((file) => file && typeof file.name === "string" && file.name !== "");
           if (list.length === 0) return;
           if (!dir) {
@@ -6446,7 +6822,7 @@ window.__ModuleLoader__.load({
         };
         enqueueUploadsRef.current = enqueueUploads;
         import_react.default.useEffect(() => {
-          if (!state.filesOpen || state.mode !== MODE.ready) return void 0;
+          if (!state2.filesOpen || state2.mode !== MODE.ready) return void 0;
           const onFileDrag = (event) => {
             const dataTransfer = event.dataTransfer;
             if (dataTransfer === null) return;
@@ -6509,8 +6885,14 @@ window.__ModuleLoader__.load({
             document.removeEventListener("drop", onFileDrag, true);
             setDragActive(false);
           };
-        }, [state.filesOpen, state.mode]);
+        }, [state2.filesOpen, state2.mode]);
         const beginDownload = async (entry) => {
+          const readGate2 = capabilityGate("files.read");
+          const rootGate = fileRootGate(entry.path);
+          if (!readGate2.available || !rootGate.available) {
+            setNotice(!readGate2.available ? readGate2.text : rootGate.text);
+            return;
+          }
           let handle = null;
           if (typeof window.showSaveFilePicker === "function") {
             try {
@@ -6551,9 +6933,9 @@ window.__ModuleLoader__.load({
           if (controller) controller.abort();
           setJobs((previous) => previous.filter((job) => job.id !== id));
         };
-        if (!state.filesOpen || state.mode !== MODE.ready) return null;
+        if (!state2.filesOpen || state2.mode !== MODE.ready) return null;
         const width = Math.min(FILES_WIDTH, Math.max(220, window.innerWidth - 16));
-        const effectivePosition = position ?? detailsDefaultPosition(width, 480, state.panelBounds);
+        const effectivePosition = position ?? detailsDefaultPosition(width, 480, state2.panelBounds);
         const onHeaderPointerDown = (event) => {
           if (event.button !== void 0 && event.button !== 0) return;
           const target = event.target;
@@ -6601,6 +6983,11 @@ window.__ModuleLoader__.load({
             crumbs.push({ label: part, path: accumulated });
           }
         }
+        const firstBlocked = (...gates) => gates.find((gate) => gate !== null && gate !== void 0 && !gate.available) ?? { available: true, text: "" };
+        const currentRoot = rootPrefix || listingPath || "/sdcard";
+        const listGate = firstBlocked(capabilities.gate("files.list"), capabilities.fileRootGate(currentRoot));
+        const readGate = firstBlocked(capabilities.gate("files.read"), capabilities.fileRootGate(listingPath || currentRoot));
+        const writeGate = firstBlocked(capabilities.gate("files.write"), capabilities.fileRootGate(listingPath || currentRoot));
         const navigate = (path) => {
           if (loading) return;
           void loadDirectory(path, includeHidden);
@@ -6696,8 +7083,8 @@ window.__ModuleLoader__.load({
             h("span", {
               className: "dsh-android-caption",
               style: { flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "right" },
-              title: state.serial ?? ""
-            }, state.deviceLabel),
+              title: state2.serial ?? ""
+            }, state2.deviceLabel),
             h(IconButton, {
               name: "x",
               title: "关闭文件传输浮窗",
@@ -6710,24 +7097,24 @@ window.__ModuleLoader__.load({
           h(
             "div",
             { className: "dsh-android-files-bar" },
-            h(IconButton, {
+            h(Gated, { gate: listGate }, h(IconButton, {
               name: "arrow-left",
               title: "上一级目录",
               ariaLabel: "上一级目录",
-              disabled: parent === null || loading,
+              disabled: parent === null || loading || !listGate.available,
               onClick: () => {
                 if (parent !== null) navigate(parent);
               }
-            }),
-            roots.length > 1 ? h("select", {
+            })),
+            roots.length > 1 ? h(Gated, { gate: listGate }, h("select", {
               className: "dsh-android-input dsh-android-files-root",
               value: rootPrefix,
               "aria-label": "根目录",
-              disabled: loading,
+              disabled: loading || !listGate.available,
               onChange: (event) => {
                 if (event.target.value) navigate(event.target.value);
               }
-            }, roots.map((root) => h("option", { key: root, value: root }, root))) : null,
+            }, roots.map((root) => h("option", { key: root, value: root }, root)))) : null,
             h(
               "div",
               { className: "dsh-android-files-crumbs" },
@@ -6735,25 +7122,25 @@ window.__ModuleLoader__.load({
                 import_react.default.Fragment,
                 { key: crumb.path },
                 index > 0 ? h("span", { className: "dsh-android-caption" }, "/") : null,
-                h(Button, {
+                h(Gated, { key: `gate-${crumb.path}`, gate: listGate }, h(Button, {
                   variant: "link",
                   className: `dsh-android-files-crumb${crumb.path === listingPath ? " is-accent" : ""}`,
                   label: crumb.label,
                   title: crumb.path,
-                  disabled: loading,
+                  disabled: loading || !listGate.available,
                   onClick: () => navigate(crumb.path)
-                })
+                }))
               ))
             ),
-            h(IconButton, {
+            h(Gated, { gate: listGate }, h(IconButton, {
               name: "refresh",
               title: "刷新目录",
               ariaLabel: "刷新目录",
-              disabled: loading || listingPath === "",
+              disabled: loading || listingPath === "" || !listGate.available,
               onClick: () => {
                 void loadDirectory(listingPath || "/sdcard", includeHidden);
               }
-            })
+            }))
           ),
           listError !== "" ? h("div", { className: "dsh-android-caption dsh-android-danger", style: { marginTop: 4 } }, listError) : null,
           notice !== "" ? h("div", { className: "dsh-android-caption dsh-android-warn", style: { marginTop: 4 } }, notice) : null,
@@ -6766,20 +7153,24 @@ window.__ModuleLoader__.load({
               loading ? "正在读取目录…" : "此目录为空"
             ) : entries.map((entry) => {
               if (entry.kind === "dir") {
-                return h(
+                const row = h(
                   "button",
                   {
                     key: entry.path,
                     type: "button",
                     className: "dsh-android-file-row",
                     style: { width: "100%", border: 0, background: "transparent", color: "inherit", fontFamily: "inherit", cursor: "pointer", textAlign: "left" },
-                    title: entry.path,
-                    onClick: () => navigate(entry.path)
+                    title: listGate.available ? entry.path : listGate.text,
+                    disabled: !listGate.available,
+                    onClick: () => {
+                      if (listGate.available) navigate(entry.path);
+                    }
                   },
                   h(UiIcon, { name: "folder", size: 13 }),
                   h("span", { className: "dsh-android-file-name" }, entry.name),
                   entry.mtimeMs > 0 ? h("span", { className: "dsh-android-file-meta" }, formatFileTime(entry.mtimeMs)) : null
                 );
+                return h(Gated, { key: entry.path, gate: listGate, className: "dsh-ac-file-gate" }, row);
               }
               if (entry.kind === "file") {
                 return h(
@@ -6788,15 +7179,16 @@ window.__ModuleLoader__.load({
                   h(UiIcon, { name: "file", size: 13 }),
                   h("span", { className: "dsh-android-file-name", title: entry.path }, entry.name),
                   h("span", { className: "dsh-android-file-meta" }, formatBytes(entry.size)),
-                  h(IconButton, {
+                  h(Gated, { gate: readGate }, h(IconButton, {
                     name: "download",
                     size: 13,
                     title: "下载到电脑",
                     ariaLabel: `下载 ${entry.name}`,
+                    disabled: !readGate.available,
                     onClick: () => {
                       void beginDownload(entry);
                     }
-                  })
+                  }))
                 );
               }
               return h(
@@ -6830,11 +7222,12 @@ window.__ModuleLoader__.load({
             { className: `dsh-android-drop${dragActive ? " is-active" : ""}` },
             h(UiIcon, { name: "upload", size: 16 }),
             h("span", { style: { flex: 1, minWidth: 0 } }, dragActive ? "松开以上传到当前目录" : "拖入文件到当前目录，或"),
-            h(Button, {
+            h(Gated, { gate: writeGate }, h(Button, {
               label: "选择文件",
-              disabled: listingPath === "" || loading,
+              disabled: listingPath === "" || loading || !writeGate.available,
+              title: !writeGate.available ? writeGate.text : void 0,
               onClick: () => fileInputRef.current?.click()
-            }),
+            })),
             h("input", {
               ref: fileInputRef,
               type: "file",
@@ -6918,6 +7311,8 @@ window.__ModuleLoader__.load({
         virtualEnter,
         virtualTypeChar
       }) {
+        const capabilities = useCapabilities();
+        const clipboardGate = capabilities.gate(["clipboard.read", "clipboard.write"]);
         const closeDetailsWindow = import_react.default.useCallback(() => {
           detailsUi.setState({ detailsOpen: false });
           setDetailsOpen(false);
@@ -6944,8 +7339,8 @@ window.__ModuleLoader__.load({
         }, []);
         const toggleClipboardWindow = import_react.default.useCallback(() => {
           if (clipboardOpen) closeClipboardWindow();
-          else openClipboardWindow();
-        }, [clipboardOpen, closeClipboardWindow, openClipboardWindow]);
+          else if (clipboardGate.available) openClipboardWindow();
+        }, [clipboardOpen, closeClipboardWindow, openClipboardWindow, clipboardGate.available]);
         const clipboardManualRef = import_react.default.useRef(null);
         if (clipboardManualRef.current === null) {
           clipboardManualRef.current = new ClipboardManualController({
@@ -6956,7 +7351,7 @@ window.__ModuleLoader__.load({
             isApiUsable: clipboardApiUsable,
             openWindow: openClipboardWindow,
             notify: (message, tone) => setStatus(message, tone),
-            onState: (state) => clipboardUi.setState(state)
+            onState: (state2) => clipboardUi.setState(state2)
           });
         }
         const clipboardManualSerialRef = import_react.default.useRef(activeDevice?.serial ?? null);
@@ -6974,6 +7369,7 @@ window.__ModuleLoader__.load({
             controller.setEnabled(false);
             return;
           }
+          if (!clipboardGate.available) throw new Error(`剪贴板同步不可用：${clipboardGate.text}`);
           controller.noteGesture(true);
           const support = clipboardAutoSupport();
           if (!support.supported) throw new Error(support.reason);
@@ -6989,7 +7385,7 @@ window.__ModuleLoader__.load({
             setClipboardBusy(false);
             clipboardUi.setState({ busy: false });
           }
-        }, []);
+        }, [clipboardGate.available, clipboardGate.text]);
         import_react.default.useEffect(() => {
           keyboardUi.setState({
             keyboardOpen,
@@ -7169,18 +7565,23 @@ window.__ModuleLoader__.load({
           if (!open && clipboardOpen) closeClipboardWindow();
         }, [open, clipboardOpen, closeClipboardWindow]);
         import_react.default.useEffect(() => {
-          const available = open && mode === MODE.ready;
+          const available = open && mode === MODE.ready && clipboardGate.available;
           clipboardControllerRef.current.setTarget({
             serial: activeDevice?.serial ?? null,
             available
           });
           if (available) clipboardControllerRef.current.noteGesture();
-        }, [open, mode, activeDevice?.serial]);
+        }, [open, mode, activeDevice?.serial, clipboardGate.available]);
         import_react.default.useEffect(() => {
-          clipboardControllerRef.current.setEnabled(silentClipboardOn);
-        }, [silentClipboardOn]);
+          const enabled = silentClipboardOn && clipboardGate.available;
+          clipboardControllerRef.current.setEnabled(enabled);
+          if (!clipboardGate.available && silentClipboardOn) {
+            storeSilentClipboard(false);
+            setSilentClipboardOn(false);
+          }
+        }, [silentClipboardOn, clipboardGate.available]);
         import_react.default.useEffect(() => {
-          if (!silentClipboardOn) return void 0;
+          if (!silentClipboardOn || !clipboardGate.available) return void 0;
           const controller = clipboardControllerRef.current;
           const onGesture = (event) => {
             if (event.isTrusted === true) controller.noteGesture(true);
@@ -7209,7 +7610,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener("focus", onEnvironment);
             document.removeEventListener("visibilitychange", onEnvironment);
           };
-        }, [silentClipboardOn]);
+        }, [silentClipboardOn, clipboardGate.available]);
         import_react.default.useEffect(() => () => {
           clipboardControllerRef.current.setEnabled(false);
         }, []);
@@ -7807,65 +8208,65 @@ window.__ModuleLoader__.load({
         };
         const usesMousePointer = () => inputMode === INPUT_MODE.mouse;
         const cancelMouseHover = () => {
-          const state = mouseHoverRef.current;
-          if (state.timer !== null) {
-            clearTimeout(state.timer);
-            state.timer = null;
+          const state2 = mouseHoverRef.current;
+          if (state2.timer !== null) {
+            clearTimeout(state2.timer);
+            state2.timer = null;
           }
-          state.pending = null;
+          state2.pending = null;
         };
         const flushMouseHover = () => {
-          const state = mouseHoverRef.current;
-          state.timer = null;
-          const pending = state.pending;
-          state.pending = null;
+          const state2 = mouseHoverRef.current;
+          state2.timer = null;
+          const pending = state2.pending;
+          state2.pending = null;
           if (pending === null || mouseRef.current !== null) return;
-          state.lastSentAt = Date.now();
+          state2.lastSentAt = Date.now();
           panelChannel.trySend("mouse", { action: "hover", x: pending.x, y: pending.y });
         };
         const queueMouseHover = (x, y) => {
-          const state = mouseHoverRef.current;
-          state.pending = { x, y };
-          if (state.timer !== null) return;
-          const wait = Math.max(0, MOUSE_HOVER_INTERVAL_MS - (Date.now() - state.lastSentAt));
+          const state2 = mouseHoverRef.current;
+          state2.pending = { x, y };
+          if (state2.timer !== null) return;
+          const wait = Math.max(0, MOUSE_HOVER_INTERVAL_MS - (Date.now() - state2.lastSentAt));
           if (wait === 0) {
             flushMouseHover();
             return;
           }
-          state.timer = setTimeout(() => {
+          state2.timer = setTimeout(() => {
             if (mouseRef.current !== null) {
-              state.timer = null;
-              state.pending = null;
+              state2.timer = null;
+              state2.pending = null;
               return;
             }
             flushMouseHover();
           }, wait);
         };
-        const flushMouseMove = (state) => {
-          const pending = state.pending;
-          state.pending = null;
+        const flushMouseMove = (state2) => {
+          const pending = state2.pending;
+          state2.pending = null;
           if (pending === null) return;
-          state.lastSentAt = Date.now();
+          state2.lastSentAt = Date.now();
           panelChannel.trySend("mouse", { action: "move", x: pending.x, y: pending.y });
         };
-        const queueMouseMove = (state) => {
-          if (state.pending === null || state.timer !== null) return;
-          const wait = Math.max(0, MOUSE_MOVE_INTERVAL_MS - (Date.now() - state.lastSentAt));
+        const queueMouseMove = (state2) => {
+          if (state2.pending === null || state2.timer !== null) return;
+          const wait = Math.max(0, MOUSE_MOVE_INTERVAL_MS - (Date.now() - state2.lastSentAt));
           if (wait === 0) {
-            flushMouseMove(state);
+            flushMouseMove(state2);
             return;
           }
-          state.timer = setTimeout(() => {
-            state.timer = null;
-            if (mouseRef.current === state) flushMouseMove(state);
+          state2.timer = setTimeout(() => {
+            state2.timer = null;
+            if (mouseRef.current === state2) flushMouseMove(state2);
           }, wait);
         };
-        const cancelMouseMove = (state) => {
-          if (state.timer !== null) {
-            clearTimeout(state.timer);
-            state.timer = null;
+        const cancelMouseMove = (state2) => {
+          if (state2.timer !== null) {
+            clearTimeout(state2.timer);
+            state2.timer = null;
           }
-          state.pending = null;
+          state2.pending = null;
         };
         const noteMouseError = (error) => {
           const message = typeof error?.message === "string" && error.message !== "" ? error.message : String(error);
@@ -7905,18 +8306,18 @@ window.__ModuleLoader__.load({
           }
         };
         const releaseMouseInput = (message = "") => {
-          const state = mouseRef.current;
+          const state2 = mouseRef.current;
           mouseRef.current = null;
-          if (state === null) return;
-          cancelMouseMove(state);
-          const buttons = [...state.buttons];
-          state.buttons.clear();
+          if (state2 === null) return;
+          cancelMouseMove(state2);
+          const buttons = [...state2.buttons];
+          state2.buttons.clear();
           if (buttons.length > 0 && panelChannel.isOpen()) {
             panelChannel.request("mouse", { action: "release" }).catch(() => {
             });
           }
           try {
-            state.surface?.releasePointerCapture?.(state.pointerId);
+            state2.surface?.releasePointerCapture?.(state2.pointerId);
           } catch {
           }
           if (message !== "") setStatus(message);
@@ -9870,7 +10271,7 @@ window.__ModuleLoader__.load({
       }
 
       // client-css-text:src/client/styles/panel.css
-      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n\n/* Owner-facing device pairing page (DSH settings.section). The outer\n   `.dsh-android-ui` supplies the same theme variables as the floating panel. */\n.dsh-ac-pairing {\n  display: flex;\n  flex-direction: column;\n  gap: 18px;\n  width: 100%;\n  max-width: 840px;\n  box-sizing: border-box;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-body);\n  line-height: 1.55;\n}\n.dsh-ac-pairing * { box-sizing: border-box; }\n.dsh-ac-pair-header { display: flex; flex-direction: column; gap: 6px; }\n.dsh-ac-pair-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-pair-block {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 16px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-md);\n  background: var(--ac-surface);\n}\n.dsh-ac-section-head {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-section-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-muted { color: var(--ac-text-tertiary); }\n.dsh-ac-small { font-size: var(--ac-font-small); margin: 0; }\n.dsh-ac-pairing p { margin: 0; }\n.dsh-ac-banner {\n  padding: 10px 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  font-size: var(--ac-font-small);\n  overflow-wrap: anywhere;\n}\n.dsh-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 45%, transparent);\n  color: var(--ac-danger);\n  background: color-mix(in srgb, var(--ac-danger) 9%, transparent);\n}\n.dsh-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ac-success) 40%, transparent);\n  color: var(--ac-success);\n  background: color-mix(in srgb, var(--ac-success) 8%, transparent);\n}\n.dsh-ac-scopes {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));\n  gap: 8px;\n}\n.dsh-ac-scopes.is-compact { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }\n.dsh-ac-scope {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 9px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  cursor: pointer;\n}\n.dsh-ac-scope.is-checked {\n  border-color: color-mix(in srgb, var(--ac-accent) 55%, var(--ac-border));\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-scope input { margin: 3px 0 0; accent-color: var(--ac-accent); flex: none; }\n.dsh-ac-scope-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dsh-ac-scope-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--ac-font-small); font-weight: 600; color: var(--ac-text); }\n.dsh-ac-scope-detail { font-size: 11px; line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-ac-scope-warning {\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: color-mix(in srgb, var(--ac-danger) 14%, transparent);\n  color: var(--ac-danger);\n  font-size: 10px;\n  font-weight: 600;\n}\n.dsh-ac-field-label { display: block; margin-bottom: 4px; font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); letter-spacing: 0.02em; }\n.dsh-ac-fingerprint {\n  padding: 8px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-fingerprint code, .dsh-ac-dl code {\n  display: block;\n  color: var(--ac-text-secondary);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n  white-space: normal;\n}\n.dsh-ac-card {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-card.is-online { border-color: color-mix(in srgb, var(--ac-success) 35%, var(--ac-border)); }\n.dsh-ac-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }\n.dsh-ac-card-title { font-size: 13px; font-weight: 600; color: var(--ac-text); overflow-wrap: anywhere; }\n.dsh-ac-badge {\n  flex: none;\n  padding: 2px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  color: var(--ac-text-tertiary);\n  font-size: 11px;\n  white-space: nowrap;\n}\n.dsh-ac-badge.is-online { border-color: color-mix(in srgb, var(--ac-success) 40%, transparent); color: var(--ac-success); }\n.dsh-ac-badge.is-warn { border-color: color-mix(in srgb, var(--ac-warn) 40%, transparent); color: var(--ac-warn); }\n.dsh-ac-badge.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-actions {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-hint { color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }\n.dsh-ac-button-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }\n.dsh-ac-button {\n  min-height: 30px;\n  padding: 5px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n  cursor: pointer;\n}\n.dsh-ac-button:hover:not(:disabled) { background: var(--ac-hover); }\n.dsh-ac-button:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-ac-button:disabled { opacity: 0.45; cursor: default; }\n.dsh-ac-button.is-primary {\n  border-color: var(--ac-accent);\n  background: var(--ac-accent);\n  color: #fff;\n}\n.dsh-ac-button.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-accent) 85%, #fff); }\n.dsh-ac-button.is-danger { color: var(--ac-danger); border-color: color-mix(in srgb, var(--ac-danger) 40%, var(--ac-border)); }\n.dsh-ac-button.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-danger) 10%, transparent); }\n.dsh-ac-empty {\n  padding: 18px 12px;\n  border: 1px dashed var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  text-align: center;\n}\n.dsh-ac-invite-result {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid color-mix(in srgb, var(--ac-accent) 40%, var(--ac-border));\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-invite-result.is-expired { opacity: 0.65; }\n.dsh-ac-invite-code-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }\n.dsh-ac-pair-code {\n  color: var(--ac-text);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 24px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  line-height: 1.3;\n  user-select: all;\n  overflow-wrap: anywhere;\n}\n.dsh-ac-invite-expiry { color: var(--ac-warn); font-size: var(--ac-font-small); font-variant-numeric: tabular-nums; }\n.dsh-ac-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 16px; margin: 0; }\n.dsh-ac-dl dt { font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); margin-bottom: 3px; }\n.dsh-ac-dl dd { margin: 0; color: var(--ac-text-secondary); font-size: var(--ac-font-small); overflow-wrap: anywhere; }\n.dsh-ac-dl dd code { color: var(--ac-text-secondary); }\n.dsh-ac-kv-row { display: flex; flex-direction: column; gap: 2px; font-size: var(--ac-font-small); color: var(--ac-text-secondary); }\n.dsh-ac-kv-row .dsh-ac-field-label { margin-bottom: 0; }\n.dsh-ac-device-edit { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr); gap: 12px; align-items: start; }\n.dsh-ac-input-wrap { display: flex; flex-direction: column; min-width: 0; }\n.dsh-ac-field-hint { margin-top: 4px; }\n.dsh-ac-input {\n  width: 100%;\n  min-height: 32px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n}\n.dsh-ac-input:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-ac-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }\n.dsh-ac-chip {\n  padding: 1px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  font-size: 11px;\n  color: var(--ac-text-secondary);\n}\n.dsh-ac-chip.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-pair-footer { padding-top: 4px; }\n@media (max-width: 620px) {\n  .dsh-ac-device-edit { grid-template-columns: 1fr; }\n  .dsh-ac-pair-code { font-size: 20px; }\n  .dsh-ac-button-row { margin-left: 0; justify-content: flex-start; }\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of\n   the rail clipboard button. Fixed at the panel root so the scrolling rail\n   cannot clip it; coordinates are clamped in useClipboardShortcuts. */\n.dsh-android-clipboard-flyout {\n  position: fixed;\n  z-index: 9;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n  width: 32px;\n  pointer-events: auto;\n  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout.is-closing {\n  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;\n  pointer-events: none;\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn {\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: 1px;\n}\n@keyframes dsh-android-flyout-in {\n  from { opacity: 0; transform: translateX(6px) scale(0.96); }\n  to { opacity: 1; transform: none; }\n}\n@keyframes dsh-android-flyout-out {\n  from { opacity: 1; transform: none; }\n  to { opacity: 0; transform: translateX(6px) scale(0.96); }\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure,\n.dsh-android-stream-failed {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island,\n  .dsh-android-clipboard-flyout,\n  .dsh-android-clipboard-flyout.is-closing { animation: none; }\n}\n';
+      var panel_default = '.dsh-android-ui {\n  --ac-font: var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);\n  --ac-surface: var(--dsw-alias-bg-layer-2, #1c1f26);\n  --ac-surface-raised: var(--dsw-alias-bg-layer-3, #23262f);\n  --ac-control-bg: var(--dsw-alias-bg-module-platform, rgba(255, 255, 255, 0.06));\n  --ac-hover: var(--dsw-alias-interactive-bg-hover, rgba(255, 255, 255, 0.08));\n  --ac-border: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.12));\n  --ac-border-strong: var(--dsw-alias-border-l3, rgba(255, 255, 255, 0.16));\n  --ac-text: var(--dsw-alias-label-primary, #e8e8e8);\n  --ac-text-secondary: var(--dsw-alias-label-secondary, #c8c8c8);\n  --ac-text-tertiary: var(--dsw-alias-label-tertiary, #9aa0aa);\n  --ac-accent: var(--dsw-alias-state-business-primary, #4176E6);\n  --ac-accent-soft: color-mix(in srgb, var(--ac-accent) 18%, transparent);\n  --ac-danger: var(--dsw-alias-state-error-primary, #fca5a5);\n  --ac-warn: var(--dsw-alias-state-warn-label, #fcd34d);\n  --ac-success: var(--dsw-alias-state-success-primary, #86efac);\n  --ac-focus: var(--dsw-focus-ring-color, var(--ac-accent));\n  --ac-shadow: var(--dsw-elevation-prominent, 0 12px 40px rgba(0, 0, 0, 0.45));\n  --ac-shadow-tooltip: var(--dsw-elevation-panel, 0 8px 24px rgba(0, 0, 0, 0.45));\n  --ac-radius-xs: var(--dsw-radius-xs, 4px);\n  --ac-radius-sm: var(--dsw-radius-sm, 8px);\n  --ac-radius-md: var(--dsw-radius-md, 12px);\n  --ac-radius-lg: var(--dsw-radius-lg, 16px);\n  --ac-font-caption: 11px;\n  --ac-font-small: 12px;\n  --ac-font-body: 13px;\n  --ac-font-key: 10px;\n  --ac-duration: var(--ds-transition-duration-fast, 0.1s);\n  --ac-rail-duration: 0.16s;\n  --ac-ease: var(--ds-ease-in-out, cubic-bezier(0.4, 0, 0.2, 1));\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n}\n\n/* Owner-facing device pairing page (DSH settings.section). The outer\n   `.dsh-android-ui` supplies the same theme variables as the floating panel. */\n.dsh-ac-pairing {\n  display: flex;\n  flex-direction: column;\n  gap: 18px;\n  width: 100%;\n  max-width: 840px;\n  box-sizing: border-box;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-body);\n  line-height: 1.55;\n}\n.dsh-ac-pairing * { box-sizing: border-box; }\n.dsh-ac-pair-header { display: flex; flex-direction: column; gap: 6px; }\n.dsh-ac-pair-title { margin: 0; font-size: 18px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-pair-block {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 16px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-md);\n  background: var(--ac-surface);\n}\n.dsh-ac-section-head {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-section-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--ac-text); }\n.dsh-ac-muted { color: var(--ac-text-tertiary); }\n.dsh-ac-small { font-size: var(--ac-font-small); margin: 0; }\n.dsh-ac-pairing p { margin: 0; }\n.dsh-ac-banner {\n  padding: 10px 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  font-size: var(--ac-font-small);\n  overflow-wrap: anywhere;\n}\n.dsh-ac-banner.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 45%, transparent);\n  color: var(--ac-danger);\n  background: color-mix(in srgb, var(--ac-danger) 9%, transparent);\n}\n.dsh-ac-banner.is-success {\n  border-color: color-mix(in srgb, var(--ac-success) 40%, transparent);\n  color: var(--ac-success);\n  background: color-mix(in srgb, var(--ac-success) 8%, transparent);\n}\n.dsh-ac-scopes {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));\n  gap: 8px;\n}\n.dsh-ac-scopes.is-compact { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }\n.dsh-ac-scope {\n  display: flex;\n  align-items: flex-start;\n  gap: 8px;\n  min-width: 0;\n  padding: 9px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  cursor: pointer;\n}\n.dsh-ac-scope.is-checked {\n  border-color: color-mix(in srgb, var(--ac-accent) 55%, var(--ac-border));\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-scope input { margin: 3px 0 0; accent-color: var(--ac-accent); flex: none; }\n.dsh-ac-scope-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }\n.dsh-ac-scope-label { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: var(--ac-font-small); font-weight: 600; color: var(--ac-text); }\n.dsh-ac-scope-detail { font-size: 11px; line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-ac-scope-warning {\n  padding: 1px 5px;\n  border-radius: 999px;\n  background: color-mix(in srgb, var(--ac-danger) 14%, transparent);\n  color: var(--ac-danger);\n  font-size: 10px;\n  font-weight: 600;\n}\n.dsh-ac-field-label { display: block; margin-bottom: 4px; font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); letter-spacing: 0.02em; }\n.dsh-ac-fingerprint {\n  padding: 8px 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-fingerprint code, .dsh-ac-dl code {\n  display: block;\n  color: var(--ac-text-secondary);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  overflow-wrap: anywhere;\n  word-break: break-word;\n  white-space: normal;\n}\n.dsh-ac-card {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n}\n.dsh-ac-card.is-online { border-color: color-mix(in srgb, var(--ac-success) 35%, var(--ac-border)); }\n.dsh-ac-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }\n.dsh-ac-card-title { font-size: 13px; font-weight: 600; color: var(--ac-text); overflow-wrap: anywhere; }\n.dsh-ac-badge {\n  flex: none;\n  padding: 2px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  color: var(--ac-text-tertiary);\n  font-size: 11px;\n  white-space: nowrap;\n}\n.dsh-ac-badge.is-online { border-color: color-mix(in srgb, var(--ac-success) 40%, transparent); color: var(--ac-success); }\n.dsh-ac-badge.is-warn { border-color: color-mix(in srgb, var(--ac-warn) 40%, transparent); color: var(--ac-warn); }\n.dsh-ac-badge.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-actions {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n.dsh-ac-hint { color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); overflow-wrap: anywhere; }\n.dsh-ac-button-row { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }\n.dsh-ac-button {\n  min-height: 30px;\n  padding: 5px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n  cursor: pointer;\n}\n.dsh-ac-button:hover:not(:disabled) { background: var(--ac-hover); }\n.dsh-ac-button:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-ac-button:disabled { opacity: 0.45; cursor: default; }\n\n/* Wrapper used only when a control is disabled by a missing capability:\n   disabled form controls do not reliably deliver hover events for titles. */\n.dsh-ac-gate-wrap {\n  display: inline-flex;\n  align-items: center;\n  max-width: 100%;\n  cursor: help;\n  pointer-events: auto;\n}\n.dsh-ac-gate-wrap > * { pointer-events: none; }\n.dsh-android-rail-list > .dsh-ac-gate-wrap,\n.dsh-android-rail-bottom > .dsh-ac-gate-wrap {\n  width: 32px;\n  justify-content: center;\n}\n.dsh-ac-file-gate { display: flex; width: 100%; }\n.dsh-ac-button.is-primary {\n  border-color: var(--ac-accent);\n  background: var(--ac-accent);\n  color: #fff;\n}\n.dsh-ac-button.is-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-accent) 85%, #fff); }\n.dsh-ac-button.is-danger { color: var(--ac-danger); border-color: color-mix(in srgb, var(--ac-danger) 40%, var(--ac-border)); }\n.dsh-ac-button.is-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--ac-danger) 10%, transparent); }\n.dsh-ac-empty {\n  padding: 18px 12px;\n  border: 1px dashed var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  text-align: center;\n}\n.dsh-ac-invite-result {\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  padding: 12px;\n  border: 1px solid color-mix(in srgb, var(--ac-accent) 40%, var(--ac-border));\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-accent-soft);\n}\n.dsh-ac-invite-result.is-expired { opacity: 0.65; }\n.dsh-ac-invite-code-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }\n.dsh-ac-pair-code {\n  color: var(--ac-text);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;\n  font-size: 24px;\n  font-weight: 700;\n  letter-spacing: 0.08em;\n  line-height: 1.3;\n  user-select: all;\n  overflow-wrap: anywhere;\n}\n.dsh-ac-invite-expiry { color: var(--ac-warn); font-size: var(--ac-font-small); font-variant-numeric: tabular-nums; }\n.dsh-ac-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px 16px; margin: 0; }\n.dsh-ac-dl dt { font-size: var(--ac-font-caption); font-weight: 600; color: var(--ac-text-tertiary); margin-bottom: 3px; }\n.dsh-ac-dl dd { margin: 0; color: var(--ac-text-secondary); font-size: var(--ac-font-small); overflow-wrap: anywhere; }\n.dsh-ac-dl dd code { color: var(--ac-text-secondary); }\n.dsh-ac-kv-row { display: flex; flex-direction: column; gap: 2px; font-size: var(--ac-font-small); color: var(--ac-text-secondary); }\n.dsh-ac-kv-row .dsh-ac-field-label { margin-bottom: 0; }\n.dsh-ac-device-edit { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(260px, 2fr); gap: 12px; align-items: start; }\n.dsh-ac-input-wrap { display: flex; flex-direction: column; min-width: 0; }\n.dsh-ac-field-hint { margin-top: 4px; }\n.dsh-ac-input {\n  width: 100%;\n  min-height: 32px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  font: inherit;\n  font-size: var(--ac-font-small);\n}\n.dsh-ac-input:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-ac-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }\n.dsh-ac-chip {\n  padding: 1px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: 999px;\n  font-size: 11px;\n  color: var(--ac-text-secondary);\n}\n.dsh-ac-chip.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }\n.dsh-ac-pair-footer { padding-top: 4px; }\n@media (max-width: 620px) {\n  .dsh-ac-device-edit { grid-template-columns: 1fr; }\n  .dsh-ac-pair-code { font-size: 20px; }\n  .dsh-ac-button-row { margin-left: 0; justify-content: flex-start; }\n}\n.dsh-android-card {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  box-sizing: border-box;\n  max-height: calc(100vh - 16px);\n  overflow-y: auto;\n  padding: 10px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-lg);\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  pointer-events: auto;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-card:focus { outline: none; }\n.dsh-android-card.is-capturing { border-color: var(--ac-warn); }\n.dsh-android-fab {\n  position: fixed;\n  right: 20px;\n  bottom: 112px;\n  width: 52px;\n  height: 52px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  overflow: hidden;\n  pointer-events: auto;\n  cursor: pointer;\n  transition: border-color var(--ac-duration) var(--ac-ease), transform var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-fab:hover { border-color: var(--ac-accent); }\n.dsh-android-fab:active { transform: scale(0.97); }\n.dsh-android-fab:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }\n.dsh-android-iconbtn {\n  width: 24px;\n  height: 24px;\n  flex: 0 0 auto;\n  box-sizing: border-box;\n  padding: 0;\n  border: 0;\n  border-radius: var(--ac-radius-sm);\n  background: transparent;\n  color: var(--ac-text-secondary);\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  cursor: pointer;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-iconbtn:hover:not(:disabled) { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-iconbtn:active:not(:disabled),\n.dsh-android-iconbtn.is-active { background: var(--ac-accent-soft); color: var(--ac-accent); }\n.dsh-android-iconbtn.is-recording,\n.dsh-android-iconbtn.is-recording:hover:not(:disabled),\n.dsh-android-iconbtn.is-recording:active:not(:disabled) {\n  background: color-mix(in srgb, var(--ac-danger) 18%, transparent);\n  color: var(--ac-danger);\n}\n.dsh-android-iconbtn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-iconbtn:disabled { cursor: default; opacity: 0.45; }\n/* Borderless ready-state mirror: no card, no title bar, no bottom toolbar.\n   The phone view fills the root and the control rail sits behind it, centered\n   on the right edge. The rail box spans 16px inside the screen (hidden behind\n   the viewport) through 40px outside; geometry matches SIDEBAR_BUTTON_SIZE /\n   SIDEBAR_HOVER_SLIDE / SIDEBAR_SLIDE / SIDEBAR_REACH in the script above. */\n.dsh-android-panel {\n  position: fixed;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n  border: 0;\n  /* Transparent surface: only the theme-aware shadow shows, rounded to match\n the viewport. The shadow paints below the rail buttons (children). */\n  border-radius: var(--ac-radius-lg);\n  background: transparent;\n  box-shadow: var(--ac-shadow);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  pointer-events: auto;\n  overflow: visible;\n}\n.dsh-android-panel .dsh-android-viewport {\n  z-index: 1;\n  width: 100%;\n  height: 100%;\n  margin-top: 0;\n  min-height: 0;\n  border-radius: var(--ac-radius-lg);\n}\n.dsh-android-panel-rail {\n  position: absolute;\n  top: 0;\n  bottom: 0;\n  right: -40px;\n  width: 56px;\n  box-sizing: border-box;\n  pointer-events: none;\n}\n.dsh-android-rail-top,\n.dsh-android-rail-bottom,\n.dsh-android-rail-collapse {\n  position: absolute;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  pointer-events: none;\n}\n.dsh-android-rail-top { top: 10px; }\n.dsh-android-rail-bottom { bottom: 28px; }\n.dsh-android-rail-collapse {\n  bottom: 28px;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list {\n  position: absolute;\n  top: 48px;\n  bottom: 66px;\n  left: 0;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 6px;\n  width: 56px;\n  box-sizing: border-box;\n  overflow-x: hidden;\n  overflow-y: auto;\n  overscroll-behavior: contain;\n  scrollbar-width: none;\n  -ms-overflow-style: none;\n  pointer-events: none;\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-rail-list::-webkit-scrollbar { display: none; width: 0; height: 0; }\n.dsh-android-rail-bottom {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-bottom {\n  opacity: 0;\n  visibility: hidden;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear var(--ac-rail-duration);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-collapse {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-rail-list {\n  opacity: 1;\n  visibility: visible;\n  transition: opacity var(--ac-rail-duration) var(--ac-ease), visibility 0s linear 0s;\n}\n.dsh-android-panel-rail .dsh-android-railbtn {\n  flex: 0 0 auto;\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  /* Only 40% covered by the viewport: rail left is -16px, so 3.2px puts the\n button left edge 12.8px inside the screen. Hover=16px and expanded=22px\n keep the full-reveal and 6px-padding positions unchanged. */\n  transform: translateX(3.2px);\n  transition: transform var(--ac-rail-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-rail-list > .dsh-android-railbtn:first-child {\n  /* Auto margin absorbs free space above the first item, so the expanded\n column hugs the collapse button when short; it becomes 0 and scrolls\n normally from the top when the list overflows. */\n  margin-top: auto;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  transform: translateX(16px);\n}\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn,\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:hover:not(:disabled),\n.dsh-android-panel-rail.is-expanded .dsh-android-railbtn:focus-visible {\n  transform: translateX(22px);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:focus-visible {\n  outline-offset: -2px;\n}\n.dsh-android-panel-rail .dsh-android-railbtn:hover:not(:disabled) {\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n/* Highlighted (active/pressed) rail buttons keep an opaque tinted surface so\n   the video underneath never shows through; active+hover stays highlighted. */\n.dsh-android-panel-rail .dsh-android-railbtn.is-close:hover:not(:disabled) {\n  border-color: var(--ac-danger);\n  color: var(--ac-danger);\n}\n.dsh-android-panel-rail .dsh-android-railbtn:active:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active,\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-active:focus-visible {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording,\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:hover:not(:disabled),\n.dsh-android-panel-rail .dsh-android-railbtn.is-recording:active:not(:disabled) {\n  border-color: color-mix(in srgb, var(--ac-danger) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 18%, var(--ac-surface));\n  color: var(--ac-danger);\n}\n/* Clipboard shortcut flyout: two circular sync buttons stacked to the left of\n   the rail clipboard button. Fixed at the panel root so the scrolling rail\n   cannot clip it; coordinates are clamped in useClipboardShortcuts. */\n.dsh-android-clipboard-flyout {\n  position: fixed;\n  z-index: 9;\n  display: flex;\n  flex-direction: column;\n  align-items: center;\n  gap: 6px;\n  width: 32px;\n  pointer-events: auto;\n  animation: dsh-android-flyout-in var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout.is-closing {\n  animation: dsh-android-flyout-out var(--ac-rail-duration) var(--ac-ease) forwards;\n  pointer-events: none;\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn {\n  width: 32px;\n  height: 32px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: 50%;\n  background: var(--ac-surface);\n  color: var(--ac-text-secondary);\n  box-shadow: var(--ac-shadow-tooltip);\n  pointer-events: auto;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:hover:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:active:not(:disabled) {\n  border-color: var(--ac-accent);\n  background: color-mix(in srgb, var(--ac-accent) 18%, var(--ac-surface));\n  color: var(--ac-accent);\n}\n.dsh-android-clipboard-flyout .dsh-android-iconbtn:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: 1px;\n}\n@keyframes dsh-android-flyout-in {\n  from { opacity: 0; transform: translateX(6px) scale(0.96); }\n  to { opacity: 1; transform: none; }\n}\n@keyframes dsh-android-flyout-out {\n  from { opacity: 1; transform: none; }\n  to { opacity: 0; transform: translateX(6px) scale(0.96); }\n}\n.dsh-android-panel-inputbar {\n  position: absolute;\n  left: 8px;\n  right: 28px;\n  bottom: 8px;\n  z-index: 4;\n  box-sizing: border-box;\n  padding: 6px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: color-mix(in srgb, var(--ac-surface) 88%, transparent);\n  box-shadow: var(--ac-shadow-tooltip);\n  -webkit-backdrop-filter: blur(10px);\n  backdrop-filter: blur(10px);\n  pointer-events: auto;\n}\n.dsh-android-messages {\n  position: absolute;\n  top: 8px;\n  right: 8px;\n  z-index: 72;\n  display: flex;\n  flex-direction: column;\n  align-items: flex-end;\n  gap: 6px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  max-height: calc(100% - 16px);\n  overflow: hidden;\n  pointer-events: none;\n}\n.dsh-android-message {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  box-sizing: border-box;\n  max-width: 100%;\n  padding: 8px 12px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-size: var(--ac-font-small);\n  line-height: 1.45;\n  pointer-events: none;\n  animation: dsh-android-message-in 0.18s ease-out;\n}\n.dsh-android-message.is-info {\n  border-color: color-mix(in srgb, var(--ac-accent) 45%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-accent) 8%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-warning {\n  border-color: color-mix(in srgb, var(--ac-warn) 55%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-warn) 10%, var(--ac-surface-raised));\n}\n.dsh-android-message.is-error {\n  border-color: color-mix(in srgb, var(--ac-danger) 60%, var(--ac-border));\n  background: color-mix(in srgb, var(--ac-danger) 12%, var(--ac-surface-raised));\n}\n.dsh-android-message-icon { display: flex; flex: 0 0 auto; color: var(--ac-accent); }\n.dsh-android-message.is-warning .dsh-android-message-icon { color: var(--ac-warn); }\n.dsh-android-message.is-error .dsh-android-message-icon { color: var(--ac-danger); }\n.dsh-android-message-text { min-width: 0; overflow-wrap: anywhere; }\n@keyframes dsh-android-message-in {\n  from { opacity: 0; transform: translateX(12px); }\n  to { opacity: 1; transform: translateX(0); }\n}\n.dsh-android-island {\n  position: absolute;\n  top: 8px;\n  left: 50%;\n  z-index: 72;\n  transform: translateX(-50%);\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  box-sizing: border-box;\n  max-width: calc(100% - 16px);\n  height: 30px;\n  padding: 0 12px;\n  border: 1px solid rgba(255, 255, 255, 0.14);\n  border-radius: 999px;\n  background: rgba(16, 16, 18, 0.88);\n  color: #fff;\n  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  font-variant-numeric: tabular-nums;\n  line-height: 1;\n  pointer-events: none;\n  -webkit-backdrop-filter: blur(12px);\n  backdrop-filter: blur(12px);\n  animation: dsh-android-island-in 0.2s ease-out;\n}\n.dsh-android-island-icon { display: flex; color: #ff453a; }\n.dsh-android-island-icon svg { fill: currentColor; }\n.dsh-android-island-time { letter-spacing: 0.2px; }\n@keyframes dsh-android-island-in {\n  from { opacity: 0; transform: translate(-50%, -6px) scale(0.96); }\n  to { opacity: 1; transform: translate(-50%, 0) scale(1); }\n}\n.dsh-android-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  min-height: 26px;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 16px;\n  cursor: pointer;\n  user-select: none;\n  white-space: nowrap;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-btn:hover:not(:disabled) { background: var(--ac-hover); border-color: var(--ac-border-strong); color: var(--ac-text); }\n.dsh-android-btn:active:not(:disabled),\n.dsh-android-btn.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-btn:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 1px; }\n.dsh-android-btn:disabled { cursor: default; opacity: 0.45; }\n.dsh-android-btn.is-square {\n  flex: 0 0 auto;\n  width: 20px;\n  height: 20px;\n  min-height: 0;\n  padding: 0;\n  border-radius: var(--ac-radius-xs);\n}\n.dsh-android-btn.is-link {\n  flex: 1 1 auto;\n  justify-content: flex-start;\n  min-height: 0;\n  padding: 0;\n  border-color: transparent;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  text-align: left;\n  white-space: normal;\n}\n.dsh-android-btn.is-link:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--ac-text); }\n.dsh-android-btn.is-link:active:not(:disabled),\n.dsh-android-btn.is-link.is-active,\n.dsh-android-btn.is-link.is-accent { background: transparent; border-color: transparent; color: var(--ac-accent); }\n.dsh-android-btn.is-row {\n  display: flex;\n  width: 100%;\n  justify-content: flex-start;\n  gap: 6px;\n  background: transparent;\n  text-align: left;\n}\n.dsh-android-btn.is-row:hover:not(:disabled):not(.is-active) { background: var(--ac-hover); }\n.dsh-android-btn.is-row.is-active { background: var(--ac-accent-soft); }\n.dsh-android-input {\n  flex: 1;\n  min-width: 0;\n  box-sizing: border-box;\n  padding: 4px 8px;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n  outline: none;\n}\n.dsh-android-input::placeholder { color: var(--ac-text-tertiary); }\n.dsh-android-input:focus { border-color: var(--ac-accent); box-shadow: 0 0 0 2px var(--ac-accent-soft); }\n.dsh-android-input:disabled { opacity: 0.65; cursor: default; }\n.dsh-android-codec-select {\n  flex: 1;\n  min-width: 0;\n  padding: 2px 6px;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-key {\n  margin: 1.5px;\n  min-width: 0;\n  height: 30px;\n  padding: 0;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  outline: none;\n  appearance: none;\n  -webkit-appearance: none;\n  -webkit-tap-highlight-color: transparent;\n  background: var(--ac-control-bg);\n  color: var(--ac-text-secondary);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-key);\n  line-height: 1;\n  cursor: pointer;\n  user-select: none;\n  overflow: hidden;\n  white-space: nowrap;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  transition: background-color var(--ac-duration) var(--ac-ease), border-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-key.is-fn { background: var(--dsw-alias-bg-layer-1, #20252e); }\n.dsh-android-key:hover { background: var(--ac-hover); color: var(--ac-text); }\n.dsh-android-key:active,\n.dsh-android-key.is-active { background: var(--ac-accent-soft); border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-key:focus,\n.dsh-android-key:focus-visible { outline: none; box-shadow: none; }\n.dsh-android-viewport {\n  position: relative;\n  margin-top: 8px;\n  min-height: 120px;\n  border-radius: var(--ac-radius-md);\n  overflow: hidden;\n  background: #000;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n}\n/* The resize grip anchors to the borderless panel root and sits above the\n   viewport, flush with the bottom-right corner. The enlarged diagonal icon\n   stays fixed dark with no chip/background and no hover recolor. The button\n   itself is pointer-transparent: only its clipped lower-right half-triangle\n   receives pointer input, so the rest of the rounded corner still passes taps\n   to the phone. Keyboard focus keeps the normal focus-visible ring. */\n.dsh-android-resize-handle {\n  position: absolute;\n  right: -2px;\n  bottom: -2px;\n  z-index: 3;\n  display: inline-flex;\n  align-items: flex-end;\n  justify-content: flex-end;\n  box-sizing: border-box;\n  width: 18px;\n  height: 18px;\n  padding: 0 3px 3px 0;\n  border: 0;\n  background: transparent;\n  color: #3b3b3b80;\n  cursor: nwse-resize;\n  touch-action: none;\n  user-select: none;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-icon {\n  display: block;\n  flex: 0 0 auto;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle svg {\n  display: block;\n  width: 24px;\n  height: 24px;\n  pointer-events: none;\n}\n.dsh-android-resize-handle .dsh-android-resize-hit {\n  position: absolute;\n  inset: 0;\n  display: block;\n  clip-path: polygon(100% 0, 100% 100%, 0 100%);\n  cursor: nwse-resize;\n  touch-action: none;\n  pointer-events: auto;\n}\n.dsh-android-resize-handle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n/* Top-center floating drag bar. The transparent 96x20 strip is the hover /\n   focus hit zone at the very top of the mirror (it intentionally intercepts\n   pointer input there); the long, slim translucent pill sits above the edge,\n   clipped by the strip, and slides down on hover, keyboard focus-visible, or\n   while dragging. */\n.dsh-android-panel-dragzone {\n  position: absolute;\n  top: 0;\n  left: 50%;\n  z-index: 4;\n  display: flex;\n  align-items: flex-start;\n  justify-content: center;\n  width: 96px;\n  height: 20px;\n  padding-top: 4px;\n  box-sizing: border-box;\n  overflow: hidden;\n  transform: translateX(-50%);\n  pointer-events: auto;\n}\n.dsh-android-panel-draghandle {\n  display: block;\n  flex: 0 0 auto;\n  width: 80px;\n  height: 8px;\n  box-sizing: border-box;\n  padding: 0;\n  border: 1px solid rgba(255, 255, 255, 0.22);\n  border-radius: 999px;\n  background: rgba(18, 18, 20, 0.42);\n  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);\n  -webkit-backdrop-filter: blur(8px);\n  backdrop-filter: blur(8px);\n  opacity: 0;\n  transform: translateY(-20px);\n  cursor: grab;\n  touch-action: none;\n  user-select: none;\n  transition: transform var(--ac-rail-duration) var(--ac-ease), opacity var(--ac-rail-duration) var(--ac-ease);\n}\n.dsh-android-panel-dragzone:hover .dsh-android-panel-draghandle,\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle,\n.dsh-android-panel-draghandle:focus-visible {\n  opacity: 1;\n  transform: translateY(0);\n}\n.dsh-android-panel-dragzone.is-dragging .dsh-android-panel-draghandle {\n  cursor: grabbing;\n}\n.dsh-android-panel-draghandle:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-tooltip,\n.dsh-android-popup {\n  position: absolute;\n  top: calc(100% + 6px);\n  right: 0;\n  z-index: 5;\n  box-sizing: border-box;\n  border: 1px solid var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-surface-raised);\n  color: var(--ac-text);\n  box-shadow: var(--ac-shadow-tooltip);\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.5;\n}\n.dsh-android-tooltip {\n  min-width: 150px;\n  padding: 6px 8px;\n  pointer-events: none;\n  white-space: nowrap;\n}\n.dsh-android-popup {\n  z-index: 6;\n  max-height: 150px;\n  overflow-y: auto;\n  padding: 8px 10px;\n  pointer-events: auto;\n  white-space: normal;\n}\n.dsh-android-rail-popover {\n  position: fixed;\n  top: auto;\n  right: auto;\n  z-index: 8;\n}\n.dsh-android-popup.is-inputmode {\n  position: fixed;\n  top: auto;\n  right: auto;\n  bottom: auto;\n  left: auto;\n  z-index: 7;\n  max-height: none;\n  padding: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  overflow-x: hidden;\n  overflow-y: auto;\n}\n.dsh-android-mode-item {\n  display: flex;\n  flex-direction: column;\n  align-items: flex-start;\n  gap: 1px;\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 6px;\n  border: 0;\n  border-radius: var(--ac-radius-xs);\n  background: transparent;\n  color: var(--ac-text);\n  font-family: var(--ac-font);\n  text-align: left;\n  cursor: pointer;\n  white-space: normal;\n  transition: background-color var(--ac-duration) var(--ac-ease), color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-mode-item:hover { background: var(--ac-hover); }\n.dsh-android-mode-item.is-active {\n  background: var(--ac-accent-soft);\n  color: var(--ac-accent);\n}\n.dsh-android-mode-item:focus-visible {\n  outline: 2px solid var(--ac-focus);\n  outline-offset: -2px;\n}\n.dsh-android-mode-name {\n  font-size: var(--ac-font-caption);\n  font-weight: 600;\n  line-height: 1.4;\n}\n.dsh-android-mode-desc {\n  color: var(--ac-text-tertiary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.35;\n}\n.dsh-android-mode-item.is-active .dsh-android-mode-desc {\n  color: inherit;\n  opacity: 0.82;\n}\n.dsh-android-detail-row {\n  display: flex;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-detail-label { width: 64px; flex: none; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 2px 0;\n  font-size: var(--ac-font-small);\n  line-height: 1.5;\n}\n.dsh-android-clipboard-row > span:first-child { flex: 1; min-width: 0; }\n.dsh-android-clipboard-status {\n  margin-top: 6px;\n  padding: 5px 8px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-hover);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n}\n.dsh-android-clipboard-status.is-active { border-color: var(--ac-accent); color: var(--ac-accent); }\n.dsh-android-clipboard-note { margin-top: 4px; font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-clipboard-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--ac-border); }\n.dsh-android-clipboard-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }\n.dsh-android-clipboard-actions .dsh-android-btn { flex: 1 1 auto; justify-content: center; }\n.dsh-android-clipboard-textarea {\n  flex: none;\n  display: block;\n  width: 100%;\n  min-height: 64px;\n  max-height: 140px;\n  margin-top: 6px;\n  resize: vertical;\n  box-sizing: border-box;\n  font-family: var(--ac-font);\n}\n.dsh-android-files-bar {\n  display: flex;\n  align-items: center;\n  gap: 4px;\n  margin-top: 4px;\n  min-width: 0;\n}\n.dsh-android-files-crumbs {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  align-items: center;\n  gap: 1px;\n  overflow-x: auto;\n  white-space: nowrap;\n  scrollbar-width: thin;\n}\n.dsh-android-files-crumb {\n  flex: 0 0 auto !important;\n  width: auto !important;\n  min-height: 20px !important;\n  padding: 1px 3px !important;\n  font-size: var(--ac-font-caption) !important;\n}\n.dsh-android-files-root {\n  flex: 0 1 112px;\n  min-width: 78px;\n  padding: 2px 4px;\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-files-list {\n  margin-top: 6px;\n  max-height: 210px;\n  overflow-y: auto;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-sm);\n  background: var(--ac-control-bg);\n  padding: 2px;\n}\n.dsh-android-file-row {\n  display: flex;\n  align-items: center;\n  gap: 5px;\n  min-height: 24px;\n  padding: 2px 4px;\n  border-radius: var(--ac-radius-xs);\n  font-size: var(--ac-font-small);\n  line-height: 1.4;\n}\n.dsh-android-file-row:hover { background: var(--ac-hover); }\n.dsh-android-file-row.is-disabled { opacity: 0.5; }\n.dsh-android-file-name {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n.dsh-android-file-meta { flex: none; color: var(--ac-text-tertiary); font-size: var(--ac-font-caption); }\n.dsh-android-drop {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  margin-top: 6px;\n  padding: 7px 8px;\n  border: 1px dashed var(--ac-border-strong);\n  border-radius: var(--ac-radius-sm);\n  color: var(--ac-text-secondary);\n  font-size: var(--ac-font-caption);\n  transition: border-color var(--ac-duration) var(--ac-ease), background-color var(--ac-duration) var(--ac-ease);\n}\n.dsh-android-drop.is-active { border-color: var(--ac-accent); background: var(--ac-accent-soft); color: var(--ac-text); }\n.dsh-android-files-jobs { margin-top: 6px; max-height: 170px; overflow-y: auto; }\n.dsh-android-job {\n  margin-top: 4px;\n  padding: 4px 6px;\n  border: 1px solid var(--ac-border);\n  border-radius: var(--ac-radius-xs);\n  background: var(--ac-control-bg);\n  font-size: var(--ac-font-caption);\n}\n.dsh-android-job-head { display: flex; align-items: center; gap: 4px; min-width: 0; }\n.dsh-android-job-actions { display: flex; justify-content: flex-end; gap: 2px; margin-top: 2px; }\n.dsh-android-job-actions .dsh-android-btn { flex: 0 0 auto; min-height: 18px; padding: 0 4px; font-size: var(--ac-font-caption); }\n.dsh-android-job-status { flex: 0 1 auto; color: var(--ac-text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 55%; }\n.dsh-android-job-status.is-error { color: var(--ac-danger); white-space: normal; overflow: visible; }\n.dsh-android-job-status.is-conflict { color: var(--ac-warn); }\n.dsh-android-progress {\n  position: relative;\n  height: 3px;\n  margin-top: 4px;\n  border-radius: 2px;\n  background: var(--ac-border);\n  overflow: hidden;\n}\n.dsh-android-progress > div { height: 100%; background: var(--ac-accent); transition: width 80ms linear; }\n.dsh-android-progress.is-indeterminate > div { width: 35%; animation: dsh-android-indeterminate 1.1s linear infinite; }\n@keyframes dsh-android-indeterminate { from { transform: translateX(-110%); } to { transform: translateX(310%); } }\n.dsh-android-secure,\n.dsh-android-stream-failed {\n  position: absolute;\n  left: 6px;\n  right: 6px;\n  top: 50%;\n  transform: translateY(-50%);\n  padding: 7px 10px;\n  border: 1px solid rgba(255, 255, 255, 0.18);\n  border-radius: var(--ac-radius-md);\n  background: rgba(0, 0, 0, 0.62);\n  color: #f4f4f5;\n  font-family: var(--ac-font);\n  font-size: var(--ac-font-caption);\n  line-height: 1.45;\n  text-align: center;\n  pointer-events: none;\n}\n.dsh-android-spinner { color: var(--ac-accent); transform-origin: center; animation: dsh-android-spin 0.9s linear infinite; }\n.dsh-android-spinner circle { stroke: currentColor; }\n.dsh-android-gesture-line { stroke: var(--ac-accent); }\n.dsh-android-gesture-dot { fill: var(--ac-accent); }\n.dsh-android-marker { border: 2px solid var(--ac-accent); border-radius: 50%; pointer-events: none; }\n.dsh-android-touch-marker { border-style: dashed; pointer-events: none; }\n.dsh-android-caption { font-size: var(--ac-font-caption); line-height: 1.45; color: var(--ac-text-tertiary); }\n.dsh-android-warn { color: var(--ac-warn); }\n.dsh-android-danger { color: var(--ac-danger); }\n.dsh-android-success { color: var(--ac-success); }\n.dsh-android-accent { color: var(--ac-accent); }\n@keyframes dsh-android-spin { to { transform: rotate(360deg); } }\n@media (prefers-reduced-motion: reduce) {\n  .dsh-android-btn,\n  .dsh-android-iconbtn,\n  .dsh-android-fab,\n  .dsh-android-key,\n  .dsh-android-panel-rail .dsh-android-railbtn,\n  .dsh-android-rail-list,\n  .dsh-android-rail-bottom,\n  .dsh-android-rail-collapse,\n  .dsh-android-rail-top,\n  .dsh-android-panel-draghandle {\ntransition: none;\n  }\n  .dsh-android-fab:active { transform: none; }\n  .dsh-android-spinner,\n  .dsh-android-progress.is-indeterminate > div,\n  .dsh-android-message,\n  .dsh-android-island,\n  .dsh-android-clipboard-flyout,\n  .dsh-android-clipboard-flyout.is-closing { animation: none; }\n}\n';
 
       // src/client/ui/styles.js
       function ensurePanelStyles() {
@@ -9896,16 +10297,16 @@ window.__ModuleLoader__.load({
       function makeRow(address = "", port = "8443") {
         return { key: `listener-row-${nextRowKey++}`, address, port: String(port ?? "") };
       }
-      function rowsFromServer(listeners) {
-        if (!Array.isArray(listeners)) return [];
-        return listeners.map((item) => makeRow(
+      function rowsFromServer(listeners2) {
+        if (!Array.isArray(listeners2)) return [];
+        return listeners2.map((item) => makeRow(
           typeof item?.address === "string" ? item.address : "",
           item?.port ?? "8443"
         ));
       }
-      function serverValues(state) {
-        const value = state !== null && typeof state === "object" && state.status === "ready" && state.value !== null && typeof state.value === "object" ? state.value : {};
-        const listeners = Array.isArray(value[LISTENERS_FIELD]) ? value[LISTENERS_FIELD].map((item) => ({
+      function serverValues(state2) {
+        const value = state2 !== null && typeof state2 === "object" && state2.status === "ready" && state2.value !== null && typeof state2.value === "object" ? state2.value : {};
+        const listeners2 = Array.isArray(value[LISTENERS_FIELD]) ? value[LISTENERS_FIELD].map((item) => ({
           address: typeof item?.address === "string" ? item.address : "",
           port: item?.port === void 0 ? "" : String(item.port)
         })) : [];
@@ -9913,7 +10314,7 @@ window.__ModuleLoader__.load({
           adbPath: typeof value[ADB_FIELD] === "string" ? value[ADB_FIELD] : "",
           ffmpegPath: typeof value[FFMPEG_FIELD] === "string" ? value[FFMPEG_FIELD] : "",
           listenerEnabled: value[LISTENER_ENABLED_FIELD] === true,
-          listeners,
+          listeners: listeners2,
           tlsCertPath: typeof value[CERT_PATH_FIELD] === "string" ? value[CERT_PATH_FIELD] : "",
           tlsKeyPath: typeof value[KEY_PATH_FIELD] === "string" ? value[KEY_PATH_FIELD] : ""
         };
@@ -9928,9 +10329,9 @@ window.__ModuleLoader__.load({
           tlsKeyPath: server.tlsKeyPath
         };
       }
-      function serverSignature(state, server) {
+      function serverSignature(state2, server) {
         return JSON.stringify({
-          revision: state?.revision ?? "",
+          revision: state2?.revision ?? "",
           adbPath: server.adbPath,
           ffmpegPath: server.ffmpegPath,
           listenerEnabled: server.listenerEnabled,
@@ -10020,9 +10421,9 @@ window.__ModuleLoader__.load({
       }
       function AndroidPluginSettings(props) {
         const form = props.form;
-        const state = form?.state;
-        const server = serverValues(state);
-        const serverKey = serverSignature(state, server);
+        const state2 = form?.state;
+        const server = serverValues(state2);
+        const serverKey = serverSignature(state2, server);
         const [draft, setDraft] = import_react.default.useState(() => draftFromServer(server));
         const [saving, setSaving] = import_react.default.useState(false);
         const [message, setMessage] = import_react.default.useState(null);
@@ -10059,8 +10460,8 @@ window.__ModuleLoader__.load({
             ])
           ]);
         }
-        const status = state?.status ?? "loading";
-        const writable = state?.writable === true;
+        const status = state2?.status ?? "loading";
+        const writable = state2?.writable === true;
         const disabled = saving || !writable || status !== "ready";
         const trimmedAdb = draft.adbPath.trim();
         const trimmedFfmpeg = draft.ffmpegPath.trim();
@@ -10133,7 +10534,7 @@ window.__ModuleLoader__.load({
           setSaving(true);
           setMessage(null);
           try {
-            const accepted = await form.mutate(ops, state?.revision);
+            const accepted = await form.mutate(ops, state2?.revision);
             if (accepted) {
               setDraft({
                 adbPath: trimmedAdb,
@@ -10747,6 +11148,7 @@ window.__ModuleLoader__.load({
             diagnostics.enabled = data.debug === true;
             setDebugOn(data.debug === true);
             setInfo(data);
+            applyCapabilityInfo(data);
             setPhoneHevcSupported(data.hevcHardwareEncoder === true);
           } catch {
             setPhoneHevcSupported((previous) => previous === null ? false : previous);
@@ -10792,6 +11194,7 @@ window.__ModuleLoader__.load({
             setFrame(null);
             setFailed(false);
             setInfo(null);
+            resetCapabilityInfo();
             setPhoneHevcSupported(null);
             setHevcRuntimeFallback("");
             setReload((value) => value + 1);
@@ -10833,6 +11236,27 @@ window.__ModuleLoader__.load({
           void refreshInfo();
           return void 0;
         }, [open, detailsOpen, refreshInfo]);
+        import_react.default.useEffect(() => {
+          if (!open || mode !== MODE.ready || info?.transport !== "app") return void 0;
+          const timer = setInterval(() => {
+            void refreshInfo();
+          }, 5e3);
+          timer.unref?.();
+          const onFocus = () => {
+            void refreshInfo();
+          };
+          window.addEventListener("focus", onFocus);
+          return () => {
+            clearInterval(timer);
+            window.removeEventListener("focus", onFocus);
+          };
+        }, [open, mode, info?.transport, refreshInfo]);
+        import_react.default.useEffect(() => {
+          if (!open || mode !== MODE.ready || info?.transport !== "app") return;
+          if (info.videoStreamAvailable === false && view === VIEW.video) {
+            setView(VIEW.image);
+          }
+        }, [open, mode, info, view]);
         import_react.default.useEffect(() => {
           if (!open || !versionOverlayOpen) return void 0;
           let cancelled = false;
@@ -10990,46 +11414,56 @@ window.__ModuleLoader__.load({
             clearInterval(timer);
           };
         }, [open, mode]);
-        import_react.default.useEffect(() => startVideoSession({
-          open,
-          reload,
-          setReload,
-          setFrameReadyKey,
-          setStatus,
-          setFailed,
-          view,
-          soundOn,
-          setSoundNotice,
-          setSoundError,
-          audioContextRef,
-          audioGainRef,
-          mode,
-          setBitrate,
-          bytesRef,
-          setSavedCodec,
-          h265RetriesRef,
-          setHevcRuntimeFallback,
-          setFps,
-          canvasRef,
-          h264RetriesRef,
-          avcNoDescriptionRef,
-          avcCRefUsed,
-          effectiveCodec,
-          noteFrameSize
-        }), [open, mode, view, reload, effectiveCodec, soundOn, noteFrameSize]);
-        import_react.default.useEffect(() => startMjpegSession({
-          open,
-          reload,
-          setReload,
-          setFrame,
-          setFrameReadyKey,
-          setStatus,
-          setFailed,
-          view,
-          mode,
-          imageBlobRef,
-          retryRef
-        }), [open, mode, view, reload]);
+        const appTransport = activeDevice?.transport === "app";
+        const appInfoReady = info?.transport === "app";
+        const videoStreamAllowed = !(appTransport && !appInfoReady) && !(appInfoReady && info.videoStreamAvailable === false);
+        const imageStreamAllowed = !(appTransport && !appInfoReady) && !(appInfoReady && info.imageStreamAvailable === false);
+        import_react.default.useEffect(() => {
+          if (!videoStreamAllowed) return void 0;
+          return startVideoSession({
+            open,
+            reload,
+            setReload,
+            setFrameReadyKey,
+            setStatus,
+            setFailed,
+            view,
+            soundOn,
+            setSoundNotice,
+            setSoundError,
+            audioContextRef,
+            audioGainRef,
+            mode,
+            setBitrate,
+            bytesRef,
+            setSavedCodec,
+            h265RetriesRef,
+            setHevcRuntimeFallback,
+            setFps,
+            canvasRef,
+            h264RetriesRef,
+            avcNoDescriptionRef,
+            avcCRefUsed,
+            effectiveCodec,
+            noteFrameSize
+          });
+        }, [open, mode, view, reload, effectiveCodec, soundOn, noteFrameSize, videoStreamAllowed]);
+        import_react.default.useEffect(() => {
+          if (!imageStreamAllowed) return void 0;
+          return startMjpegSession({
+            open,
+            reload,
+            setReload,
+            setFrame,
+            setFrameReadyKey,
+            setStatus,
+            setFailed,
+            view,
+            mode,
+            imageBlobRef,
+            retryRef
+          });
+        }, [open, mode, view, reload, imageStreamAllowed]);
         import_react.default.useEffect(() => () => {
           if (retryRef.current !== null) clearTimeout(retryRef.current);
         }, []);
@@ -11218,36 +11652,36 @@ window.__ModuleLoader__.load({
             setStatus(`点击失败：${error.message}`, "error");
           });
         }, [scheduleImeCheck]);
-        const flushLiveMove = (state) => {
-          if (state === null || state.active !== true || state.fallback || !state.holdDone) return;
-          state.lastSentAt = Date.now();
-          state.moved = true;
+        const flushLiveMove = (state2) => {
+          if (state2 === null || state2.active !== true || state2.fallback || !state2.holdDone) return;
+          state2.lastSentAt = Date.now();
+          state2.moved = true;
           setStatus("拖动中…");
-          const payload = { normalized: true, x: state.lastX, y: state.lastY };
+          const payload = { normalized: true, x: state2.lastX, y: state2.lastY };
           if (panelChannel.trySend("move", payload)) return;
-          state.chain = state.chain.then(() => requestPanelOp("move", payload)).catch((error) => {
+          state2.chain = state2.chain.then(() => requestPanelOp("move", payload)).catch((error) => {
             setStatus(`拖动失败：${error.message}`, "error");
           });
         };
-        const queueLiveMove = (state) => {
-          if (state === null || state.active !== true || state.fallback || !state.holdDone) return;
-          if (state.timer !== null) return;
-          const wait = Math.max(0, LIVE_MOVE_INTERVAL_MS - (Date.now() - state.lastSentAt));
+        const queueLiveMove = (state2) => {
+          if (state2 === null || state2.active !== true || state2.fallback || !state2.holdDone) return;
+          if (state2.timer !== null) return;
+          const wait = Math.max(0, LIVE_MOVE_INTERVAL_MS - (Date.now() - state2.lastSentAt));
           if (wait === 0) {
-            flushLiveMove(state);
+            flushLiveMove(state2);
             return;
           }
-          state.timer = setTimeout(() => {
-            state.timer = null;
-            if (liveDragRef.current !== state || state.active !== true) return;
-            flushLiveMove(state);
+          state2.timer = setTimeout(() => {
+            state2.timer = null;
+            if (liveDragRef.current !== state2 || state2.active !== true) return;
+            flushLiveMove(state2);
           }, wait);
         };
-        const completeLiveRelease = (state) => {
-          if (state === null || state.release === null) return;
-          const { x, y, startX, startY, durationMs } = state.release;
-          state.release = null;
-          if (state.fallback) {
+        const completeLiveRelease = (state2) => {
+          if (state2 === null || state2.release === null) return;
+          const { x, y, startX, startY, durationMs } = state2.release;
+          state2.release = null;
+          if (state2.fallback) {
             setStatus("拖放中…");
             requestPanelOp("drag", {
               normalized: true,
@@ -11262,20 +11696,20 @@ window.__ModuleLoader__.load({
             }).catch((error) => setStatus(`拖放失败：${error.message}`, "error"));
             return;
           }
-          if (state.holdFailed) return;
-          if (state.moved) {
+          if (state2.holdFailed) return;
+          if (state2.moved) {
             const movePayload = { normalized: true, x, y };
             if (!panelChannel.trySend("move", movePayload)) {
-              state.chain = state.chain.then(() => requestPanelOp("move", movePayload)).catch(() => {
+              state2.chain = state2.chain.then(() => requestPanelOp("move", movePayload)).catch(() => {
               });
             }
           }
-          state.chain = state.chain.then(() => requestPanelOp("release", { normalized: true, x, y })).then(() => setStatus(state.moved ? "已拖动" : "已长按", "info", { toast: false })).catch((error) => setStatus(`释放失败：${error.message}`, "error"));
+          state2.chain = state2.chain.then(() => requestPanelOp("release", { normalized: true, x, y })).then(() => setStatus(state2.moved ? "已拖动" : "已长按", "info", { toast: false })).catch((error) => setStatus(`释放失败：${error.message}`, "error"));
         };
         const beginLiveDrag = import_react.default.useCallback((normalizedX, normalizedY, localX, localY) => {
           setMarker({ x: localX, y: localY });
           setStatus("长按中…");
-          const state = {
+          const state2 = {
             active: true,
             fallback: false,
             holdDone: false,
@@ -11289,10 +11723,10 @@ window.__ModuleLoader__.load({
             release: null,
             holdWaiters: []
           };
-          liveDragRef.current = state;
+          liveDragRef.current = state2;
           const notifyHoldWaiters = (ok) => {
-            const waiters = state.holdWaiters;
-            state.holdWaiters = [];
+            const waiters = state2.holdWaiters;
+            state2.holdWaiters = [];
             for (const waiter of waiters) {
               try {
                 waiter(ok);
@@ -11302,49 +11736,49 @@ window.__ModuleLoader__.load({
           };
           requestPanelOp("hold", { normalized: true, x: normalizedX, y: normalizedY }).then(
             () => {
-              state.holdDone = true;
+              state2.holdDone = true;
               notifyHoldWaiters(true);
-              if (state.release !== null) {
-                completeLiveRelease(state);
+              if (state2.release !== null) {
+                completeLiveRelease(state2);
                 return;
               }
-              if (state.active && (state.lastX !== normalizedX || state.lastY !== normalizedY)) {
-                queueLiveMove(state);
+              if (state2.active && (state2.lastX !== normalizedX || state2.lastY !== normalizedY)) {
+                queueLiveMove(state2);
               }
             },
             (error) => {
-              state.holdDone = true;
+              state2.holdDone = true;
               if (error?.status === 409) {
-                state.fallback = true;
+                state2.fallback = true;
               } else {
-                state.holdFailed = true;
+                state2.holdFailed = true;
                 setStatus(`长按失败：${error.message}`, "error");
               }
               notifyHoldWaiters(false);
-              if (state.release !== null) completeLiveRelease(state);
+              if (state2.release !== null) completeLiveRelease(state2);
             }
           );
         }, []);
         const moveLiveDrag = import_react.default.useCallback((normalizedX, normalizedY) => {
-          const state = liveDragRef.current;
-          if (state === null || state.active !== true || state.fallback) return;
-          if (normalizedX !== state.lastX || normalizedY !== state.lastY) state.moved = true;
-          state.lastX = normalizedX;
-          state.lastY = normalizedY;
-          if (!state.holdDone) return;
-          queueLiveMove(state);
+          const state2 = liveDragRef.current;
+          if (state2 === null || state2.active !== true || state2.fallback) return;
+          if (normalizedX !== state2.lastX || normalizedY !== state2.lastY) state2.moved = true;
+          state2.lastX = normalizedX;
+          state2.lastY = normalizedY;
+          if (!state2.holdDone) return;
+          queueLiveMove(state2);
         }, []);
         const endLiveDrag = import_react.default.useCallback((normalizedX, normalizedY, startX, startY, durationMs) => {
-          const state = liveDragRef.current;
+          const state2 = liveDragRef.current;
           liveDragRef.current = null;
-          if (state === null) return;
-          state.active = false;
-          if (state.timer !== null) {
-            clearTimeout(state.timer);
-            state.timer = null;
+          if (state2 === null) return;
+          state2.active = false;
+          if (state2.timer !== null) {
+            clearTimeout(state2.timer);
+            state2.timer = null;
           }
-          state.release = { x: normalizedX, y: normalizedY, startX, startY, durationMs };
-          if (state.holdDone) completeLiveRelease(state);
+          state2.release = { x: normalizedX, y: normalizedY, startX, startY, durationMs };
+          if (state2.holdDone) completeLiveRelease(state2);
         }, []);
         const sendSwipe = import_react.default.useCallback((from, to, durationMs) => {
           setStatus("发送滑动…");

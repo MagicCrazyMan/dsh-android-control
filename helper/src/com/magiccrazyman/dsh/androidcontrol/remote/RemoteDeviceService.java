@@ -12,7 +12,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 
 import com.magiccrazyman.dsh.androidcontrol.MainActivity;
 import com.magiccrazyman.dsh.androidcontrol.R;
@@ -20,6 +22,8 @@ import com.magiccrazyman.dsh.androidcontrol.R;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+
+import rikka.shizuku.Shizuku;
 
 /**
  * Single owner of the paired APP connection while the service is running.
@@ -38,6 +42,25 @@ public final class RemoteDeviceService extends Service {
     private static volatile boolean running = false;
     private RemoteSessionClient session;
     private DeviceOperations operations;
+    private final Handler capabilityHandler = new Handler(Looper.getMainLooper());
+    private final Runnable capabilityRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (!running) return;
+            RemoteSessionClient current = session;
+            if (current != null) current.notifyCapabilityChanged();
+            capabilityHandler.postDelayed(this, 10_000L);
+        }
+    };
+    private final Runnable stateListener = new Runnable() {
+        @Override
+        public void run() {
+            capabilityHandler.removeCallbacks(capabilityRefresh);
+            capabilityHandler.post(capabilityRefresh);
+        }
+    };
+    private final Shizuku.OnBinderReceivedListener binderReceivedListener = () -> stateListener.run();
+    private final Shizuku.OnBinderDeadListener binderDeadListener = () -> stateListener.run();
 
     public static void enable(Context context) {
         Intent intent = new Intent(context, RemoteDeviceService.class).setAction(ACTION_ENABLE);
@@ -84,6 +107,14 @@ public final class RemoteDeviceService extends Service {
         // A previous process may have left stream reminders behind; the
         // current service session re-announces any stream it starts.
         DeviceActivityNotifier.clearStale(this);
+        DeviceStateMonitor.addListener(stateListener);
+        try {
+            Shizuku.addBinderReceivedListener(binderReceivedListener);
+            Shizuku.addBinderDeadListener(binderDeadListener);
+        } catch (Throwable ignored) {
+            // Shizuku is optional and may not be installed.
+        }
+        capabilityHandler.post(capabilityRefresh);
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -124,24 +155,16 @@ public final class RemoteDeviceService extends Service {
             stopSelf();
             return;
         }
-        operations = new ShellDeviceOperations(this);
-        List<String> available = operations.availableScopes();
+        operations = new DeviceOperationsRouter(this);
+        List<String> supported = operations.availableScopes();
         List<String> accepted = new ArrayList<>();
         for (String scope : paired.localScopes) {
-            if (available.contains(scope)) accepted.add(scope);
+            if (supported.contains(scope)) accepted.add(scope);
         }
         if (accepted.isEmpty()) {
-            boolean hasShellBased = paired.localScopes.contains("input") || paired.localScopes.contains("shell");
-            if (hasShellBased && !ShizukuShell.canUse()) {
-                String detail = ShizukuShell.rootBacked()
-                        ? "当前 Shizuku 使用 root 身份。本 App 只接受 ADB/无线调试启动的 shell 身份。"
-                        : "需要先安装并启动 Shizuku，再在 App 中授权；首次授权必须由你在手机上确认。";
-                RemoteRuntime.publish(RemoteRuntime.NEEDS_PERMISSION, detail, Collections.emptyList());
-            } else {
-                RemoteRuntime.publish(RemoteRuntime.SCOPES_MISMATCH,
-                        "当前版本没有你本机接受的能力；请重新配对或在手机上重新选择权限。",
-                        Collections.emptyList());
-            }
+            RemoteRuntime.publish(RemoteRuntime.SCOPES_MISMATCH,
+                    "当前版本没有本机接受且可用的 scope；请重新配对或在手机上重新选择权限。",
+                    Collections.emptyList());
             operations.close();
             operations = null;
             updateNotification();
@@ -151,7 +174,7 @@ public final class RemoteDeviceService extends Service {
         }
         RemoteRuntime.publish(RemoteRuntime.CONNECTING, "正在连接 DSH…", Collections.emptyList());
         updateNotification();
-        session = new RemoteSessionClient(paired, accepted, operations.capabilities(), operations,
+        session = new RemoteSessionClient(paired, accepted, operations,
                 (phase, detail, scopes) -> {
                     RemoteRuntime.publish(phase, detail, scopes);
                     updateNotification();
@@ -257,7 +280,7 @@ public final class RemoteDeviceService extends Service {
             case RemoteRuntime.RETRYING:
                 return "连接中断，正在重试";
             case RemoteRuntime.NEEDS_PERMISSION:
-                return "需要 Shizuku 授权或本机权限";
+                return "需要权限或 Shizuku 授权";
             case RemoteRuntime.REVOKED:
                 return "配对已被 DSH 撤销";
             case RemoteRuntime.INCOMPATIBLE:
@@ -274,6 +297,14 @@ public final class RemoteDeviceService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        capabilityHandler.removeCallbacks(capabilityRefresh);
+        DeviceStateMonitor.removeListener(stateListener);
+        try {
+            Shizuku.removeBinderReceivedListener(binderReceivedListener);
+            Shizuku.removeBinderDeadListener(binderDeadListener);
+        } catch (Throwable ignored) {
+            // Shizuku was never loaded.
+        }
         stopSession();
         DeviceActivityNotifier.clearStale(this);
         ShizukuShell.disconnect();

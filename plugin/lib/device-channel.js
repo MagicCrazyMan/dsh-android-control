@@ -26,7 +26,13 @@ const DEFAULT_HELLO_TIMEOUT_MS = 10_000
 // must follow the same rule so the device can advertise them in hello.
 const CAPABILITY_PATTERN = /^[a-z][A-Za-z0-9._-]{0,47}$/
 const METHOD_PATTERN = /^[a-z][a-zA-Z0-9._-]{0,63}$/
+const REASON_PATTERN = /^[a-z][a-z0-9-]{0,47}$/
+const BACKEND_PATTERN = /^[a-z][a-z0-9-]{0,31}$/
 const MAX_CAPABILITIES = 64
+const MAX_OPERATION_STATES = 96
+const MAX_BACKEND_STATES = 16
+const DEVICE_BACKENDS = new Set(['native', 'shizuku'])
+const HOST_FEATURES = ['capability-update']
 const MAX_PENDING_REQUESTS = 64
 const BINARY_MAGIC = 'DSB1'
 /** Bidirectional raw byte streams (scrcpy video/audio/control) over the device WS. */
@@ -67,6 +73,57 @@ function closeFrame(code, reason) {
 /** @param {unknown} value */
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function normalizeCapabilities(value) {
+  if (!Array.isArray(value) || value.length > MAX_CAPABILITIES
+    || value.some(item => typeof item !== 'string' || !CAPABILITY_PATTERN.test(item))) {
+    return null
+  }
+  return [...new Set(value)]
+}
+
+function normalizeOperationStates(value) {
+  if (!isPlainObject(value) || Object.keys(value).length > MAX_OPERATION_STATES) return null
+  const result = {}
+  for (const [name, raw] of Object.entries(value)) {
+    if (!CAPABILITY_PATTERN.test(name) || !isPlainObject(raw)) return null
+    if (typeof raw.available !== 'boolean') return null
+    const entry = { available: raw.available }
+    if (raw.available) {
+      if (typeof raw.backend !== 'string' || !DEVICE_BACKENDS.has(raw.backend)) return null
+      entry.backend = raw.backend
+    } else if (raw.reason !== undefined) {
+      if (typeof raw.reason !== 'string' || !REASON_PATTERN.test(raw.reason)) return null
+      entry.reason = raw.reason
+    }
+    result[name] = entry
+  }
+  return result
+}
+
+function normalizeBackendStates(value) {
+  if (!isPlainObject(value) || Object.keys(value).length > MAX_BACKEND_STATES) return null
+  const result = {}
+  for (const [name, state] of Object.entries(value)) {
+    if (!BACKEND_PATTERN.test(name) || typeof state !== 'string' || !BACKEND_PATTERN.test(state)) {
+      return null
+    }
+    result[name] = state
+  }
+  return result
+}
+
+function cloneOperationStates(states) {
+  if (states === null || states === undefined) return null
+  const copy = {}
+  for (const [name, state] of Object.entries(states)) copy[name] = { ...state }
+  return copy
+}
+
+function cloneBackendStates(states) {
+  if (states === null || states === undefined) return null
+  return { ...states }
 }
 
 /** @param {string} reason */
@@ -226,6 +283,9 @@ export class DeviceConnectionHub {
       appVersion: connection.appVersion,
       scopes: [...connection.effectiveScopes],
       capabilities: [...connection.capabilities],
+      operationStates: cloneOperationStates(connection.operationStates),
+      backendStates: cloneBackendStates(connection.backendStates),
+      capabilityVersion: connection.capabilityVersion,
       connectedAt: connection.connectedAt,
     }
   }
@@ -287,6 +347,9 @@ export class DeviceConnectionHub {
     let appVersion = ''
     let effectiveScopes = []
     let capabilities = []
+    let operationStates = null
+    let backendStates = null
+    let capabilityVersion = 0
     let sequence = 0
     /** @type {Map<string, { resolve: Function, reject: Function, timer: NodeJS.Timeout }>} */
     const pending = new Map()
@@ -308,6 +371,9 @@ export class DeviceConnectionHub {
       appVersion,
       effectiveScopes,
       capabilities,
+      operationStates,
+      backendStates,
+      capabilityVersion,
       shutdown,
       request,
       openStream,
@@ -583,13 +649,35 @@ export class DeviceConnectionHub {
         shutdown(4008, 'invalid hello')
         return
       }
-      if (message.capabilities !== undefined) {
-        if (!Array.isArray(message.capabilities) || message.capabilities.length > MAX_CAPABILITIES
-          || message.capabilities.some(item => typeof item !== 'string' || !CAPABILITY_PATTERN.test(item))) {
-          sendError('invalid-hello', 'capabilities are invalid')
+      const normalizedCapabilities = message.capabilities === undefined
+        ? [] : normalizeCapabilities(message.capabilities)
+      if (normalizedCapabilities === null) {
+        sendError('invalid-hello', 'capabilities are invalid')
+        shutdown(4008, 'invalid hello')
+        return
+      }
+      let normalizedOperationStates = null
+      if (message.operationStates !== undefined) {
+        normalizedOperationStates = normalizeOperationStates(message.operationStates)
+        if (normalizedOperationStates === null) {
+          sendError('invalid-hello', 'operationStates are invalid')
           shutdown(4008, 'invalid hello')
           return
         }
+      }
+      let normalizedBackendStates = null
+      if (message.backendStates !== undefined) {
+        normalizedBackendStates = normalizeBackendStates(message.backendStates)
+        if (normalizedBackendStates === null) {
+          sendError('invalid-hello', 'backendStates are invalid')
+          shutdown(4008, 'invalid hello')
+          return
+        }
+      }
+      if ((normalizedOperationStates === null) !== (normalizedBackendStates === null)) {
+        sendError('invalid-hello', 'capability status fields must be sent together')
+        shutdown(4008, 'invalid hello')
+        return
       }
       const intersection = intersectScopes(session.scopes, localScopes)
       if (intersection.length === 0) {
@@ -599,10 +687,16 @@ export class DeviceConnectionHub {
       }
       appVersion = message.appVersion
       effectiveScopes = intersection
-      capabilities = [...new Set(message.capabilities ?? [])]
+      capabilities = normalizedCapabilities
+      operationStates = normalizedOperationStates
+      backendStates = normalizedBackendStates
+      capabilityVersion = operationStates === null ? 0 : ++capabilityVersion
       connection.appVersion = appVersion
       connection.effectiveScopes = effectiveScopes
       connection.capabilities = capabilities
+      connection.operationStates = operationStates
+      connection.backendStates = backendStates
+      connection.capabilityVersion = capabilityVersion
       ready = true
       connection.ready = true
       if (helloTimeout !== null) {
@@ -618,9 +712,34 @@ export class DeviceConnectionHub {
         scopes: effectiveScopes,
         heartbeatMs: hub.heartbeatMs,
         serverTime: Date.now(),
+        features: HOST_FEATURES,
       })
       startHeartbeat()
       logger?.info?.(`[android-control] app device connected: ${session.deviceId} (${effectiveScopes.join(',')})`)
+    }
+
+    /**
+     * Replace the device's advertised capability snapshot after a local
+     * permission/Shizuku change. This is advisory metadata only; scopes and
+     * device authorization are unchanged.
+     */
+    const handleCapabilityUpdate = (message) => {
+      const nextCapabilities = normalizeCapabilities(message.capabilities)
+      const nextStates = normalizeOperationStates(message.operationStates)
+      const nextBackends = normalizeBackendStates(message.backendStates)
+      if (nextCapabilities === null || nextStates === null || nextBackends === null) {
+        sendError('invalid-capability-update', 'capability update is invalid')
+        shutdown(4008, 'invalid capability update')
+        return
+      }
+      capabilities = nextCapabilities
+      operationStates = nextStates
+      backendStates = nextBackends
+      capabilityVersion += 1
+      connection.capabilities = capabilities
+      connection.operationStates = operationStates
+      connection.backendStates = backendStates
+      connection.capabilityVersion = capabilityVersion
     }
 
     function startHeartbeat() {
@@ -759,6 +878,10 @@ export class DeviceConnectionHub {
       }
       if (message.type === 'result') {
         handleResult(message)
+        return
+      }
+      if (message.type === 'capability-update') {
+        handleCapabilityUpdate(message)
         return
       }
       if (message.type === 'stream-opened') {

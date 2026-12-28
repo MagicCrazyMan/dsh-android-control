@@ -521,7 +521,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_key',
-      description: 'Press one Android key: back, home, recents, enter, delete, power, wakeup, sleep, notification, volume_up, volume_down, tab, escape, search, or a numeric keycode.',
+      description: 'Press one Android key: back, home, recents, enter, delete, power, wakeup, sleep, notification, volume_up, volume_down, tab, escape, search, or a numeric keycode. In APP mode back/home/recents and volume keys work through native accessibility/audio APIs; other keys need helper Shizuku authorization.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -550,7 +550,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_text',
-      description: 'Type text into the currently focused field. Unicode (Chinese, emoji) works through the ADBKeyboard IME installed on the device; use \\n to press Enter between lines. Set clear true to replace the field content first.',
+      description: 'Type text into the currently focused field. In APP mode, an accessibility-enabled helper replaces the focused editable field directly (Unicode included) without Shizuku; otherwise Unicode needs the ADBKeyboard IME (through Shizuku in APP mode, or adb shell in adb mode). Use \\n to press Enter between lines. Set clear true to replace the field content first.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -635,7 +635,7 @@ export function createAndroidTools(ctx, controller, options) {
 
     tool({
       name: 'android_shell',
-      description: 'Run a raw adb shell command on the phone. Escape hatch for intents, settings and app-specific tooling; prefer the dedicated tools for taps, text and screenshots so the observation stays consistent.',
+      description: 'Run a raw adb shell command on the phone. Escape hatch for intents, settings and app-specific tooling; prefer the dedicated tools for taps, text and screenshots so the observation stays consistent. On a paired APP device this requires the helper to be authorized for Shizuku.',
       parameters: {
         type: 'object',
         additionalProperties: false,

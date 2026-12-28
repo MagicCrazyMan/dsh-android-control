@@ -178,7 +178,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
    * and an ASCII insertion, all backspaces/text/Enter stay inside one
    * control-queue task; otherwise the whole edit runs inside one adb
    * or APP exclusive section. Callers serialize edits through inputSessions.run().
-   * @param {{ backspaces?: number, text?: string, submit?: boolean, ensureEnd?: boolean }} edit
+   * @param {{ backspaces?: number, text?: string, submit?: boolean, ensureEnd?: boolean, fullText?: string }} edit
    * @returns {Promise<'scrcpy'|'adb'|'app'>}
    */
   const applyTextEdit = async (edit = {}) => {
@@ -186,6 +186,7 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
     const text = String(edit.text ?? '')
     const submit = edit.submit === true
     const ensureEnd = edit.ensureEnd === true
+    const fullText = typeof edit.fullText === 'string' ? edit.fullText : null
     const asciiOnly = /^[\x20-\x7E\n]*$/.test(text)
     const control = scrcpy.control
     if (control !== null && control.ready && asciiOnly) {
@@ -197,6 +198,41 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       const device = await controller.resolve()
       await controller.ensureAwake(device.serial)
       if (device.transport === 'app') {
+        const canSetText = controller.appCapability(device.serial, 'ui.field.setText').available
+        const canReadField = controller.appCapability(device.serial, 'ui.field').available
+        if (canSetText && canReadField) {
+          let target = fullText
+          if (target === null) {
+            const current = await controller.focusedFieldText(device.serial)
+            if (current.found === true && current.masked !== true) {
+              const chars = Array.from(String(current.text ?? ''))
+              target = chars.slice(0, Math.max(0, chars.length - backspaces)).join('') + text
+            }
+          }
+          if (target !== null) {
+            await controller.appSetFocusedText(device.serial, target, {
+              selectionStart: target.length,
+              selectionEnd: target.length,
+            })
+            if (submit) {
+              const imeAction = controller.appCapability(device.serial, 'ui.field.imeAction')
+              if (imeAction.available) {
+                try {
+                  await controller.appImeAction(device.serial)
+                } catch (error) {
+                  if (!controller.appCapability(device.serial, 'input.key').available) throw error
+                  await controller.inputKey(device.serial, 66, 1)
+                }
+              } else if (controller.appCapability(device.serial, 'input.key').available) {
+                await controller.inputKey(device.serial, 66, 1)
+              } else {
+                throw new Error('当前 APP 设备无法提交输入：需要无障碍输入法动作或 Shizuku 按键支持')
+              }
+            }
+            via = 'app'
+            return
+          }
+        }
         if (ensureEnd) await controller.inputKey(device.serial, 123, 1)
         let remaining = backspaces
         while (remaining > 0) {
@@ -806,7 +842,13 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       let via = 'none'
       try {
         if (delta.backspaces > 0 || delta.text !== '' || submit) {
-          via = await applyTextEdit({ backspaces: delta.backspaces, text: delta.text, submit, ensureEnd: true })
+          via = await applyTextEdit({
+            backspaces: delta.backspaces,
+            text: delta.text,
+            submit,
+            ensureEnd: true,
+            fullText: value,
+          })
         }
       } catch (error) {
         // The phone may have received part of the edit; force a resync
@@ -923,7 +965,13 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
       if (field.found && field.masked !== true && cursorEnd) {
         const control = scrcpy.control
         if (control !== null && control.ready) await control.key(123) // KEYCODE_MOVE_END
-        else if (isApp) await controller.inputKey(serial, 123, 1)
+        else if (isApp && controller.appCapability(serial, 'ui.field.setText').available) {
+          const end = String(field.text ?? '').length
+          await controller.appSetFocusedText(serial, String(field.text ?? ''), {
+            selectionStart: end,
+            selectionEnd: end,
+          })
+        } else if (isApp) await controller.inputKey(serial, 123, 1)
         else await controller.shell(serial, 'input keyevent 123')
         cursorEnded = true
       }
@@ -1099,6 +1147,10 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
    */
   const clipboardRead = async (body = {}) => {
     const serial = clipboardSerial(body)
+    const capability = controller.appCapability?.(serial, 'clipboard.read')
+    if (capability !== undefined && capability.available === false) {
+      throw new OpError(409, `剪贴板同步不可用：${capability.text}`, { code: 'capability_unavailable' })
+    }
     const control = clipboardControl(serial)
     let text
     try {
@@ -1124,6 +1176,10 @@ export function createOps({ controller, scrcpy, inputSessions, hub, fieldHelper,
    */
   const clipboardWrite = async (body = {}) => {
     const serial = clipboardSerial(body)
+    const capability = controller.appCapability?.(serial, 'clipboard.write')
+    if (capability !== undefined && capability.available === false) {
+      throw new OpError(409, `剪贴板同步不可用：${capability.text}`, { code: 'capability_unavailable' })
+    }
     const text = body?.text
     if (typeof text !== 'string') {
       throw new OpError(400, 'text must be a string', { code: 'invalid_text' })

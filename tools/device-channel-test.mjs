@@ -782,4 +782,72 @@ await check('Bidirectional DSB2 streams relay bytes and close frames in both dir
   }
 })
 
+await check('Hello and capability-update expose validated operation states without changing scopes', async () => {
+  const host = await startHost('capability-states')
+  const device = makeDevice()
+  let client = null
+  try {
+    await preparePairing(host, device, ['observe', 'input'])
+    const ticket = await getTicket(host, device)
+    const connected = await RawWsClient.connect(host, ticket.ticket)
+    client = connected.client
+    assert.equal(connected.status, 101)
+    client.sendJson({
+      type: 'hello',
+      protocolVersion: DEVICE_PROTOCOL_VERSION,
+      appVersion: '0.4.0',
+      scopes: ['observe', 'input'],
+      capabilities: ['input.tap', 'ui.field'],
+      operationStates: {
+        'input.tap': { available: true, backend: 'native' },
+        'input.key': { available: false, reason: 'shizuku-not-authorized' },
+        'ui.field': { available: true, backend: 'native' },
+      },
+      backendStates: { shizuku: 'not-authorized' },
+    })
+    const ack = await client.nextJson()
+    assert.equal(ack.type, 'hello-ack')
+    assert.deepEqual(ack.features, ['capability-update'])
+    let described = host.hub.describe(device.deviceId)
+    assert.deepEqual(described.scopes, ['observe', 'input'])
+    assert.equal(described.operationStates['input.key'].reason, 'shizuku-not-authorized')
+    assert.equal(described.backendStates.shizuku, 'not-authorized')
+    assert.equal(described.capabilityVersion, 1)
+
+    client.sendJson({
+      type: 'capability-update',
+      capabilities: ['input.tap', 'ui.field', 'input.key'],
+      operationStates: {
+        'input.tap': { available: true, backend: 'native' },
+        'ui.field': { available: true, backend: 'native' },
+        'input.key': { available: true, backend: 'shizuku' },
+      },
+      backendStates: { shizuku: 'ready' },
+    })
+    for (let attempt = 0; attempt < 100 && host.hub.describe(device.deviceId).capabilityVersion < 2; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    described = host.hub.describe(device.deviceId)
+    assert.equal(described.capabilityVersion, 2)
+    assert.equal(described.operationStates['input.key'].available, true)
+    assert.equal(described.backendStates.shizuku, 'ready')
+    assert.deepEqual(described.scopes, ['observe', 'input'])
+
+    client.sendJson({
+      type: 'capability-update',
+      capabilities: ['input.tap'],
+      operationStates: { 'input.tap': { available: true, backend: 'unknown-backend' } },
+      backendStates: { shizuku: 'ready' },
+    })
+    const error = await client.nextJson()
+    assert.equal(error.type, 'error')
+    assert.equal(error.code, 'invalid-capability-update')
+    // Invalid updates fail closed by closing the device session.
+    assert.equal(host.hub.describe(device.deviceId).online, false)
+  } finally {
+    client?.destroy()
+    await host.close()
+  }
+})
+
 console.log(`\n${passed} checks passed`)

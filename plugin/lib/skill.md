@@ -1,7 +1,8 @@
 # Android phone control
 
 Drive a physical Android phone over adb (USB or Wi-Fi) with the `android_*` tools.
-Everything runs as the device shell user: no root, no on-device agent.
+Alternatively, a paired helper App can expose the phone in APP mode without adb.
+The adb path runs as the device shell user: no root, no on-device agent.
 
 ## Observe → act → verify
 
@@ -48,6 +49,24 @@ before retrying.
   cable never counts. If it fails, the phone is off the network or Wireless debugging is
   off — not "already connected".
 
+### APP-mode devices
+
+- APP mode is native-first with optional Shizuku. Location, accessibility UI/fields,
+  text replacement, single-finger tap/swipe, back/home/recents, volume, app list/launch,
+  device size, Android 11+ accessibility screenshots and shared-storage files work with
+  the helper's own Android permissions and no Shizuku.
+- Shizuku is needed only for scrcpy video/audio/control, clipboard sync, keyboard input/key
+  injection/ADBKeyboard, force-stopping apps, power/brightness/stay-awake/headless
+  controls, file paths outside shared storage, and shell commands. If the helper has not
+  authorized Shizuku, those operations return a clear reason instead of using adb; ask
+  the user to authorize Shizuku or use the native equivalent.
+- APP-mode fields are read through the helper accessibility service. Native text editing
+  needs both `observe` and `input` scopes plus an enabled accessibility service; when a
+  field cannot be edited that way, only an authorized Shizuku/ADBKeyboard fallback works.
+- On APP devices without Shizuku, the plugin does not automatically wake the screen.
+  If `android_status` or a screenshot reports the screen off/locked, ask the user to wake
+  it rather than retrying.
+
 The human can also watch, tap and drag the phone from the Harness live panel (bottom-right
 button). If the screen changes between your calls, take a fresh screenshot instead of
 assuming your last action was lost.
@@ -81,8 +100,10 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
 ## Text input
 
 - `android_text` types into the **currently focused field**: tap the field first.
-- Unicode (Chinese, emoji) works through the ADBKeyboard IME, which must be installed on
-  the device (the plugin reports `adbKeyboardInstalled` in `android_status`).
+- Unicode (Chinese, emoji) works through the ADBKeyboard IME on adb devices, which must
+  be installed (the plugin reports `adbKeyboardInstalled` in `android_status`). On APP
+  devices with accessibility, Unicode is written directly to the focused field without
+  Shizuku; otherwise it needs authorized Shizuku plus ADBKeyboard.
 - `\n` presses Enter between lines; in chat apps that sends the message.
 - `clear: true` replaces the field content instead of appending.
 - If nothing appears, the field is not focused or the screen is not editable: take a
@@ -90,9 +111,10 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
 
 ## Screen state
 
-- Calls auto-wake the phone before acting. They also dismiss a non-secure keyguard and
+- adb calls auto-wake the phone before acting. They also dismiss a non-secure keyguard and
   clear the ColorOS charge animation / "USB used for" sheet, which otherwise cover the
-  screen right after a boot or a replug.
+  screen right after a boot or a replug. APP calls auto-wake only when Shizuku is
+  authorized; without Shizuku the user must wake the phone.
 - A secure PIN/password cannot be dismissed from adb. When the phone is still locked,
   `android_screenshot` returns `locked: true` — ask the user to unlock it instead of
   retrying blindly.
@@ -150,9 +172,10 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   may report elements outside the visible area.
 - Text fields in some WebViews ignore broadcast input; tap the field, wait for the cursor,
   then retry. As a last resort use `android_shell` with `input text` (ASCII only).
-- `android_text` leaves the ADBKeyboard IME selected, so the phone has no soft keyboard
-  afterwards. The user can switch back manually in Settings; do not switch it for them
-  unless the task requires it.
+- On adb devices, `android_text` leaves the ADBKeyboard IME selected, so the phone has no
+  soft keyboard afterwards. The user can switch back manually in Settings; do not switch
+  it for them unless the task requires it. APP-mode native text editing does not switch
+  the IME.
 
 ## Safety
 

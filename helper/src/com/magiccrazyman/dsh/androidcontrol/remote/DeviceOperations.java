@@ -21,6 +21,15 @@ public interface DeviceOperations {
     List<String> capabilities();
 
     /**
+     * Optional richer capability snapshot (available capabilities, per-operation
+     * states and backend states). The Host falls back to {@link #capabilities()}
+     * for older helpers when this is absent.
+     */
+    default JSONObject capabilitySnapshot() {
+        return null;
+    }
+
+    /**
      * Execute one typed Host request. Throw {@link Failure} for a bounded,
      * user-presentable error; any other exception becomes a generic failure.
      */

@@ -346,6 +346,14 @@ export class FileTransferManager {
       case 'file-write-too-large': return new FileTransferError('TOO_LARGE', message)
       case 'scope-denied':
       case 'missing-scope': return new FileTransferError('PERMISSION_DENIED', 'APP device has not granted the files scope')
+      case 'shizuku-not-installed':
+      case 'shizuku-not-running':
+      case 'shizuku-not-authorized':
+      case 'shizuku-unsupported-identity':
+      case 'files-access-required':
+      case 'files-outside-shared':
+      case 'android-version-too-low':
+      case 'accessibility-disabled': return new FileTransferError('PERMISSION_DENIED', message)
       case 'timeout': return new FileTransferError('TIMEOUT', 'APP file transfer timed out')
       case 'cancelled': return new FileTransferError('ABORTED', 'transfer cancelled')
       default: return new FileTransferError('ADB_FAILED', message || 'APP file operation failed')
@@ -402,7 +410,10 @@ export class FileTransferManager {
   /** Resolve configured roots to their real paths on this device. */
   async #resolveRoots(serial, signal) {
     const configured = this.configuredRoots()
-    const cacheKey = configured.join('\0')
+    const capabilityKey = this.#isAppSerial(serial)
+      ? `${this.controller.appCapability?.(serial, 'files.shared')?.available === true}:${this.controller.appCapability?.(serial, 'files.privileged')?.available === true}`
+      : ''
+    const cacheKey = `${configured.join('\0')}\0${capabilityKey}`
     const cached = this.rootCache.get(serial)
     if (cached !== undefined && cached.key === cacheKey && cached.expiresAt > Date.now()) {
       return cached.context
@@ -411,6 +422,14 @@ export class FileTransferManager {
     if (this.#isAppSerial(serial)) {
       for (const root of configured) {
         throwIfAborted(signal)
+        const sharedRoot = root === '/sdcard' || root.startsWith('/storage/emulated/')
+          || root.startsWith('/storage/self/primary')
+        if (typeof this.controller.appCapability === 'function') {
+          const sharedAvailable = sharedRoot
+            && this.controller.appCapability(serial, 'files.shared')?.available === true
+          const privilegedAvailable = this.controller.appCapability(serial, 'files.privileged')?.available === true
+          if (!sharedAvailable && !privilegedAvailable) continue
+        }
         try {
           const resolved = await this.#appFile(signal, () => this.controller.fileRealpath(serial, root))
           const canonical = String(resolved?.path ?? '')

@@ -3,6 +3,7 @@
 import { MODE, Z_INDEX } from '../constants.js'
 import { clampPosition, detailsDefaultPosition, floatingPosition, readPosition, storePosition } from '../platform/geometry.js'
 import { Button, Card, IconButton } from '../ui/primitives.js'
+import { Gated, useCapabilities } from '../ui/Capability.js'
 import { React, h } from '../ui/runtime.js'
 import { emptyClipboardManualState } from '../clipboard/ClipboardManualController.js'
 import { clipboardActionError, clipboardApiUsable } from '../clipboard/ClipboardSyncController.js'
@@ -57,6 +58,7 @@ export function useClipboardUi() {
 
 export function AndroidClipboard() {
   const ui = useClipboardUi()
+  const capabilities = useCapabilities()
   const state = ui.state
   const actions = ui.actions ?? {}
   const [position, setPosition] = React.useState(() => readPosition(CLIPBOARD_POS_KEY))
@@ -78,6 +80,10 @@ export function AndroidClipboard() {
   }, [state.clipboardOpen, state.mode, state.serial])
 
   if (!state.clipboardOpen || state.mode !== MODE.ready) return null
+
+  const readGate = capabilities.gate('clipboard.read')
+  const writeGate = capabilities.gate('clipboard.write')
+  const syncGate = !readGate.available ? readGate : writeGate
 
   const width = Math.min(CLIPBOARD_WIDTH, Math.max(240, window.innerWidth - 16))
   const effectivePosition = position ?? detailsDefaultPosition(width, 380, state.panelBounds)
@@ -125,7 +131,7 @@ export function AndroidClipboard() {
   }
 
   const toggleSilent = async () => {
-    if (state.busy || !state.supported) return
+    if (state.busy || !state.supported || !syncGate.available) return
     const next = !state.silentOn
     if (typeof actions.clearManualNotice === 'function') actions.clearManualNotice()
     try {
@@ -198,14 +204,14 @@ export function AndroidClipboard() {
           style: { display: 'block' },
         }, state.supportReason || '当前浏览器不支持自动同步'),
       ),
-      h(Button, {
+      h(Gated, { gate: syncGate }, h(Button, {
         variant: 'link',
         active: state.silentOn,
         label: state.busy ? '…' : state.silentOn ? '开' : '关',
         title: state.silentOn ? '关闭静默同步（不影响手动同步）' : '开启静默同步（只在页面处于前台且手势有效时运行）',
-        disabled: state.busy || !state.supported,
+        disabled: state.busy || !state.supported || !syncGate.available,
         onClick: () => { void toggleSilent() },
-      }),
+      })),
     ),
     h('div', { className: `dsh-android-clipboard-status${state.phase === 'active' ? ' is-active' : ''}` },
       h('div', null, phaseTitle),
@@ -222,18 +228,18 @@ export function AndroidClipboard() {
       h('div', { className: 'dsh-android-clipboard-note', style: { marginTop: 0 } },
         sessionReady ? `手动同步 · ${state.deviceLabel}` : '手动同步 · 镜像未连接'),
       h('div', { className: 'dsh-android-clipboard-actions' },
-        h(Button, {
+        h(Gated, { gate: readGate }, h(Button, {
           label: '手机 → 浏览器',
           title: '读取手机剪贴板并写入浏览器剪贴板',
-          disabled: manualBusy || !sessionReady,
+          disabled: manualBusy || !sessionReady || !readGate.available,
           onClick: () => { if (typeof actions.pullFromPhone === 'function') void actions.pullFromPhone() },
-        }),
-        h(Button, {
+        })),
+        h(Gated, { gate: writeGate }, h(Button, {
           label: '浏览器 → 手机',
           title: '读取浏览器剪贴板并写入手机剪贴板（不自动粘贴）',
-          disabled: manualBusy || !sessionReady,
+          disabled: manualBusy || !sessionReady || !writeGate.available,
           onClick: () => { if (typeof actions.pushToPhone === 'function') void actions.pushToPhone() },
-        }),
+        })),
       ),
       pendingCopy !== null && !manualCopyOpen
         ? h('div', { className: 'dsh-android-clipboard-actions' },
@@ -277,12 +283,12 @@ export function AndroidClipboard() {
             onKeyDown: event => event.stopPropagation(),
           }),
           h('div', { className: 'dsh-android-clipboard-actions' },
-            h(Button, {
+            h(Gated, { gate: writeGate }, h(Button, {
               label: manualBusy ? '发送中…' : '发送到手机',
               className: 'is-accent',
-              disabled: manualBusy || pasteText === '',
+              disabled: manualBusy || pasteText === '' || !writeGate.available,
               onClick: () => { if (typeof actions.sendPastedText === 'function') void actions.sendPastedText() },
-            }),
+            })),
           ),
         )
         : null,

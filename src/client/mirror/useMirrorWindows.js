@@ -10,6 +10,7 @@ import { clipboardApiUsable, clipboardAutoSupport } from '../clipboard/Clipboard
 import { clipboardUi } from '../windows/Clipboard.js'
 import { detailsUi } from '../windows/Details.js'
 import { filesUi } from '../windows/Files.js'
+import { useCapabilities } from '../ui/Capability.js'
 
 export function useMirrorWindows({
   open,
@@ -68,6 +69,9 @@ export function useMirrorWindows({
   virtualEnter,
   virtualTypeChar,
 }) {
+  const capabilities = useCapabilities()
+  const clipboardGate = capabilities.gate(['clipboard.read', 'clipboard.write'])
+
   const closeDetailsWindow = React.useCallback(() => {
     detailsUi.setState({ detailsOpen: false })
     setDetailsOpen(false)
@@ -100,8 +104,8 @@ export function useMirrorWindows({
 
   const toggleClipboardWindow = React.useCallback(() => {
     if (clipboardOpen) closeClipboardWindow()
-    else openClipboardWindow()
-  }, [clipboardOpen, closeClipboardWindow, openClipboardWindow])
+    else if (clipboardGate.available) openClipboardWindow()
+  }, [clipboardOpen, closeClipboardWindow, openClipboardWindow, clipboardGate.available])
 
   const clipboardManualRef = React.useRef(null)
   if (clipboardManualRef.current === null) {
@@ -133,6 +137,7 @@ export function useMirrorWindows({
       controller.setEnabled(false)
       return
     }
+    if (!clipboardGate.available) throw new Error(`剪贴板同步不可用：${clipboardGate.text}`)
     // Record the enabling click without extending it across the async
     // permission request; after enabling we only start if the browser
     // still reports a valid transient activation.
@@ -153,7 +158,7 @@ export function useMirrorWindows({
       setClipboardBusy(false)
       clipboardUi.setState({ busy: false })
     }
-  }, [])
+  }, [clipboardGate.available, clipboardGate.text])
 
   React.useEffect(() => {
     keyboardUi.setState({
@@ -335,20 +340,28 @@ export function useMirrorWindows({
   }, [open, clipboardOpen, closeClipboardWindow])
 
   React.useEffect(() => {
-    const available = open && mode === MODE.ready
+    const available = open && mode === MODE.ready && clipboardGate.available
     clipboardControllerRef.current.setTarget({
       serial: activeDevice?.serial ?? null,
       available,
     })
     if (available) clipboardControllerRef.current.noteGesture()
-  }, [open, mode, activeDevice?.serial])
+  }, [open, mode, activeDevice?.serial, clipboardGate.available])
 
   React.useEffect(() => {
-    clipboardControllerRef.current.setEnabled(silentClipboardOn)
-  }, [silentClipboardOn])
+    const enabled = silentClipboardOn && clipboardGate.available
+    clipboardControllerRef.current.setEnabled(enabled)
+    if (!clipboardGate.available && silentClipboardOn) {
+      // Shizuku/clipboard capability disappeared: stop silent sync and clear
+      // the persisted preference so it cannot keep calling a disabled
+      // feature or unexpectedly resume later.
+      storeSilentClipboard(false)
+      setSilentClipboardOn(false)
+    }
+  }, [silentClipboardOn, clipboardGate.available])
 
   React.useEffect(() => {
-    if (!silentClipboardOn) return undefined
+    if (!silentClipboardOn || !clipboardGate.available) return undefined
     const controller = clipboardControllerRef.current
     const onGesture = (event) => {
       if (event.isTrusted === true) controller.noteGesture(true)
@@ -377,7 +390,7 @@ export function useMirrorWindows({
       window.removeEventListener('focus', onEnvironment)
       document.removeEventListener('visibilitychange', onEnvironment)
     }
-  }, [silentClipboardOn])
+  }, [silentClipboardOn, clipboardGate.available])
 
   React.useEffect(() => () => {
     clipboardControllerRef.current.setEnabled(false)

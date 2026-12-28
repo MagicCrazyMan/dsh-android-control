@@ -5,6 +5,7 @@ import { KEYBOARD_LAYOUTS, KEYBOARD_POS_KEY, readStoredKeyboardLayout, storeKeyb
 import { clampPosition, floatingPosition, readPosition, storePosition } from '../platform/geometry.js'
 import { panelChannel } from '../platform/http.js'
 import { InputBarView } from '../ui/InputBar.js'
+import { Gated, useCapabilities } from '../ui/Capability.js'
 import { Button, Card, IconButton, UiIcon } from '../ui/primitives.js'
 import { React, h } from '../ui/runtime.js'
 
@@ -152,6 +153,12 @@ export function unlockKeyboardQuietly() {
 
 export function AndroidKeyboard() {
   const ui = useKeyboardUi()
+  const capabilities = useCapabilities()
+  const keyGate = capabilities.gate('input.key')
+  const navGate = capabilities.gate(['input.global', 'input.key'])
+  const readGate = capabilities.gate('ui.field')
+  const writeGate = capabilities.gate(['ui.field.setText', 'input.text'])
+  const inputGate = !readGate.available ? readGate : writeGate
   const state = ui.state
   const actions = ui.actions
   const [layoutId, setLayoutId] = React.useState(readStoredKeyboardLayout)
@@ -587,50 +594,59 @@ export function AndroidKeyboard() {
     ),
     inputBar,
     h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 8 } },
-      h(Button, {
+      h(Gated, { gate: navGate }, h(Button, {
         label: '返回',
         icon: h(UiIcon, { name: 'arrow-left' }),
         title: '手机返回键',
+        disabled: !navGate.available,
         onClick: () => pressToolbarKey(4),
-      }),
-      h(Button, {
+      })),
+      h(Gated, { gate: navGate }, h(Button, {
         label: '主页',
         icon: h(UiIcon, { name: 'home' }),
         title: '手机 Home 键',
+        disabled: !navGate.available,
         onClick: () => pressToolbarKey(3),
-      }),
-      h(Button, {
+      })),
+      h(Gated, { gate: navGate }, h(Button, {
         label: '最近',
         icon: h(UiIcon, { name: 'recents' }),
         title: '手机最近任务键',
+        disabled: !navGate.available,
         onClick: () => pressToolbarKey(187),
-      }),
+      })),
       h('span', { style: { flex: 1 } }),
-      h(Button, {
+      h(Gated, { gate: state.inputOpen ? null : inputGate }, h(Button, {
         label: '输入框',
         active: state.inputOpen,
-        disabled: captureActive,
-        title: captureActive
+        disabled: captureActive || (!state.inputOpen && !inputGate.available),
+        title: !state.inputOpen && !inputGate.available
+          ? inputGate.text
+          : captureActive
           ? '捕获模式下已禁用输入框'
           : state.inputOpen ? '隐藏输入框' : '显示输入框',
         onClick: () => {
-          if (captureActive) return
+          if (captureActive || (!state.inputOpen && !inputGate.available)) return
           if (!actions.openInputBar) return
           if (state.inputOpen) actions.closeInputBar && actions.closeInputBar()
           else actions.openInputBar(true)
         },
-      }),
-      h(Button, {
+      })),
+      h(Gated, { gate: captureActive ? null : keyGate }, h(Button, {
         label: captureActive ? '捕获中' : '捕获',
         active: captureActive,
-        title: captureActive
+        disabled: !captureActive && !keyGate.available,
+        title: !captureActive && !keyGate.available
+          ? keyGate.text
+          : captureActive
           ? '关闭键盘捕获'
           : '捕获电脑键盘输入，直接发送到手机（Termux 等）',
         onClick: () => {
+          if (!captureActive && !keyGate.available) return
           if (captureActiveRef.current) disableCapture(true)
           else enableCapture()
         },
-      }),
+      })),
     ),
     captureActive
       ? h('div', { className: 'dsh-android-caption dsh-android-warn', style: { marginTop: 6, minHeight: 14 } },
@@ -679,23 +695,36 @@ export function AndroidKeyboard() {
             || (item.type === 'capslock' && mods.caps === true))
         const isFunctionKey = item.type === 'key' && !item.label.startsWith('F')
         const isFn = isFunctionKey || item.type === 'capslock' || item.type === 'modifier'
+        const nativeKey = item.type === 'key' && [3, 4, 187, 24, 25, 164].includes(item.code)
+        const needsShizukuKey = (item.type === 'key' && !nativeKey)
+          || (item.type === 'modifier' && item.modifier !== 'shift')
+        const unavailable = needsShizukuKey && !keyGate.available
         const style = {
           gridColumn: `span ${Math.round(item.width * 4)}`,
           fontSize: item.width >= 2 ? 9 : 10,
         }
-        return h('button', {
-          key: `key-${rowIndex}-${itemIndex}`,
+        const keyButton = h('button', {
           className: `dsh-android-key${isFn ? ' is-fn' : ''}${active ? ' is-active' : ''}`,
           type: 'button',
           tabIndex: -1,
-          title: item.label ?? item.normal,
+          title: unavailable ? keyGate.text : item.label ?? item.normal,
           'aria-label': item.label ?? item.normal,
           'aria-pressed': item.type === 'modifier' || item.type === 'capslock' ? active : undefined,
+          disabled: unavailable,
           onMouseDown: event => event.preventDefault(),
           onFocus: event => event.currentTarget.blur(),
           onClick: event => handleKeyDef(event, item),
-          style,
+          style: unavailable ? { ...style, gridColumn: undefined, width: undefined, flex: 1, minWidth: 0 } : style,
         }, displayLabelFor(item))
+        if (unavailable) {
+          return h('span', {
+            key: `key-${rowIndex}-${itemIndex}`,
+            className: 'dsh-ac-gate-wrap',
+            title: keyGate.text,
+            style: { gridColumn: style.gridColumn, display: 'flex' },
+          }, React.cloneElement(keyButton, { key: 'key' }))
+        }
+        return React.cloneElement(keyButton, { key: `key-${rowIndex}-${itemIndex}` })
       }))),
     ),
   )

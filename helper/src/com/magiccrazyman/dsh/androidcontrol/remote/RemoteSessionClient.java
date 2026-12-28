@@ -59,7 +59,6 @@ public final class RemoteSessionClient {
 
     private final PairedHost paired;
     private final List<String> localScopes;
-    private final List<String> capabilities;
     private final DeviceOperations operations;
     private final Listener listener;
     private final String appVersion;
@@ -74,14 +73,26 @@ public final class RemoteSessionClient {
     private volatile Thread worker;
     private OkHttpClient webSocketClient;
 
-    public RemoteSessionClient(PairedHost paired, List<String> localScopes, List<String> capabilities,
+    public RemoteSessionClient(PairedHost paired, List<String> localScopes,
                                DeviceOperations operations, Listener listener, String appVersion) {
         this.paired = paired;
         this.localScopes = Collections.unmodifiableList(new ArrayList<>(localScopes));
-        this.capabilities = Collections.unmodifiableList(new ArrayList<>(capabilities));
         this.operations = operations;
         this.listener = listener;
         this.appVersion = appVersion;
+    }
+
+    /**
+     * Publish a fresh capability snapshot to the current session when the
+     * Host negotiated capability updates. Older Hosts simply keep using the
+     * capabilities advertised in hello.
+     */
+    public void notifyCapabilityChanged() {
+        Attempt attempt;
+        synchronized (attemptLock) {
+            attempt = current;
+        }
+        if (attempt != null) attempt.publishCapabilityUpdate();
     }
 
     public void start() {
@@ -329,6 +340,7 @@ public final class RemoteSessionClient {
         volatile String terminalDetail;
         volatile String failureMessage;
         volatile List<String> effectiveScopes = Collections.emptyList();
+        volatile boolean capabilityUpdatesEnabled;
         volatile int closeCode = 0;
         int nextStreamId = 0;
         final Map<Integer, DeviceStream> deviceStreams = new ConcurrentHashMap<>();
@@ -480,13 +492,51 @@ public final class RemoteSessionClient {
                 for (String scope : localScopes) scopes.put(scope);
                 hello.put("scopes", scopes);
                 JSONArray caps = new JSONArray();
-                for (String capability : capabilities) caps.put(capability);
+                JSONObject snapshot = operations.capabilitySnapshot();
+                List<String> currentCapabilities = snapshot == null
+                        ? operations.capabilities() : stringArray(snapshot.optJSONArray("capabilities"));
+                for (String capability : currentCapabilities) caps.put(capability);
                 hello.put("capabilities", caps);
+                if (snapshot != null) {
+                    JSONObject states = snapshot.optJSONObject("operationStates");
+                    if (states != null) hello.put("operationStates", states);
+                    JSONObject backends = snapshot.optJSONObject("backendStates");
+                    if (backends != null) hello.put("backendStates", backends);
+                }
                 send(hello);
             } catch (JSONException error) {
                 markTerminal(RemoteRuntime.INCOMPATIBLE, "无法构造会话握手消息。");
                 closeFromLocal(1002, "hello encoding failed");
             }
+        }
+
+        void publishCapabilityUpdate() {
+            if (!helloAcked || !capabilityUpdatesEnabled || closed) return;
+            JSONObject snapshot = operations.capabilitySnapshot();
+            if (snapshot == null) return;
+            try {
+                JSONObject message = new JSONObject();
+                message.put("type", "capability-update");
+                message.put("capabilities", snapshot.optJSONArray("capabilities") == null
+                        ? new JSONArray() : snapshot.getJSONArray("capabilities"));
+                message.put("operationStates", snapshot.optJSONObject("operationStates") == null
+                        ? new JSONObject() : snapshot.getJSONObject("operationStates"));
+                message.put("backendStates", snapshot.optJSONObject("backendStates") == null
+                        ? new JSONObject() : snapshot.getJSONObject("backendStates"));
+                send(message);
+            } catch (Exception ignored) {
+                // A malformed snapshot is not sent; the Host keeps the last one.
+            }
+        }
+
+        private List<String> stringArray(JSONArray array) {
+            List<String> values = new ArrayList<>();
+            if (array == null) return values;
+            for (int index = 0; index < array.length(); index += 1) {
+                Object value = array.opt(index);
+                if (value instanceof String) values.add((String) value);
+            }
+            return values;
         }
 
         @Override
@@ -595,6 +645,15 @@ public final class RemoteSessionClient {
                 markTerminal(RemoteRuntime.SCOPES_MISMATCH, "DSH 返回了超出本机接受范围的权限。");
                 socket.close(1008, "scope widening rejected");
                 return;
+            }
+            JSONArray features = message.optJSONArray("features");
+            capabilityUpdatesEnabled = false;
+            if (features != null) {
+                for (int index = 0; index < features.length(); index += 1) {
+                    if ("capability-update".equals(features.opt(index))) {
+                        capabilityUpdatesEnabled = true;
+                    }
+                }
             }
             effectiveScopes = scopes;
             helloAcked = true;

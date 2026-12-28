@@ -54,6 +54,9 @@ export class AppDeviceManager {
         scopes: connection.online ? connection.scopes : device.scopes,
         grantedScopes: device.scopes,
         capabilities: connection.online ? connection.capabilities : [],
+        operationStates: connection.online ? connection.operationStates : null,
+        backendStates: connection.online ? connection.backendStates : null,
+        capabilityVersion: connection.online ? connection.capabilityVersion : 0,
         online: connection.online === true,
         connection,
       }

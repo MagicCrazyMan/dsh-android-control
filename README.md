@@ -3,6 +3,7 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
+- APP 模式原生优先、Shizuku 可选：定位、无障碍观察/文本/手势、应用、原生截图和共享存储文件等不需要 Shizuku；Shizuku 仅作为视频/音频、剪贴板同步、键盘输入、电源控制、其他文件路径和 shell 的可选后端
 - 16 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
 - 设备定位：APP 模式通过 helper App 的系统定位权限读取（独立 `location` scope，不需要 `shell`/Shizuku）；adb 模式由随包探针读取，避免 ColorOS `dumpsys location` 坐标脱敏
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
@@ -126,7 +127,7 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
    安装 `DSH Android 助手` App（签名 APK 位于 npm 安装后插件包内的
    `plugin/assets/dsh-android-control-helper.apk`，或从 GitHub Release 的
    `helper-v<版本>` 下载，详见下文「Helper APK（可选）」），然后在 App 内启用无障碍服务；
-   如果使用 APP 远程连接，还需配置 Shizuku、通知、电池优化并完成配对。
+   使用 APP 远程连接时按需允许通知、电池优化、定位和所有文件访问并完成配对；Shizuku 是可选增强，未授权时仍可使用原生能力。
 
 ## Helper APK（可选）
 
@@ -136,8 +137,9 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 1. **字段读取助手**：通过无障碍服务读取当前焦点输入框，不占用 UiAutomation，可与 GKD 等
    常驻自动化工具共存；未安装/未启用时 Host 自动回退到 `uiautomator dump`。
 2. **配对式 APP 远程连接**：通过一次性邀请与 DSH 所有者配对，由手机主动连接受信任的 DSH
-   服务，无需 adb 即可使用观察、控制、文件、Shell 等已授权能力，并支持实时画面面板
-  （H.264/H.265 视频、Opus 音频、MJPEG 图片流与回控）。配对、scope 与协议细节见
+   服务，无需 adb 即可使用观察、控制、文件、定位等已授权能力，并支持图片流（原生截图）以及
+   需要 Shizuku 的 H.264/H.265 视频、Opus 音频与回控。原生能力（无障碍、定位、原生截图、
+   共享存储文件等）不要求 Shizuku；Shizuku 授权只解锁 scope 内的增强功能。配对、scope 与协议细节见
    [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
    [helper/README.md](helper/README.md) 与 [docs/release.md](docs/release.md)。
    APP 模式下，截图、UI 树、应用/文件/Shell 等一次性操作会在手机上显示简短 Toast；
@@ -188,21 +190,20 @@ adb install -r path/to/dsh-android-control-helper.apk
    **DSH 字段读取服务**，回到 App 确认显示“已开启并连接”。字段读取由 Host 通过
    `adb forward` 自动配置本地 token，不需要 APP 配对。
 2. 使用 APP 远程连接时，还需要：
-   - 通过 ADB 或无线调试启动 Shizuku（使用 ADB shell 身份，不支持 root），在 App 中点击
-     「授权 Shizuku」并允许；
-   - 允许通知，并在「电池优化设置」中将 App 设为不优化、允许后台运行（ColorOS 等系统可能
-     冻结后台进程，导致常驻连接断开）；
+   - 按需开启无障碍服务、允许通知、定位权限和“所有文件访问”权限，并在「电池优化设置」中将 App 设为不优化、允许后台运行（ColorOS 等系统可能冻结后台进程，导致常驻连接断开）；
+   - **可选**：需要 scrcpy 视频/音频、剪贴板同步、键盘输入、ADBKeyboard、强制停止、电源/亮度控制、非共享存储文件或 shell 时，通过 ADB 或无线调试启动 Shizuku（使用 ADB shell 身份，不支持 root），在 App 中点击「授权 Shizuku」并允许；不授权 Shizuku 不影响原生能力；
    - 在 DSH 的「设置 → Android 设备」创建一次性邀请，获得 HTTPS 根地址和 12 位配对码；
    - 在 App 的「APP 远程连接」中填写地址与配对码。如果 DSH 使用自签证书的**独立 HTTPS 设备监听**（无公网域名或桌面端），地址改为设置页显示的监听地址，并在“服务器证书公钥指纹（可选）”中填写 DSH 设置页显示的 **SPKI SHA-256** 指纹；
    - 提交前确认对话框会显示 TLS 证书指纹、证书公钥指纹和 DSH 主机公钥指纹；核对并勾选确认后再提交；
-   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / Shell，
-     只能小于等于 DSH 批准的范围），再点「启用并启动常驻服务」。
+   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / 位置 / Shell，
+     只能小于等于 DSH 批准的范围），再点「启用并启动常驻服务」。DSH 面板会自动禁用当前不可用的功能并在悬停提示中说明原因（例如需要开启无障碍服务或授权 Shizuku）。
 3. 连接成功后可在 App 内暂停或解除配对；不再使用某个设备时，也应在 DSH 中撤销该设备记录。
    配对码只在配对时使用，App 的地址输入框首次为空，不会预填或硬编码任何 DSH 服务地址。
-4. scope 含义：**观察**（截图、实时画面、应用列表、前台与无障碍界面树）、**控制**
+4. scope 是授权上限：**观察**（截图、实时画面、应用列表、前台与无障碍界面树）、**控制**
    （点击、滑动、按键、文本、唤醒、应用启动/停止、屏幕控制）、**文件**（允许根目录内
-   浏览、上传、下载）、**Shell**（以 Shizuku shell 身份执行命令，风险最高）。只授予你信任的
-   能力；不需要 Shell 时不要勾选。
+   浏览、上传、下载）、**定位**（使用 App 系统定位权限）、**Shell**（以 Shizuku shell
+   身份执行命令，风险最高）。Shizuku 授权是手机本地的可选后端权限，只在已批准的 scope
+   内解锁需要它的功能，不会扩大 scope；实际可用性由手机当前权限/服务状态决定。只授予你信任的能力；不需要 Shell 时不要勾选。
 
 ### 安全风险与隐私（必读）
 
@@ -330,9 +331,11 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
   提示"可回车确认"。读取优先使用可选的字段读取助手；否则使用
   `uiautomator dump`（其 UiAutomation 与 GKD 自动化模式等互斥，失败时输入条会
   提示并退回兼容输入，仍保证顺序与原子发送，但无法载入手机已有内容）。
-  APP 连接模式下通过 helper 的 `ui.field`、`ime.get`、`ime.set` 读取字段、检测/切换
-  输入法，退格/回车走 APP 的 `input.key`；需要已启用无障碍的新版 helper，旧版 helper
-  或缺少 scope 时会提示升级并回退兼容输入（非 ASCII 文本仍需要 ADBKeyboard）。
+  APP 连接模式下优先通过 helper 的无障碍能力（`ui.field`、无障碍文本替换和输入法动作）
+  读写焦点字段、检测输入状态，不依赖 Shizuku，也无需切换 ADBKeyboard；需要已启用无障碍
+  的新版 helper。缺少无障碍或 scope 时禁用相关入口并提示；只有已授权 Shizuku 时才回退到
+  键盘输入与 ADBKeyboard 路径。工具栏返回/主页/最近任务与音量在 APP 模式下走原生无障碍/
+  音频能力，其余按键、修饰键与 F 键等需要 Shizuku。
 - **虚拟键盘**：侧栏「虚拟键盘」按钮（默认半掩态也常驻）打开独立的虚拟键盘浮窗（可拖动、记住位置）。
   提供 104 键（含数字小键盘）和 84 键（无小键盘、75% 紧凑 ANSI）两套标准布局，
   标题栏切换并记忆选择，默认 104 键；工具栏有返回/主页/最近任务键。Shift/Ctrl/Alt/Win

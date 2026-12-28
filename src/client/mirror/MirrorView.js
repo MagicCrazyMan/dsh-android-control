@@ -7,6 +7,7 @@ import { RAIL_ORDER, clampPanelPosition, floatingPosition } from '../platform/ge
 import { inputCapabilitySummary } from '../platform/inputCapabilities.js'
 import { RECORDING_SUPPORTED, formatRecordingDuration, pickRecordingFormat } from '../platform/media.js'
 import { InputBarView } from '../ui/InputBar.js'
+import { Gated, useCapabilities } from '../ui/Capability.js'
 import { BrandIcon, Button, Card, IconButton, UiIcon } from '../ui/primitives.js'
 import { h } from '../ui/runtime.js'
 import { CLIPBOARD_SHORTCUTS_ID, ClipboardShortcutsFlyout } from '../windows/ClipboardShortcuts.js'
@@ -169,6 +170,18 @@ export function renderMirrorView({
   closeClipboardFlyout,
   resetPanelSize,
 }) {
+const capabilities = useCapabilities()
+const videoGate = capabilities.gate('scrcpy.h264')
+const audioGate = capabilities.gate('scrcpy.audio')
+const captureGate = capabilities.gate('screen.capture')
+const filesGate = capabilities.gate('files.list')
+const clipboardGate = capabilities.gate(['clipboard.read', 'clipboard.write'])
+const controlGate = capabilities.gate('scrcpy.start')
+const wakeGate = capabilities.gate('input.wake')
+const fieldReadGate = capabilities.gate('ui.field')
+const inputWriteGate = capabilities.gate(['ui.field.setText', 'input.text'])
+const inputGate = !fieldReadGate.available ? fieldReadGate : inputWriteGate
+const keyboardGate = inputGate
 const messageLayer = notices.length === 0
   ? null
   : h('div', {
@@ -387,26 +400,32 @@ const resizeHandle = resizeHandleVisible ? h('button', {
 ) : null
 
 if (mode === MODE.ready) {
-  const railButton = (options) => h(IconButton, {
-    key: options.key,
-    name: options.name,
-    size: 15,
-    buttonRef: options.buttonRef,
-    className: `dsh-android-railbtn${typeof options.className === 'string' && options.className !== '' ? ` ${options.className}` : ''}`,
-    title: options.title,
-    ariaLabel: options.ariaLabel,
-    active: options.active,
-    disabled: options.disabled === true,
-    'aria-expanded': options.expanded,
-    'aria-controls': options.controls,
-    'aria-haspopup': options.haspopup,
-    onPointerDown: railPointerDown,
-    onPointerMove: railPointerMove,
-    onPointerUp: railPointerUp,
-    onPointerCancel: railPointerCancel,
-    ...(options.extra ?? {}),
-    onClick: railClick(options.onClick),
-  })
+  const railButton = (options) => {
+    const button = h(IconButton, {
+      key: options.key,
+      name: options.name,
+      size: 15,
+      buttonRef: options.buttonRef,
+      className: `dsh-android-railbtn${typeof options.className === 'string' && options.className !== '' ? ` ${options.className}` : ''}`,
+      title: options.title,
+      ariaLabel: options.ariaLabel,
+      active: options.active,
+      disabled: options.disabled === true,
+      'aria-expanded': options.expanded,
+      'aria-controls': options.controls,
+      'aria-haspopup': options.haspopup,
+      onPointerDown: railPointerDown,
+      onPointerMove: railPointerMove,
+      onPointerUp: railPointerUp,
+      onPointerCancel: railPointerCancel,
+      ...(options.extra ?? {}),
+      onClick: railClick(options.onClick),
+    })
+    if (options.gate !== undefined && options.gate !== null && options.gate.available === false) {
+      return h(Gated, { key: options.key, gate: options.gate }, button)
+    }
+    return button
+  }
 
   const toggleAbout = () => {
     if (aboutOpen) {
@@ -436,6 +455,7 @@ if (mode === MODE.ready) {
     void refreshDevices()
   }
   const toggleInputBar = () => {
+    if (!inputOpen && !inputGate.available) return
     if (inputOpen) {
       closeInputBar()
       return
@@ -444,15 +464,19 @@ if (mode === MODE.ready) {
     void refreshIme()
   }
   const toggleKeyboardWindow = () => {
+    if (!keyboardOpen && !keyboardGate.available) return
     if (keyboardOpen) closeKeyboardWindow()
     else openKeyboardWindow()
   }
   const refreshStream = () => {
+    const gate = view === VIEW.video ? videoGate : captureGate
+    if (!gate.available) return
     setFrame(null)
     setFailed(false)
     setReload(value => value + 1)
   }
   const switchView = () => {
+    if (view === VIEW.image && !videoGate.available) return
     setStatus('')
     setFailed(false)
     setMarker(null)
@@ -497,6 +521,7 @@ if (mode === MODE.ready) {
       key: 'refresh',
       name: 'refresh',
       disabled: isRecording,
+      gate: view === VIEW.video ? videoGate : captureGate,
       title: isRecording ? '录制中，请先停止录制再刷新视频流' : '刷新视频流',
       ariaLabel: '刷新视频流',
       onClick: refreshStream,
@@ -505,6 +530,7 @@ if (mode === MODE.ready) {
       key: 'view',
       name: view === VIEW.video ? 'image' : 'video',
       disabled: isRecording,
+      gate: view === VIEW.image ? videoGate : null,
       title: isRecording
         ? '录制中，请先停止录制再切换画面模式'
         : `当前${VIEW_LABEL[view]}，点击切换为${view === VIEW.video ? VIEW_LABEL.image : VIEW_LABEL.video}`,
@@ -516,6 +542,7 @@ if (mode === MODE.ready) {
       name: soundOn && soundError === '' ? 'sound' : 'mute',
       active: soundOn && soundError === '',
       disabled: soundDisabled || isRecording,
+      gate: soundOn ? null : audioGate,
       title: isRecording
         ? '录制中，请先停止录制再切换声音'
         : soundOn
@@ -532,6 +559,7 @@ if (mode === MODE.ready) {
       title: recordTitle,
       ariaLabel: isRecording ? '停止录制并导出视频' : '开始录制视频',
       disabled: recordingDisabled,
+      gate: isRecording ? null : videoGate,
       onClick: isRecording ? () => stopRecording('manual') : startRecording,
     }),
     capture: railButton({
@@ -540,6 +568,7 @@ if (mode === MODE.ready) {
       title: captureTitle,
       ariaLabel: '截取当前画面',
       disabled: captureDisabled,
+      gate: captureGate,
       onClick: () => { void captureFrame() },
     }),
     files: railButton({
@@ -548,6 +577,7 @@ if (mode === MODE.ready) {
       active: filesOpen,
       title: filesOpen ? '关闭文件传输浮窗' : '文件传输',
       ariaLabel: '文件传输',
+      gate: filesOpen ? null : filesGate,
       onClick: toggleFilesWindow,
     }),
     input: railButton({
@@ -556,6 +586,7 @@ if (mode === MODE.ready) {
       active: inputOpen,
       title: inputOpen ? '关闭输入框' : '打开输入框（输入文本到手机焦点）',
       ariaLabel: '输入框',
+      gate: inputOpen ? null : inputGate,
       onClick: toggleInputBar,
     }),
     clipboard: railButton({
@@ -565,6 +596,7 @@ if (mode === MODE.ready) {
       active: clipboardOpen || silentClipboardOn,
       title: `${clipboardOpen ? '关闭' : '打开'}剪贴板同步浮窗（仅纯文本${silentClipboardOn ? '；静默同步已开启' : ''}）`,
       ariaLabel: '粘贴板',
+      gate: clipboardGate,
       expanded: clipboardFlyoutOpen,
       controls: clipboardFlyoutOpen ? CLIPBOARD_SHORTCUTS_ID : undefined,
       extra: {
@@ -583,6 +615,7 @@ if (mode === MODE.ready) {
       title: `回控：${control ? '已开启' : '已关闭'} · 输入模式：${INPUT_MODE_LABEL[inputMode]}（长按或右键切换模式）`,
       ariaLabel: '回控',
       active: control,
+      gate: control ? null : controlGate,
       haspopup: 'menu',
       expanded: inputModeMenuOpen,
       extra: {
@@ -613,6 +646,7 @@ if (mode === MODE.ready) {
       active: keyboardOpen,
       title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
       ariaLabel: '虚拟键盘',
+      gate: keyboardOpen ? null : keyboardGate,
       onClick: toggleKeyboardWindow,
     }),
     wake: railButton({
@@ -620,6 +654,7 @@ if (mode === MODE.ready) {
       name: 'sun',
       title: '唤醒屏幕（息屏后重新点亮）',
       ariaLabel: '唤醒屏幕',
+      gate: wakeGate,
       onClick: sendWake,
     }),
   }
@@ -677,6 +712,7 @@ if (mode === MODE.ready) {
         active: keyboardOpen,
         title: keyboardOpen ? '关闭虚拟键盘窗口' : '打开虚拟键盘窗口（独立浮窗）',
         ariaLabel: '虚拟键盘',
+        gate: keyboardOpen ? null : keyboardGate,
         onClick: toggleKeyboardWindow,
       }),
       railButton({
@@ -684,6 +720,7 @@ if (mode === MODE.ready) {
         name: 'sun',
         title: '唤醒屏幕（息屏后重新点亮）',
         ariaLabel: '唤醒屏幕',
+        gate: wakeGate,
         onClick: sendWake,
       }),
       railButton({
@@ -744,7 +781,11 @@ if (mode === MODE.ready) {
         },
       })
       : frame === null
-        ? h('span', { className: 'dsh-android-caption', style: { padding: '28px 0' } }, failed ? '画面断开' : '连接中…')
+        ? h('span', {
+          className: 'dsh-android-caption',
+          style: { padding: '28px 0' },
+          title: captureGate.available ? undefined : captureGate.text,
+        }, failed ? '画面断开' : !captureGate.available ? `图片流不可用：${captureGate.text}` : '连接中…')
         : h('img', {
           src: frame,
           alt: '手机实时画面',

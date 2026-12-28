@@ -3,7 +3,7 @@
 这是 `dsh-android-control` 的**可选**手机端组件，有两个用途：
 
 1. **字段读取**：替代 `uiautomator dump` 读取当前焦点输入框，不占用 UiAutomation，因此可以和 GKD 等常驻无障碍/自动化应用同时运行。
-2. **APP 连接（开发中）**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件、定位或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。当前 APP 模式已支持截图、无障碍 UI 树、应用、屏幕控制、shell、随 APK 打包的 scrcpy-server H.264/H.265 视频、Opus 音频与控制流、MJPEG 图片流回退、剪贴板同步、按需定位以及受根目录限制的文件浏览/上传/下载；音频听感与正式签名仍在验证/准备中。
+2. **APP 连接**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件、定位或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。APP 模式采用**原生优先、Shizuku 可选**：定位、无障碍 UI 树/字段、文本替换、单指手势、导航/音量、应用列表与启动、设备尺寸、原生截图（Android 11+）和共享存储文件由 App 原生实现，不要求 Shizuku；scrcpy H.264/H.265 视频、Opus 音频与控制流、剪贴板同步、键盘输入、ADBKeyboard、强制停止、电源/亮度/常亮控制、非共享存储文件与 shell 仍需要已授权的 Shizuku。未授权 Shizuku 时 App 仍可连接 DSH 并使用原生能力；DSH 插件会禁用当前不可用的入口并给出提示。
 
 > **安全警告**：不要连接不信任或来源不明的 DSH 服务（包括来源不明的地址、配对码或邀请链接）。APP 连接在你批准并授予能力后，可让 DSH 读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 执行设备命令；不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。只连接你本人部署或明确信任的主机，核对 HTTPS 地址、服务器证书指纹/证书公钥指纹（自签监听时）与主机身份指纹，并谨慎授予 `shell` 等高风险能力。自签证书和私钥由你自行生成、保管和续期。
 
@@ -94,10 +94,16 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
 
 - `BIND_ACCESSIBILITY_SERVICE`：读取当前焦点可编辑节点的文本/选区。
 - `INTERNET`：仅用于绑定手机本机 `127.0.0.1` HTTP 端口；不对外网监听。
-- 只响应带正确 token 的 `/field` 请求；不抓屏、不记录按键、不持久化输入文本，
-  不保存屏幕内容。
+- 只响应带正确 token 的 `/field` 请求或已配对 DSH 的按需请求；不持续抓屏、不记录按键、
+  不持久化输入文本，不保存屏幕内容或文件内容。
 - 可在系统无障碍设置中随时关闭。
 - `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`（可选）：仅用于 `location` scope 的按需定位。App 内“授权定位权限”按钮同时请求精确与粗略权限，用户可只授予粗略位置；不申请 `ACCESS_BACKGROUND_LOCATION`。常驻服务声明 `specialUse|location` 前台服务类型（`FOREGROUND_SERVICE_LOCATION`），仅在已授予定位权限且本机接受 `location` 时使用 location 类型；撤销权限后定位请求返回明确错误。
+- `QUERY_ALL_PACKAGES`：用于原生列出已安装应用（与 adb `pm list packages` 语义一致）。
+- `MODIFY_AUDIO_SETTINGS`：用于原生调整媒体音量。
+- `MANAGE_EXTERNAL_STORAGE`（Android 11+ 特殊访问权限，可选）：仅在用户于 App 内点击
+  “授予所有文件访问权限”后启用共享存储内的原生文件浏览/传输；其他路径仍需要 Shizuku。
+- 无障碍服务额外声明单指手势、截图和界面内容读取能力：用于按需手势、Android 11+ 原生截图、
+  界面树/字段读取与文本替换，不持续抓屏。
 
 ## 操作提示（Toast 与常驻通知）
 
@@ -141,7 +147,12 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 
 如果 DSH 没有公网域名（包括桌面端），DSH 所有者可以在插件配置页开启“独立 HTTPS 设备监听”。此时在手机卡片的“APP 远程连接”区域填写 DSH 设置页显示的监听地址（`https://IP:端口`）和可选字段“服务器证书公钥指纹（64 位十六进制 SHA-256，可带冒号分隔）”。该指纹固定的是服务器叶证书的 SPKI SHA-256，与 DSH 设置页显示的“服务器证书公钥指纹（SHA-256，SPKI）”一致；留空时继续使用系统 CA 校验（适用于原有公网证书服务）。配置了指纹后，配对、状态查询、会话和 WebSocket 都要求服务器证书匹配；不匹配会在发送配对码前失败。提交前的确认对话框会显示 TLS 证书指纹、证书公钥指纹、证书主题/SAN/有效期和 DSH 主机身份指纹，必须手动勾选确认才能提交；提交后仍需 DSH 所有者核对设备公钥指纹并批准。App 不提供忽略证书错误、信任所有证书或自动信任用户安装 CA 的开关。证书同密钥续期无需改手机；更换密钥需先解除配对再重新配对并核对新指纹；运行期证书不匹配会进入配置错误并提示解除配对后重配，不会无限重试。详细安全边界与证书要求见 [docs/app-connection.md](../docs/app-connection.md)。
 
-当前可用能力为观察（截图、实时画面、应用列表/前台状态、无障碍界面树与焦点字段读取 `ui.field`）、定位（`location` scope / `location.get`，使用 App 自身的系统定位权限，不经过 Shizuku 或 shell，默认不在本机接受范围中勾选）、控制（点击、滑动、按键及其 `input.key.repeat` 批量重复、文本、唤醒、应用启动/停止和屏幕控制）、IME 状态读取与切换（`ime.get` / `ime.set`）、文件（配置根目录内浏览/上传/下载）以及 shell；APP 模式还可启动随 APK 打包的 scrcpy-server，提供 H.264/H.265 视频（HEVC 编码器存在时）、Opus 音频（Android 10+）与控制流。除定位外的操作通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行，界面树、焦点字段读取需要本机启用本 App 的无障碍服务；定位只依赖系统定位权限，即使 Shizuku 未运行也能在仅接受 `location` 的配对中使用。旧版配对需更新并重新配对后才能在手机侧勾选“定位”。App 拒绝 root 身份启动的 Shizuku。音频听感与正式签名仍未完成。调试构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
+当前能力分为两类：
+
+- **原生能力（不需要 Shizuku 或 adb）**：按需定位（App 系统定位权限）、无障碍界面树与焦点字段读取、当前焦点字段文本替换/输入法动作、单指点击/滑动、系统导航动作、媒体音量、应用列表/前台应用/启动、设备尺寸、Android 11+ 无障碍截图、共享存储内文件浏览/上传/下载（需用户授予所有文件访问）。无障碍相关能力需要用户开启本 App 的无障碍服务，定位和文件访问各自需要对应系统权限。
+- **可选 Shizuku 后端**：scrcpy-server 视频/音频/控制流（随 APK 打包）、剪贴板同步、键盘输入与修饰键注入、ADBKeyboard 路径、`ime.set`、应用强制停止、屏幕唤醒/休眠/解锁、充电常亮/亮度/headless 控制、非共享存储文件路径与 raw shell。通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行；App 拒绝 root 身份启动的 Shizuku。
+
+能力是否可用由手机本地权限/服务状态决定并通过配对通道上报；DSH 批准并且本机接受的 scope 仍是授权上限，Shizuku 授权只会在这些 scope 内解锁其专属功能，不会扩大 scope。旧版配对无需因为能力上报更新而重新配对即可使用原生能力；需要某能力时仍需在 DSH 与本机授予相应 scope。构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。
 
 需求 `JDK 17+`、Android SDK Platform 35 与 Build Tools 35.0.0。构建使用 Gradle Wrapper：
 

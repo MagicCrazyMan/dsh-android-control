@@ -3,6 +3,7 @@
 import { keyboardUi } from '../keyboard/AndroidKeyboard.js'
 import { codePoints, computeTextDelta } from '../keyboard/layouts.js'
 import { requestPanelOp } from '../platform/http.js'
+import { capabilityGate } from '../platform/capabilities.js'
 import { React } from '../ui/runtime.js'
 
 export function useInputSync({
@@ -474,6 +475,10 @@ export function useInputSync({
   }, [sendAndroidKey, submitInput])
 
   const switchKeyboardIme = React.useCallback((use) => {
+    // Swapping the phone IME is a Shizuku-only enhancement; native field
+    // editing does not need ADBKeyboard. Keep the keyboard usable and skip
+    // the disabled operation entirely when it is unavailable.
+    if (!capabilityGate('ime.set').available) return
     requestPanelOp('ime.set', { action: use ? 'use-adb-keyboard' : 'restore-adb-keyboard' })
       .then((body) => {
         if (use && body.installed === false) {

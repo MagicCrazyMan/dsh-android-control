@@ -2,8 +2,14 @@
 
 import { Button, UiIcon } from './primitives.js'
 import { React, h } from './runtime.js'
+import { Gated, useCapabilities } from './Capability.js'
 
 export function InputBarView(props) {
+  const capabilities = useCapabilities()
+  const readGate = capabilities.gate('ui.field')
+  const writeGate = capabilities.gate(['ui.field.setText', 'input.text'])
+  const inputGate = !readGate.available ? readGate : writeGate
+  const submitGate = capabilities.gate(['ui.field.imeAction', 'input.key'])
   const inputRef = React.useRef(null)
   const composingRef = React.useRef(false)
   React.useEffect(() => {
@@ -12,14 +18,19 @@ export function InputBarView(props) {
     if (input.value !== props.value) input.value = props.value
   }, [props.value])
   return h('div', { style: { display: 'flex', gap: 6, marginTop: props.overlay === true ? 0 : 8, alignItems: 'center' } },
-    h('input', {
+    h(Gated, {
+      gate: inputGate,
+      style: { flex: 1, display: 'inline-flex', minWidth: 0 },
+    }, h('input', {
       type: 'text',
       ref: inputRef,
       defaultValue: props.value,
       autoFocus: props.autoFocus === true,
       spellCheck: false,
-      disabled: props.loading || !props.ready,
-      placeholder: props.loading
+      disabled: props.loading || !props.ready || !inputGate.available,
+      placeholder: !inputGate.available
+        ? inputGate.text
+        : props.loading
         ? '正在读取手机输入框…'
         : props.error
           ? props.error
@@ -47,12 +58,14 @@ export function InputBarView(props) {
       },
       onKeyDown: props.onKeyDown,
       className: 'dsh-android-input',
-    }),
-    h(Button, {
+      style: { flex: 1, minWidth: 0 },
+    })),
+    h(Gated, { gate: submitGate }, h(Button, {
       label: '确认',
       title: '发送到手机并回车',
+      disabled: !submitGate.available,
       onClick: props.onSubmit,
-    }),
+    })),
     h(Button, {
       icon: h(UiIcon, { name: 'x', size: 12 }),
       title: '关闭输入',

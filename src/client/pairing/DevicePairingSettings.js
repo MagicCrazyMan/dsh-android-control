@@ -12,13 +12,20 @@ import { h, React } from '../ui/runtime.js'
 import { ListenerStatusCard } from '../settings/ListenerStatusCard.js'
 
 const SCOPES = [
-  { id: 'observe', label: '观察', detail: '截图、应用列表与无障碍界面树' },
-  { id: 'input', label: '控制', detail: '点击、滑动、按键和文字输入' },
-  { id: 'files', label: '文件', detail: '在允许的目录内浏览、上传和下载' },
+  { id: 'observe', label: '观察', detail: '截图、应用列表与无障碍界面树；原生可用的部分不需要 Shizuku' },
+  { id: 'input', label: '控制', detail: '点击、滑动、按键和文字输入；键盘输入、ADBKeyboard 与强制停止需要 Shizuku' },
+  { id: 'files', label: '文件', detail: '在允许的目录内浏览、上传和下载；共享存储可原生访问，其他路径需要 Shizuku' },
   { id: 'location', label: '定位', detail: '读取手机当前位置，使用 helper App 的系统定位权限，默认不启用' },
-  { id: 'clipboard', label: '剪贴板', detail: '读写手机剪贴板，默认不启用' },
+  { id: 'clipboard', label: '剪贴板', detail: '读写手机剪贴板；当前通过 scrcpy 控制通道实现，需要授权 Shizuku，默认不启用' },
   { id: 'shell', label: 'Shell', detail: '以 Shizuku 的 shell 身份执行命令，风险最高' },
 ]
+const SHIZUKU_STATE_TEXT = {
+  ready: '已授权（ADB shell 身份）',
+  'not-authorized': '运行中，未授权',
+  'not-running': '未运行',
+  'not-installed': '未安装',
+  'unsupported-identity': '版本或身份不受支持',
+}
 const SCOPE_LABELS = Object.fromEntries(SCOPES.map(scope => [scope.id, scope.label]))
 const DEFAULT_SCOPES = ['observe']
 const POLL_MS = 3_000
@@ -178,6 +185,11 @@ function DeviceCard({ device, busy, onUpdate, onRevoke }) {
     setScopes(device.scopes)
   }, [device.deviceId, device.name, device.scopes.join(',')])
   const online = device.connection?.online === true
+  const shizukuState = online && typeof device.connection?.backendStates?.shizuku === 'string'
+    ? device.connection.backendStates.shizuku : null
+  const backendText = shizukuState === null
+    ? ''
+    : `Shizuku（可选）：${SHIZUKU_STATE_TEXT[shizukuState] ?? shizukuState}`
   const dirty = name.trim() !== device.name || scopes.join(',') !== device.scopes.join(',')
   const invalid = name.trim().length === 0 || scopes.length === 0
   return h('article', { className: `dsh-ac-card${online ? ' is-online' : ''}` }, [
@@ -197,6 +209,10 @@ function DeviceCard({ device, busy, onUpdate, onRevoke }) {
       h('span', { key: 'value' }, online
         ? `会话权限：${scopeText(device.connection.scopes)}${device.connection.appVersion ? ` · App ${device.connection.appVersion}` : ''}`
         : `最后使用：${device.lastSeenAt === null ? '尚未连接' : formatTime(device.lastSeenAt)}`),
+    ]),
+    backendText === '' ? null : h('div', { key: 'backends', className: 'dsh-ac-kv-row' }, [
+      h('span', { key: 'label', className: 'dsh-ac-field-label' }, '当前后端'),
+      h('span', { key: 'value' }, backendText),
     ]),
     h('div', { key: 'edit', className: 'dsh-ac-device-edit' }, [
       h('label', { key: 'name', className: 'dsh-ac-input-wrap' }, [
@@ -472,6 +488,6 @@ export function DevicePairingSettings() {
         })),
     ]),
 
-    h('p', { key: 'limits', className: 'dsh-ac-muted dsh-ac-small dsh-ac-pair-footer' }, '配对只建立控制通道。手机必须正在运行常驻服务、授予 Shizuku/无障碍等所需权限，并接受相应能力；本功能不会绕过锁屏、系统截屏保护或后台限制。'),
+    h('p', { key: 'limits', className: 'dsh-ac-muted dsh-ac-small dsh-ac-pair-footer' }, '配对只建立控制通道。手机必须正在运行常驻服务并接受相应能力；无障碍、定位、文件访问等按需授予，Shizuku 是可选的增强后端，未授权时仅原生可用的功能可用。本功能不会绕过锁屏、系统截屏保护或后台限制。'),
   ])
 }

@@ -2,6 +2,8 @@
 
 > 状态：已在 KB2000（Android 14 / ColorOS）完成一轮真机验证：debug APK 安装、Shizuku（ADB shell）启动与授权、配对/所有者批准、常驻服务上线、截图、UI 树、点击、文本、应用启动、shell、H.264/H.265 scrcpy 视频、控制与 Opus 音频流、面板回控、剪贴板非空文本、APP 文件传输、息屏后台保持、Shizuku/手机重启恢复以及宿主撤销和重新配对均通过真实设备与公网入口验证。音频听感验证仍未完成。
 >
+> **最新能力分层**：APP 模式已改为原生优先、Shizuku 可选，详见下文“当前 APP 操作与 scope”。
+>
 > 包名：`com.magiccrazyman.dsh.androidcontrol`（debug 变体为 `com.magiccrazyman.dsh.androidcontrol.dev`）。早期内部试用包 `com.magiccrazyman.dsh.fieldhelper` / `.dev` 已停止使用；新旧包不共享应用数据、Shizuku 授权、无障碍状态、电池白名单或配对，安装新包前需卸载旧包并重新授权/配对。
 >
 > **安全警告**：不要连接不信任或来源不明的 DSH 服务。APP 连接在所有者批准且本机授予权限后，可读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 控制设备；不受信任的 DSH 服务会导致隐私泄露和设备被控制的风险。只连接你本人部署或明确信任的主机，并在提交配对前核对 HTTPS 地址与主机指纹。
@@ -151,8 +153,9 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 文本帧为 JSON。二进制帧仅用于**一个有上限的 RPC 二进制结果**（目前是截图），不承载离线队列或连续视频。
 
 ```json
-{"type":"hello","protocolVersion":1,"appVersion":"0.2.0-dev","scopes":["input"],"capabilities":["input.tap","input.wake"]}
-{"type":"hello-ack","protocolVersion":1,"hostId":"...","sessionId":"...","deviceId":"...","scopes":["input"],"heartbeatMs":20000,"serverTime":0}
+{"type":"hello","protocolVersion":1,"appVersion":"0.4.0","scopes":["observe","input"],"capabilities":["input.tap","ui.field","screen.capture"],"operationStates":{"input.tap":{"available":true,"backend":"native"},"input.key":{"available":false,"reason":"shizuku-not-authorized"}},"backendStates":{"shizuku":"not-authorized"}}
+{"type":"hello-ack","protocolVersion":1,"hostId":"...","sessionId":"...","deviceId":"...","scopes":["observe","input"],"heartbeatMs":20000,"serverTime":0,"features":["capability-update"]}
+{"type":"capability-update","capabilities":["input.tap","ui.field","screen.capture","input.key"],"operationStates":{"input.key":{"available":true,"backend":"shizuku"}},"backendStates":{"shizuku":"ready"}}
 {"type":"rpc","id":"...","method":"input.tap","params":{"x":100,"y":200},"timeoutMs":10000}
 {"type":"result","id":"...","ok":true,"result":{}}
 {"type":"result","id":"...","ok":false,"error":{"code":"scope-denied","message":"..."}}
@@ -163,6 +166,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 - 同一设备的新连接替换旧连接（close code 4001）。授权撤销或权限变化关闭连接（4003）。
 - Host 不缓存离线命令；离线时请求直接失败。RPC 有超时与结果大小限制，当前跨任务序列化执行。
 - 设备在每次操作上再次检查有效 scope、参数类型和截止时间。
+- `operationStates` 最多 96 项、`backendStates` 最多 16 项、名称与原因码有固定格式和长度上限；Host 校验失败时按协议错误关闭连接。只有 `hello-ack` 含 `features: ["capability-update"]` 时 helper 才发送 `capability-update`，更新整包替换能力快照且不改变 scope 或授权。旧 Host 不提供该 feature、也不读取 `operationStates`，继续使用 `capabilities`。
 
 ### 有界二进制结果
 
@@ -182,43 +186,58 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 
 ## 当前 APP 操作与 scope
 
-当前仅实现以下操作；未实现的操作不会出现在 `hello` 的能力列表中，Host 侧也会明确拒绝。
+APP 模式按**原生优先、Shizuku 可选**实现。scope 仍是 Host 与本机共同授予的授权上限，但不等于某项操作当前一定可用；本地无障碍/定位/文件访问权限、Android 版本和可选的 Shizuku 授权共同决定实际可用性。helper 在 `hello`（以及协商后的 `capability-update`）中上报：
 
-| scope | 方法 | 说明 |
+- `capabilities`：当前实际可用的能力名（旧 Host 仍可读取）；
+- `operationStates`：每个能力/操作的状态，`{ available: true, backend: "native"|"shizuku" }` 或 `{ available: false, reason: "<原因码>" }`；
+- `backendStates.shizuku`：`ready` / `not-installed` / `not-running` / `not-authorized` / `unsupported-identity`。
+
+原因码使用固定枚举，例如 `accessibility-disabled`、`location-permission-required`、`files-access-required`、`android-version-too-low`、`shizuku-not-authorized`、`shizuku-not-running`、`shizuku-not-installed`、`shizuku-unsupported-identity`、`not-supported`。Host 负责把原因码和缺失 scope 转成可读提示，插件据此禁用入口并在 hover title 中显示原因；helper 在执行每个 RPC 时仍会再次校验 scope 和后端可用性，是最终权威。Shizuku 授权只是手机本地的可选后端权限，不能扩大 Host 或本机接受的 scope。
+
+### 原生能力（不需要 Shizuku 或 adb）
+
+- 定位：`location.get`（App 定位权限，见下文）。
+- 无障碍观察：`ui.tree`、`ui.field`、`apps.current`、`ime.get`。
+- 原生输入/编辑：`input.tap`、`input.swipe`（单指手势）、`input.global`（返回/Home/最近任务；Android 9+ 可锁屏）、`input.volume`（媒体音量）、`ui.field.setText`（替换焦点可编辑字段文本，Unicode 可用）、`ui.field.imeAction`（发送输入法动作，如搜索/发送/完成）、`apps.launch`（需要无障碍上下文，失败时在已授权 Shizuku 的前提下可回退 shell 启动）。`ime.get` 由无障碍焦点节点和系统默认输入法推导，不能取得的字段留空/保守值。
+- 其他原生：`apps.list`（`QUERY_ALL_PACKAGES`）、`device.size`（当前显示尺寸，与原生截图/手势同一坐标空间）、`screen.capture`（Android 11+ 无障碍截图，仍受锁屏/FLAG_SECURE 限制）、`screen.mirror`（图片流通知）。
+- 文件：Android 11+ 用户授予“所有文件访问”后，`files.*` 可在共享存储内、且被 Host 根目录白名单允许的路径上原生执行；不跟随最终符号链接，沿用 `O_NOFOLLOW` 等安全校验。其他路径、Android 10 及以下或未授权时仍走 Shizuku。
+- 定位/文件访问/无障碍/通知均按功能由用户在手机上显式授权；Host 在插件界面展示原生能力与缺失权限的操作提示。
+
+### 需要已授权 Shizuku 的能力
+
+`shell.exec`、`apps.stop`、`input.key`（键盘输入/修饰键/重复注入）、`input.text`（ADBKeyboard 路径）、`ime.set`、`input.wake`、`screen.wake`/`screen.sleep`/`screen.unlock`/`screen.stayAwake`/`screen.brightness`/`screen.headless`/`screen.restore`、`scrcpy.start`/`scrcpy.stop` 及其视频/音频/控制流与剪贴板同步，以及不在共享存储白名单内的文件路径。上述操作必须同时具备相应 scope（或 `shell` scope）和已授权的 Shizuku；未授权时 helper 返回明确原因，插件禁用入口并显示 hover title。Host 不会用 adb 或其他设备替代。
+
+| scope | 方法/能力 | 当前实现 |
 |---|---|---|
-| 无需 scope | `device.status` | 返回型号、Android 版本、Shizuku shell 是否可用及能力列表 |
-| `observe` | `apps.list` | 列出第三方/全部应用包名 |
-| `observe` | `apps.current` | 读取当前焦点窗口 |
-| `observe` | `screen.capture` | 通过 Shizuku shell 用户执行 `screencap -p`，以有界二进制结果返回 PNG |
-| `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`；helper 据此显示/关闭「DSH 图片流进行中」常驻通知（能力名 `screen.mirror`，旧 helper 未上报时 Host 跳过） |
-| `observe` | `ui.tree` | 从本 App 的无障碍服务读取当前活动窗口的紧凑界面树；需要用户已启用无障碍服务，密码框文本不返回 |
-| `observe` | `ui.field` | 从本 App 的无障碍服务读取当前焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本，需要用户已启用无障碍服务 |
-| `observe` | `device.size` | 通过 `wm size` 解析物理/覆盖显示尺寸，供面板归一化坐标与截图流使用 |
-| `location` | `location.get` | 使用 helper App 自身的 Android 定位权限（精确或粗略）读取最后已知位置或请求新定位；不经过 Shizuku 或 shell，不需要 `shell` scope；系统定位关闭或未授权时返回明确错误 |
-| `input` | `input.tap` | 通过 Shizuku shell 执行 `input tap` |
-| `input` | `input.swipe` | 通过 Shizuku shell 执行 `input swipe` |
-| `input` | `input.key` | 通过 Shizuku shell 执行 `input keyevent`；可选 `repeat`（1–100）批量发送，能力名 `input.key.repeat`（旧 helper 未上报时 Host 逐次发送） |
-| `input` | `input.text` | 有 ADBKeyboard 时使用 `ADB_INPUT_B64` 广播支持 Unicode；否则只接受 ASCII `input text` |
-| `observe` 或 `input`（任选） | `ime.get` | 通过 Shizuku shell 解析 `dumpsys input_method` 的编辑器状态：`shown`、`editable`、`inputType`、`imeOptions`、`action`、`confirmable`、`multiline`、`view`、`ime`、`fieldId`、`fieldName` |
-| `input` | `ime.set` | 支持 `use-adb-keyboard` / `restore-adb-keyboard`；仅在 ADBKeyboard 已安装时切换并保存原 IME，用户手动改过 IME 时不覆盖 |
-| `input` | `input.wake` | 唤醒屏幕并尝试关闭非安全键盘锁；报告是否仍锁定。不会绕过安全锁屏。Host 在截图等动作前也会调用，设备允许 `observe` 或 `input` 任一会话 scope |
-| `input` | `apps.launch` / `apps.stop` | 启动或强制停止应用 |
-| `input` | `screen.wake` / `screen.sleep` / `screen.unlock` | 屏幕唤醒、休眠和非安全解锁 |
-| `input` | `screen.stayAwake` / `screen.brightness` | 调整“充电时保持唤醒”和显示亮度，并报告 ROM 是否实际接受 |
-| `input` | `screen.headless` / `screen.restore` | 通过降低亮度进入/恢复保持画面合成的 headless 模式 |
-| `observe` + `input` | `scrcpy.start` / `scrcpy.stop` | 在 Shizuku UserService 中启动/停止随 APK 打包的 scrcpy-server 5.0.1；支持 H.264/H.265 视频、Opus 音频（Android 10+，能力名 `scrcpy.audio`）和控制；检测到 HEVC 编码器时上报 `scrcpy.h265` |
-| `files` | `files.realpath` / `files.stat` / `files.list` | 解析目录真实路径、查询路径类型/大小/时间、列出目录项；不跟随最终符号链接。`files.list` 单次最多返回 500 项并带 `truncated` |
-| `files` | `files.read` | 以二进制结果返回指定文件范围，单次 RPC 最多 4 MiB；只允许普通文件且不跟随符号链接 |
-| `files` | `files.writeChunk` / `files.rename` / `files.delete` | 按偏移写入分块（每块最多 160 KiB，第一块截断创建）、发布改名与清理暂存路径；由 Host 先做根目录与符号链接校验 |
-| `shell` | `shell.exec` | 通过 `/system/bin/sh -c` 执行命令，必须显式授予 `shell` |
+| 无需 scope | `device.status` | 返回型号、Android 版本、Shizuku shell 是否可用及当前能力列表 |
+| `observe` | `apps.list` | 原生 `PackageManager`（声明 `QUERY_ALL_PACKAGES`） |
+| `observe` | `apps.current` | 无障碍当前活动窗口；原生不可用且已授权 Shizuku 时回退 shell |
+| `observe` | `screen.capture` | 原生无障碍截图（Android 11+，能力名 `screen.capture`）；不可用且 Shizuku 已授权时回退 `screencap`；返回有界 PNG 二进制结果 |
+| `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`，helper 显示/关闭图片流常驻通知 |
+| `observe` | `ui.tree` | 无障碍当前活动窗口紧凑界面树；需要启用无障碍服务，密码框文本不返回 |
+| `observe` | `ui.field` | 无障碍焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本 |
+| `observe` | `device.size` | 原生当前显示尺寸（与截图/手势一致），供面板归一化坐标与图片流使用 |
+| `location` | `location.get` | App 自身定位权限与 `LocationManager`；不经过 Shizuku 或 shell；未授权/系统定位关闭时返回明确错误 |
+| `input` | `input.tap` / `input.swipe` | 无障碍单指手势；原生不可用且 Shizuku 已授权时回退 shell `input tap/swipe` |
+| `input` | `input.global` | 无障碍全局动作：`back`、`home`、`recents`、`notifications`、`quick-settings`、`lock-screen`（Android 9+） |
+| `input` | `input.volume` | `AudioManager` 调整 media/ring/alarm 音量（up/down/mute/unmute/toggle） |
+| `input` | `ui.field.setText` | 无障碍 `ACTION_SET_TEXT`/选区替换焦点非密码字段；不支持的输入框返回明确错误，可回退 Shizuku 按键路径 |
+| `input` | `ui.field.imeAction` | 无障碍焦点节点的输入法动作（Android 11+ 可用时）；否则回退 Shizuku 按键 |
+| `input` | `input.key` | 键盘输入（`input keyevent` 按键注入）；可选 `repeat`（能力名 `input.key.repeat`），仅 Shizuku |
+| `input` | `input.text` | ADBKeyboard 路径，仅 Shizuku；无障碍文本替换使用 `ui.field.setText` |
+| `observe` 或 `input`（任选） | `ime.get` | 原生无障碍焦点节点 + 系统默认输入法；不可用且 Shizuku 已授权时回退 `dumpsys input_method` |
+| `input` | `ime.set` | ADBKeyboard 切换/恢复，仅 Shizuku |
+| `input` | `input.wake` | 通过 Shizuku 唤醒屏幕并尝试关闭非安全键盘锁；不会绕过安全锁屏；未授权时原生操作前不自动唤醒，由用户自行点亮 |
+| `input` | `apps.launch` / `apps.stop` | 启动优先原生无障碍上下文（失败可在已授权时回退 shell），强制停止仅 Shizuku |
+| `input` | `screen.wake` / `screen.sleep` / `screen.unlock` | 仅 Shizuku |
+| `input` | `screen.stayAwake` / `screen.brightness` / `screen.headless` / `screen.restore` | 仅 Shizuku |
+| `observe` + `input` | `scrcpy.start` / `scrcpy.stop` | 仅 Shizuku UserService；支持 H.264/H.265、Opus 音频（Android 10+，能力名 `scrcpy.audio`）与控制；检测到 HEVC 编码器时上报 `scrcpy.h265` |
+| `files` | `files.realpath` / `files.stat` / `files.list` / `files.read` / `files.writeChunk` / `files.rename` / `files.delete` | 原生共享存储（Android 11+ 且已授予所有文件访问）或 Shizuku；返回结构、符号链接限制、分块与 500 项/4 MiB 上限保持一致 |
+| `shell` | `shell.exec` | 通过 `/system/bin/sh -c` 执行命令，必须显式授予 `shell` 且授权 Shizuku |
 
-`android_screenshot`、`android_ui`、`android_text`、`android_app`、`android_screen` 和 `android_location` 已接入上述 APP 操作；截图结果中的 `source` 为 `"app"`。APP 模式下的 `android_ui` 只读取当前活动窗口，节点过滤/截断规则与 adb 路径一致，但可读范围取决于目标 App 暴露的无障碍节点；无障碍服务未启用时返回明确错误，不占用 UiAutomation。APP 模式下暂时拿不到 `windowInfo`，因此截图结果的前台应用和 FLAG_SECURE 提示可能为空/false，不能据此判断界面未被保护。
+原生的 `input.tap`/`swipe`、`apps.launch`、`screen.capture`、`ime.get` 等若原生不可用，只会在 Shizuku 已经授权时回退到 Shizuku，不会自动提权；不能回退时返回原因码。跨版本兼容：新 Host 遇到旧 helper（无 `operationStates`）时按旧 `capabilities` 列表判断并在缺失时提示升级；新 helper 连接旧 Host 时仍发送兼容的 `capabilities`。协议版本保持 1，`hello-ack` 通过 `features: ["capability-update"]` 协商后，helper 才能在权限/服务变化时发送 `capability-update`。
 
-APP 模式下输入条与虚拟键盘的字段读取、IME 编辑状态检测和 ADBKeyboard 切换分别通过
-`ui.field`、`ime.get`、`ime.set` 走 APP 设备通道；退格、回车、光标移动和文本输入复用
-`input.key`、`input.text` 或 scrcpy 控制通道，不再调用 adb 专用的 `shell()`。helper 未
-启用无障碍、缺少上述能力或未授予对应 scope 时，read/prepare 失败会回退兼容输入并给出
-升级/授权提示，不会退回 adb 设备。
+Host 的插件界面统一按能力状态禁用控件并在 hover title 说明原因；已打开的窗口/正在进行的录制或静默同步允许关闭，不被禁用状态锁死。图片流可由原生无障碍截图驱动；scrcpy 视频/音频不是原生可替代能力，缺少 Shizuku 时视频入口禁用并提示，初始视图选择可用的图片流（视频流尝试失败后仍不自动回退）。
 
 ### 手机端操作提示
 
@@ -254,31 +273,37 @@ App 只连接该回环端口，把视频/音频/控制字节经已认证的 WSS 
 H.264 帧、点击/拖拽/滚动/鼠标/剪贴板沿用现有 scrcpy 协议；此时面板响应 `via:"scrcpy"`。
 视频（H.264 或 H.265）与音频需要观察、控制两个 scope，`scrcpy.start` 在设备端再次校验编解码器与参数。
 
-如果设备未上报 `scrcpy.h264`（旧版 helper）、Shizuku 不可用或 scope 不足，`/android/info`
-返回 `videoStreamAvailable:false`、`imageStreamAvailable:true`；浏览器不会自动切换到
-MJPEG，视频流失败时停留并提示「视频流失败」，可手动切换到 MJPEG 截图图片流。图片流
-模式下点击、长按（用同点滑动模拟）、滑动和无修饰键按键走 APP 的 `input.*`
-操作（`via:"app"`）；带修饰键的按键组合、拖拽的 `hold`/`move`/`release`、滚轮和原生鼠标/
-触摸控制不支持。剪贴板读写路由复用 scrcpy 控制通道；非空文本写入、读回与滑动/滚轮控制
-已在真实验证中通过（见下方记录）。未迁移的操作在 APP 设备上会明确报错，不会回退到其他设备。
+`/android/info` 的 `videoStreamAvailable` / `audioCaptureSupported` / `hevcHardwareEncoder`
+和 `imageStreamAvailable` 分别由 Host 根据当前会话 scope 与 helper 上报的 `scrcpy.h264` /
+`scrcpy.audio` / `scrcpy.h265` / `screen.capture` 能力状态计算，不把动态能力写入 60 秒静态
+信息缓存。视频流不可用但原生截图可用时，面板自动选择图片流（MJPEG）入口；视频流连接或
+解码失败后仍停留在视频视图提示「视频流失败」，不会失败后自动切换到图片流。图片流
+模式下点击、长按（用同点滑动模拟）、滑动走 APP 的原生手势（`via:"app"`）或已授权 Shizuku
+回退；带修饰键的按键组合、拖拽的 `hold`/`move`/`release`、滚轮和原生鼠标/触摸控制仍依赖
+scrcpy/Shizuku。剪贴板读写复用 scrcpy 控制通道，因此需要 Shizuku；非空文本写入、读回与
+滑动/滚轮控制已有真机验证（见下方记录）。未迁移或当前不可用的操作在 APP 设备上返回原因
+并在插件中禁用提示，不会回退到其他设备或 adb。
 
 `files` scope 下支持 APP 文件传输：Host 继续在配置的根目录（默认 `/sdcard`、
 `/data/local/tmp`）内解析路径、校验最终符号链接并排队串行执行；读取按每次最多 4 MiB 的
 二进制 RPC 分块写回宿主机暂存文件，上传按每块最多 160 KiB 的 base64 RPC 写到目标同目录的
 `.dsh-part-*` 暂存文件，校验大小后再原子改名发布（`overwrite=false` 时拒绝已存在目标）。
-设备端 UserService 使用 `O_NOFOLLOW` 和普通文件类型检查，不跟随最终符号链接；目录列表来自
-`lstat`，单次最多 500 项，超出时返回 `truncated:true`。APP 文件传输沿用同一套
-`android_list_files` / `android_push_file` / `android_pull_file` 工具和面板 `/android/files/*`
-路由；当前没有断点续传，失败时的 `.dsh-part-*` 暂存文件按尽力清理处理。启用此功能需要在
-DSH 批准和手机本机接受时都包含 `files` scope。
+Android 11+ 且用户授予“所有文件访问”时，共享存储内且在 Host 根目录白名单内的路径走 App
+原生实现；其他根目录（如 `/data/local/tmp`）或未授权时由 Shizuku UserService 执行。两种
+后端都使用 `O_NOFOLLOW` / 普通文件类型检查，不跟随最终符号链接；目录列表来自 `lstat`，
+单次最多 500 项并返回 `truncated:true`。APP 文件传输沿用同一套 `android_list_files` /
+`android_push_file` / `android_pull_file` 工具和面板 `/android/files/*` 路由；当前没有
+断点续传，失败时的 `.dsh-part-*` 暂存文件按尽力清理处理。启用此功能需要在 DSH 批准和手机
+本机接受时都包含 `files` scope；Host 会按根目录在 `/android/info.fileRoots` 中报告原生/
+Shizuku 可用性，供文件界面禁用当前不可用的根目录并提示原因。
 
-`location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 `location.get` 返回 `location-permission-required`；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要升级 helper APK 并重新配对（新邀请包含 `location`）后才能在手机侧接受；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
+`location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 helper 将 `location.get` 上报为不可用（原因 `location-permission-required`）并在执行时拒绝；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要升级 helper APK 并重新配对（新邀请包含 `location`）后才能在手机侧接受；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
 
-Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当前 Shizuku API 13.1.5 已移除旧的 `newProcess` 接口；UserService 是官方支持的替代。使用 root 身份启动的 Shizuku 会被 App 拒绝，不会借道获得 root。每个命令是短生命周期进程，有超时、输出上限与截断标记；App 销毁服务时解绑。
+Shizuku 是可选后端：仅在需要上述 Shizuku 专属能力时才由用户启动并授权，未安装/未运行/未授权时 helper 仍可连接并执行原生能力。Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当前 Shizuku API 13.1.5 已移除旧的 `newProcess` 接口；UserService 是官方支持的替代。使用 root 身份启动的 Shizuku 会被 App 拒绝，不会借道获得 root。每个命令是短生命周期进程，有超时、输出上限与截断标记；App 销毁服务时解绑。
 
 真机恢复注意：Shizuku 进程被重启或手机重启后，Shizuku 不会自动恢复（无 root 时需按 Shizuku App 提供的 ADB 命令重新运行 `/data/app/.../lib/arm64/libshizuku.so`）。此时即使用户重新启动 Shizuku 服务，已经运行过的助手 App 进程可能仍持有旧 binder，表现为会话在线但 shell/文件等调用失败；需要强制停止并重新打开助手 App 后再点“启用并连接”。强制停止助手 App 也会使 ColorOS 关闭开发版无障碍服务，重新打开后需在系统设置中重新启用。UserService 进程在运行中被杀时，修复后的 App 会在下一次调用自动重新绑定，无需重启 App。Android 的强制停止状态不允许应用自行后台拉起，因此该场景只能由用户重新打开助手并手动启用，不应期待自动恢复。
 
-截图由 UserService 中的 `screencap -p` 产生 PNG，经 256 KiB 的 Binder 分块读入 App 进程，并且只在 UserService/App 内保留到本次请求结束（UserService 关闭时清零数组）。这样避免单个 Binder 事务装不下整张图，也避免把截图写到共享存储。截图仍受锁屏和 `FLAG_SECURE` 限制。
+Android 11+ 优先由无障碍 `takeScreenshot` 生成 PNG；原生不可用或版本较低且 Shizuku 已授权时，回退到 UserService 中的 `screencap -p`，经 256 KiB 的 Binder 分块读入 App 进程并只在本次请求内保留（UserService 关闭时清零数组）。这样避免单个 Binder 事务装不下整张图，也避免把截图写到共享存储。截图仍受锁屏和 `FLAG_SECURE` 限制。
 
 ## Host 侧设备选择
 

@@ -183,6 +183,23 @@
 .dsh-ac-button:hover:not(:disabled) { background: var(--ac-hover); }
 .dsh-ac-button:focus-visible { outline: 2px solid var(--ac-focus); outline-offset: 2px; }
 .dsh-ac-button:disabled { opacity: 0.45; cursor: default; }
+
+/* Wrapper used only when a control is disabled by a missing capability:
+   disabled form controls do not reliably deliver hover events for titles. */
+.dsh-ac-gate-wrap {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  cursor: help;
+  pointer-events: auto;
+}
+.dsh-ac-gate-wrap > * { pointer-events: none; }
+.dsh-android-rail-list > .dsh-ac-gate-wrap,
+.dsh-android-rail-bottom > .dsh-ac-gate-wrap {
+  width: 32px;
+  justify-content: center;
+}
+.dsh-ac-file-gate { display: flex; width: 100%; }
 .dsh-ac-button.is-primary {
   border-color: var(--ac-accent);
   background: var(--ac-accent);

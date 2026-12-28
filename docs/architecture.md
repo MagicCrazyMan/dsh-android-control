@@ -100,9 +100,10 @@ factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行�
   `scopes: ['location']`，超时 = fresh 等待上限 + 8s。helper 的 `LocationOperations`
   使用 App 自身的 `LocationManager` 和 Android 运行时定位权限（`ACCESS_FINE_LOCATION` /
   `ACCESS_COARSE_LOCATION`），不使用 Shizuku、不执行 shell 命令；`location.get` 与
-  `location` scope 在 `ShellDeviceOperations` 中独立于 Shizuku 提供，因此仅授予 location
-  的会话不需要 Shizuku 也能连接。Host 在发送 RPC 前检查设备会话的 `location` scope 与
-  `location.get` 能力（旧 helper 缺少能力时提示升级并重新配对）。
+  `location` scope 由 `NativeDeviceOperations`/`DeviceOperationsRouter` 原生提供，因此仅授予
+  location 的会话不需要 Shizuku 也能连接；完整 APP 能力分层见
+  [app-connection.md](app-connection.md)。Host 通过设备会话的 `operationStates` / `capabilities`
+  判断能力可用性（旧 helper 缺少能力时提示升级）。
 - helper 常驻服务声明 `foregroundServiceType="specialUse|location"` 并持有
   `FOREGROUND_SERVICE_LOCATION`；`goForeground()` 仅在已授予定位权限且配对本机接受
   `location` 时带上 `FOREGROUND_SERVICE_TYPE_LOCATION`，系统拒绝补类型时退回仅

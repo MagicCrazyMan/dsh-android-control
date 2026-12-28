@@ -82,10 +82,25 @@ public final class ShizukuShell {
     /** True only when Shizuku is alive, permission is granted and it uses shell UID. */
     public static boolean canUse() {
         try {
-            return Shizuku.pingBinder() && !Shizuku.isPreV11()
-                    && Shizuku.getUid() == 2000
-                    && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-                    && Shizuku.getVersion() >= 10;
+            return apiSupported() && Shizuku.getUid() == 2000 && permissionGranted();
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    /** Whether the running Shizuku API is new enough for a shell UserService. */
+    public static boolean apiSupported() {
+        try {
+            return Shizuku.pingBinder() && !Shizuku.isPreV11() && Shizuku.getVersion() >= 10;
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    /** Whether this app currently holds Shizuku's runtime-style permission. */
+    public static boolean permissionGranted() {
+        try {
+            return Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED;
         } catch (Throwable error) {
             return false;
         }

@@ -5,6 +5,8 @@ import { formatBytes, formatFileTime, isAbortError, readErrorResponse } from '..
 import { clampPosition, detailsDefaultPosition, floatingPosition, readPosition, storePosition } from '../platform/geometry.js'
 import { Button, Card, IconButton, UiIcon } from '../ui/primitives.js'
 import { React, h } from '../ui/runtime.js'
+import { Gated, useCapabilities } from '../ui/Capability.js'
+import { capabilityGate, fileRootGate } from '../platform/capabilities.js'
 
 export const FILES_POS_KEY = 'dsh-android-control-files-pos'
 
@@ -55,6 +57,7 @@ export function useFilesUi() {
 
 export function AndroidFiles() {
   const ui = useFilesUi()
+  const capabilities = useCapabilities()
   const state = ui.state
   const actions = ui.actions ?? {}
   const [position, setPosition] = React.useState(() => readPosition(FILES_POS_KEY))
@@ -100,6 +103,13 @@ export function AndroidFiles() {
   }, [])
 
   const loadDirectory = React.useCallback(async (path, hidden) => {
+    const listGate = capabilityGate('files.list')
+    const rootGate = fileRootGate(path)
+    if (!listGate.available || !rootGate.available) {
+      setLoading(false)
+      setListError(!listGate.available ? listGate.text : rootGate.text)
+      return
+    }
     const seq = ++listSeqRef.current
     listAbortRef.current?.abort()
     const controller = new AbortController()
@@ -334,6 +344,12 @@ export function AndroidFiles() {
   }, [jobs, state.filesOpen, state.mode, runUploadJob, runDownloadJob, updateJob, loadDirectory])
 
   const enqueueUploads = (files, dir) => {
+    const writeGate = capabilityGate('files.write')
+    const rootGate = fileRootGate(dir)
+    if (!writeGate.available || !rootGate.available) {
+      setNotice(!writeGate.available ? writeGate.text : rootGate.text)
+      return
+    }
     const list = Array.from(files).filter(file => file && typeof file.name === 'string' && file.name !== '')
     if (list.length === 0) return
     if (!dir) {
@@ -434,6 +450,12 @@ export function AndroidFiles() {
   }, [state.filesOpen, state.mode])
 
   const beginDownload = async (entry) => {
+    const readGate = capabilityGate('files.read')
+    const rootGate = fileRootGate(entry.path)
+    if (!readGate.available || !rootGate.available) {
+      setNotice(!readGate.available ? readGate.text : rootGate.text)
+      return
+    }
     let handle = null
     if (typeof window.showSaveFilePicker === 'function') {
       try {
@@ -530,6 +552,13 @@ export function AndroidFiles() {
       crumbs.push({ label: part, path: accumulated })
     }
   }
+
+  const firstBlocked = (...gates) => gates.find(gate => gate !== null && gate !== undefined && !gate.available)
+    ?? { available: true, text: '' }
+  const currentRoot = rootPrefix || listingPath || '/sdcard'
+  const listGate = firstBlocked(capabilities.gate('files.list'), capabilities.fileRootGate(currentRoot))
+  const readGate = firstBlocked(capabilities.gate('files.read'), capabilities.fileRootGate(listingPath || currentRoot))
+  const writeGate = firstBlocked(capabilities.gate('files.write'), capabilities.fileRootGate(listingPath || currentRoot))
   const navigate = (path) => {
     if (loading) return
     void loadDirectory(path, includeHidden)
@@ -626,45 +655,45 @@ export function AndroidFiles() {
       }),
     ),
     h('div', { className: 'dsh-android-files-bar' },
-      h(IconButton, {
+      h(Gated, { gate: listGate }, h(IconButton, {
         name: 'arrow-left',
         title: '上一级目录',
         ariaLabel: '上一级目录',
-        disabled: parent === null || loading,
+        disabled: parent === null || loading || !listGate.available,
         onClick: () => { if (parent !== null) navigate(parent) },
-      }),
+      })),
       roots.length > 1
-        ? h('select', {
+        ? h(Gated, { gate: listGate }, h('select', {
           className: 'dsh-android-input dsh-android-files-root',
           value: rootPrefix,
           'aria-label': '根目录',
-          disabled: loading,
+          disabled: loading || !listGate.available,
           onChange: (event) => {
             if (event.target.value) navigate(event.target.value)
           },
-        }, roots.map(root => h('option', { key: root, value: root }, root)))
+        }, roots.map(root => h('option', { key: root, value: root }, root))))
         : null,
       h('div', { className: 'dsh-android-files-crumbs' },
         crumbs.length === 0
           ? h('span', { className: 'dsh-android-caption' }, loading ? '正在读取目录…' : '/sdcard')
           : crumbs.map((crumb, index) => h(React.Fragment, { key: crumb.path },
             index > 0 ? h('span', { className: 'dsh-android-caption' }, '/') : null,
-            h(Button, {
+            h(Gated, { key: `gate-${crumb.path}`, gate: listGate }, h(Button, {
               variant: 'link',
               className: `dsh-android-files-crumb${crumb.path === listingPath ? ' is-accent' : ''}`,
               label: crumb.label,
               title: crumb.path,
-              disabled: loading,
+              disabled: loading || !listGate.available,
               onClick: () => navigate(crumb.path),
-            }))),
+            })))),
       ),
-      h(IconButton, {
+      h(Gated, { gate: listGate }, h(IconButton, {
         name: 'refresh',
         title: '刷新目录',
         ariaLabel: '刷新目录',
-        disabled: loading || listingPath === '',
+        disabled: loading || listingPath === '' || !listGate.available,
         onClick: () => { void loadDirectory(listingPath || '/sdcard', includeHidden) },
-      }),
+      })),
     ),
     listError !== '' ? h('div', { className: 'dsh-android-caption dsh-android-danger', style: { marginTop: 4 } }, listError) : null,
     notice !== '' ? h('div', { className: 'dsh-android-caption dsh-android-warn', style: { marginTop: 4 } }, notice) : null,
@@ -674,31 +703,34 @@ export function AndroidFiles() {
           loading ? '正在读取目录…' : '此目录为空')
         : entries.map(entry => {
           if (entry.kind === 'dir') {
-            return h('button', {
+            const row = h('button', {
               key: entry.path,
               type: 'button',
               className: 'dsh-android-file-row',
               style: { width: '100%', border: 0, background: 'transparent', color: 'inherit', fontFamily: 'inherit', cursor: 'pointer', textAlign: 'left' },
-              title: entry.path,
-              onClick: () => navigate(entry.path),
+              title: listGate.available ? entry.path : listGate.text,
+              disabled: !listGate.available,
+              onClick: () => { if (listGate.available) navigate(entry.path) },
             },
               h(UiIcon, { name: 'folder', size: 13 }),
               h('span', { className: 'dsh-android-file-name' }, entry.name),
               entry.mtimeMs > 0 ? h('span', { className: 'dsh-android-file-meta' }, formatFileTime(entry.mtimeMs)) : null,
             )
+            return h(Gated, { key: entry.path, gate: listGate, className: 'dsh-ac-file-gate' }, row)
           }
           if (entry.kind === 'file') {
             return h('div', { key: entry.path, className: 'dsh-android-file-row' },
               h(UiIcon, { name: 'file', size: 13 }),
               h('span', { className: 'dsh-android-file-name', title: entry.path }, entry.name),
               h('span', { className: 'dsh-android-file-meta' }, formatBytes(entry.size)),
-              h(IconButton, {
+              h(Gated, { gate: readGate }, h(IconButton, {
                 name: 'download',
                 size: 13,
                 title: '下载到电脑',
                 ariaLabel: `下载 ${entry.name}`,
+                disabled: !readGate.available,
                 onClick: () => { void beginDownload(entry) },
-              }),
+              })),
             )
           }
           return h('div', { key: entry.path, className: 'dsh-android-file-row is-disabled', title: entry.path },
@@ -726,11 +758,12 @@ export function AndroidFiles() {
     h('div', { className: `dsh-android-drop${dragActive ? ' is-active' : ''}` },
       h(UiIcon, { name: 'upload', size: 16 }),
       h('span', { style: { flex: 1, minWidth: 0 } }, dragActive ? '松开以上传到当前目录' : '拖入文件到当前目录，或'),
-      h(Button, {
+      h(Gated, { gate: writeGate }, h(Button, {
         label: '选择文件',
-        disabled: listingPath === '' || loading,
+        disabled: listingPath === '' || loading || !writeGate.available,
+        title: !writeGate.available ? writeGate.text : undefined,
         onClick: () => fileInputRef.current?.click(),
-      }),
+      })),
       h('input', {
         ref: fileInputRef,
         type: 'file',

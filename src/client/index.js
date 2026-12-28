@@ -25,6 +25,7 @@ import { startVideoSession } from './mirror/videoSession.js'
 import { ANCHOR_POS_KEY, PANEL_MIN_WIDTH, PANEL_WIDTH, SIDEBAR_REACH, clampPanelPosition, clampPosition, clearLegacyZoom, fitMirrorSize, mirrorAreaForWidth, normalizeFrameAspect, panelRectForAnchor, readLegacyZoom, readPosition, readStoredPanelArea, storePanelArea, windowsCaptionInset } from './platform/geometry.js'
 import { diagnostics, panelChannel, requestPanelOp } from './platform/http.js'
 import { detectInputCapabilities, sideButtonAction } from './platform/inputCapabilities.js'
+import { applyCapabilityInfo, resetCapabilityInfo } from './platform/capabilities.js'
 import { copyFrameToCanvas, elementPoint, encodeCanvasPng, screenshotFilename, snapshotImageBlob, streamFrameKey, triggerBlobDownload, wheelScrollDelta } from './platform/media.js'
 import { readStoredCodec, readStoredDevice, readStoredInputMode, readStoredSilentClipboard, storeDevice } from './platform/storage.js'
 import { React } from './ui/runtime.js'
@@ -447,6 +448,7 @@ function AndroidMirror() {
       diagnostics.enabled = data.debug === true
       setDebugOn(data.debug === true)
       setInfo(data)
+      applyCapabilityInfo(data)
       // Only true when the Host confirmed a hardware HEVC encoder.
       setPhoneHevcSupported(data.hevcHardwareEncoder === true)
     } catch {
@@ -498,6 +500,7 @@ function AndroidMirror() {
       setFrame(null)
       setFailed(false)
       setInfo(null)
+      resetCapabilityInfo()
       setPhoneHevcSupported(null)
       setHevcRuntimeFallback('')
       setReload(value => value + 1)
@@ -547,6 +550,31 @@ function AndroidMirror() {
     void refreshInfo()
     return undefined
   }, [open, detailsOpen, refreshInfo])
+
+  // APP capability state can change while the panel is open (for example the
+  // user grants Shizuku or enables accessibility). Poll the lightweight Host
+  // snapshot, which reads current connection metadata without device RPCs.
+  React.useEffect(() => {
+    if (!open || mode !== MODE.ready || info?.transport !== 'app') return undefined
+    const timer = setInterval(() => { void refreshInfo() }, 5_000)
+    timer.unref?.()
+    const onFocus = () => { void refreshInfo() }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [open, mode, info?.transport, refreshInfo])
+
+  // Do not launch a video stream that the helper cannot provide; show the
+  // native image stream instead. Once a video attempt fails we keep the
+  // explicit error view (no automatic fallback after failure).
+  React.useEffect(() => {
+    if (!open || mode !== MODE.ready || info?.transport !== 'app') return
+    if (info.videoStreamAvailable === false && view === VIEW.video) {
+      setView(VIEW.image)
+    }
+  }, [open, mode, info, view])
 
   // The Host reports its own package version; fetch on each tooltip open so a
   // reloaded Host is reflected without a page refresh.
@@ -729,47 +757,60 @@ function AndroidMirror() {
   // Low-latency path: the host pushes WebSocket messages (one meta text frame
   // followed by binary video packets). A WebSocket avoids fetch-body
   // buffering, which could hold back the tail of a large key frame.
-  React.useEffect(() => startVideoSession({
-    open,
-    reload,
-    setReload,
-    setFrameReadyKey,
-    setStatus,
-    setFailed,
-    view,
-    soundOn,
-    setSoundNotice,
-    setSoundError,
-    audioContextRef,
-    audioGainRef,
-    mode,
-    setBitrate,
-    bytesRef,
-    setSavedCodec,
-    h265RetriesRef,
-    setHevcRuntimeFallback,
-    setFps,
-    canvasRef,
-    h264RetriesRef,
-    avcNoDescriptionRef,
-    avcCRefUsed,
-    effectiveCodec,
-    noteFrameSize,
-  }), [open, mode, view, reload, effectiveCodec, soundOn, noteFrameSize])
+  const appTransport = activeDevice?.transport === 'app'
+  const appInfoReady = info?.transport === 'app'
+  const videoStreamAllowed = !(appTransport && !appInfoReady)
+    && !(appInfoReady && info.videoStreamAvailable === false)
+  const imageStreamAllowed = !(appTransport && !appInfoReady)
+    && !(appInfoReady && info.imageStreamAvailable === false)
 
-  React.useEffect(() => startMjpegSession({
-    open,
-    reload,
-    setReload,
-    setFrame,
-    setFrameReadyKey,
-    setStatus,
-    setFailed,
-    view,
-    mode,
-    imageBlobRef,
-    retryRef,
-  }), [open, mode, view, reload])
+  React.useEffect(() => {
+    if (!videoStreamAllowed) return undefined
+    return startVideoSession({
+      open,
+      reload,
+      setReload,
+      setFrameReadyKey,
+      setStatus,
+      setFailed,
+      view,
+      soundOn,
+      setSoundNotice,
+      setSoundError,
+      audioContextRef,
+      audioGainRef,
+      mode,
+      setBitrate,
+      bytesRef,
+      setSavedCodec,
+      h265RetriesRef,
+      setHevcRuntimeFallback,
+      setFps,
+      canvasRef,
+      h264RetriesRef,
+      avcNoDescriptionRef,
+      avcCRefUsed,
+      effectiveCodec,
+      noteFrameSize,
+    })
+  }, [open, mode, view, reload, effectiveCodec, soundOn, noteFrameSize, videoStreamAllowed])
+
+  React.useEffect(() => {
+    if (!imageStreamAllowed) return undefined
+    return startMjpegSession({
+      open,
+      reload,
+      setReload,
+      setFrame,
+      setFrameReadyKey,
+      setStatus,
+      setFailed,
+      view,
+      mode,
+      imageBlobRef,
+      retryRef,
+    })
+  }, [open, mode, view, reload, imageStreamAllowed])
 
   React.useEffect(() => () => {
     if (retryRef.current !== null) clearTimeout(retryRef.current)

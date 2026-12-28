@@ -85,8 +85,8 @@ plugin_manager set_plugin include:android-control enabled=true
   列表按手机的 `ro.serialno` 归组；选中结果写入 `state.json` 的 `serial`，面板与
   `android_*` 工具共用同一个活动设备（`GET /android/devices`、`POST /android/select`）。
 - scrcpy 的 `scid` 参数按**十六进制**解析，抽象 socket 名为 `scrcpy_%08x`。
-- 息屏时 `screencap` 返回黑图；工具调用前会自动唤醒。真关屏采集尚未实现。
-- ADBKeyboard 是默认输入法（`android_text` 依赖它）。
+- 息屏时 `screencap` 返回黑图；adb 模式工具调用前会自动唤醒。APP 模式仅在已授权 Shizuku 时自动调用 `input.wake`，原生能力不伪造唤醒，由用户点亮屏幕；真关屏采集尚未实现。
+- adb 模式的 `android_text` 依赖 ADBKeyboard；APP 模式优先通过无障碍焦点字段替换（`ui.field.setText`）输入，不需要 ADBKeyboard 或 Shizuku，只有回退到通用按键/ADBKeyboard 路径时才需要 Shizuku。
 - **通过 adb 安装 APK 可能需要手机手动确认**：`adb install` 很可能弹出系统安装界面，
   不能假设仅执行 adb 命令就能完成安装（安装命令可能因此暂时挂起，不要在未查看手机界面前
   反复重试）。执行安装指令后等几秒，调用截图 skill/工具（如 `android_screenshot`）检查手机
@@ -95,6 +95,7 @@ plugin_manager set_plugin include:android-control enabled=true
   之后再用 `pm list packages` / `dumpsys package` 核实安装结果；不要猜测或代输密码。
 - 视频/音频编码在手机端（MediaCodec 硬件编码），宿主不转码。
 - **设备定位分两条路径**：APP 模式必须由 helper App 用自身 Android 定位权限（`ACCESS_FINE_LOCATION`/`ACCESS_COARSE_LOCATION`）和 `LocationManager` 读取，独立 `location` scope、`location.get` RPC，不依赖 Shizuku/shell；常驻服务声明 `specialUse|location` 前台服务类型并只在权限与配对含 location 时启用 location 类型，权限更新后通过 refresh action 补类型；旧配对需升级 helper 并重新配对。adb 模式用 `plugin/assets/dsh-location-probe.jar` 经 `app_process` 以 shell 身份运行（`dumpsys location` 在 ColorOS 坐标脱敏，不要用它）；不要记录坐标或写入状态文件。
+- **APP 模式原生优先、Shizuku 可选**：定位、无障碍观察/文本替换/单指手势、系统导航与音量、应用列表/启动、设备尺寸、Android 11+ 无障碍截图和共享存储文件由 helper 原生实现，没有 Shizuku 也必须能连接和使用；Shizuku 只在已授权时解锁其专属功能（scrcpy 视频/音频/控制与剪贴板、通用按键/ADBKeyboard、强制停止、电源/亮度/常亮/headless、非共享存储文件、shell）。能力与原因是本地状态，不作为授权：scope 仍是唯一授权边界，Shizuku 授权不得扩大 scope，也不得新增 scope。helper 通过 `hello` 的 `operationStates`/`backendStates` 和协商后的 `capability-update` 上报能力，Host 只用于禁用控件与 hover title 提示，执行时仍由 helper 按 scope/后端再次校验；新 Host 兼容无状态字段的旧 helper，协议版本保持 1。共享存储文件仅允许用户授予所有文件访问且位于 Host 根目录白名单内的路径；不跟随最终符号链接。
 - **独立 HTTPS 设备监听默认关闭**：配置字段 `listenerEnabled` / `listeners` /
   `tlsCertPath` / `tlsKeyPath` 均为 volatile；只允许显式 IPv4/IPv6 字面量（拒绝
   `0.0.0.0`、`::` 与主机名），只把 `createDeviceRouteSet().deviceRoutes/deviceUpgrades`

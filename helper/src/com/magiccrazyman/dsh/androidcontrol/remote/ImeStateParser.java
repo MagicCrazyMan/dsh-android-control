@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
 
 /**
  * Parses the bounded excerpt of `dumpsys input_method` produced by
- * {@link ShellDeviceOperations} for APP-mode IME state queries.
+ * {@link ShizukuDeviceOperations} when APP-mode native IME state is unavailable.
  */
 final class ImeStateParser {
     private static final Pattern EDITOR = Pattern.compile(

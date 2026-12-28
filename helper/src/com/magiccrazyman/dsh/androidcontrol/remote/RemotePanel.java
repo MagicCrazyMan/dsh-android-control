@@ -4,11 +4,15 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.view.View;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -17,6 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.magiccrazyman.dsh.androidcontrol.R;
+import com.magiccrazyman.dsh.androidcontrol.FieldAccessibilityService;
 
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -59,19 +64,24 @@ public final class RemotePanel {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io;
     private final SharedPreferences uiPrefs;
-    private final List<String> supportedLocalScopes = ShellDeviceOperations.supportedLocalScopes();
+    private final List<String> supportedLocalScopes = DeviceCapabilities.supportedLocalScopes();
     private final Map<String, CheckBox> scopeBoxes = new LinkedHashMap<>();
     private final Shizuku.OnRequestPermissionResultListener shizukuListener =
             (requestCode, grantResult) -> {
-                if (requestCode == REQUEST_SHIZUKU) updateUi();
+                if (requestCode == REQUEST_SHIZUKU) {
+                    DeviceStateMonitor.notifyChanged();
+                    updateUi();
+                }
             };
 
     private final TextView statusView;
     private final TextView detailView;
+    private final TextView nativeStatusView;
     private final TextView shizukuView;
     private final Button shizukuAuthButton;
     private final TextView locationStatusView;
     private final Button locationAuthButton;
+    private final Button filesAccessButton;
     private final LinearLayout pairingSection;
     private final EditText originInput;
     private final EditText tlsPinInput;
@@ -129,10 +139,12 @@ public final class RemotePanel {
         this.uiPrefs = activity.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
         statusView = activity.findViewById(R.id.remote_status);
         detailView = activity.findViewById(R.id.remote_detail);
+        nativeStatusView = activity.findViewById(R.id.native_status);
         shizukuView = activity.findViewById(R.id.shizuku_status);
         shizukuAuthButton = activity.findViewById(R.id.shizuku_auth_button);
         locationStatusView = activity.findViewById(R.id.location_status);
         locationAuthButton = activity.findViewById(R.id.location_auth_button);
+        filesAccessButton = activity.findViewById(R.id.files_access_button);
         pairingSection = activity.findViewById(R.id.remote_pairing_section);
         originInput = activity.findViewById(R.id.remote_origin);
         tlsPinInput = activity.findViewById(R.id.remote_tls_pin);
@@ -159,6 +171,7 @@ public final class RemotePanel {
         claimButton.setOnClickListener(view -> beginClaim());
         shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
         locationAuthButton.setOnClickListener(view -> requestLocationPermission());
+        filesAccessButton.setOnClickListener(view -> openAllFilesAccessSettings());
         pollButton.setOnClickListener(view -> pollPending(true));
         cancelPendingButton.setOnClickListener(view -> cancelLocalPending());
         activateButton.setOnClickListener(view -> activatePending());
@@ -181,6 +194,7 @@ public final class RemotePanel {
         active = true;
         reloadStoreState();
         loadOwnFingerprint();
+        DeviceStateMonitor.notifyChanged();
         handler.removeCallbacks(ticker);
         handler.post(ticker);
     }
@@ -213,6 +227,7 @@ public final class RemotePanel {
                 }
                 startServiceAfterLocationPermission();
             }
+            DeviceStateMonitor.notifyChanged();
             updateUi();
             return;
         }
@@ -230,6 +245,7 @@ public final class RemotePanel {
                     && paired != null && paired.localScopes.contains("location")) {
                 RemoteDeviceService.refreshForegroundType(activity);
             }
+            DeviceStateMonitor.notifyChanged();
             updateUi();
         }
     }
@@ -679,7 +695,7 @@ public final class RemotePanel {
                 setError("当前 Shizuku 使用 root 身份；本 App 只使用 ADB shell 身份，请改用无线调试/ADB 启动 Shizuku。");
             } else {
                 Shizuku.requestPermission(REQUEST_SHIZUKU);
-                notice = "请在 Shizuku 弹窗中允许本 App。授权后回到本页，再启用并连接。";
+                notice = "请在 Shizuku 弹窗中允许本 App。Shizuku 是可选后端；授权后回到本页会更新可用能力。";
             }
         } catch (Throwable error) {
             setError("无法请求 Shizuku 授权；请确认 Shizuku 正在运行。");
@@ -713,7 +729,7 @@ public final class RemotePanel {
             if (RemoteRuntime.ONLINE.equals(phase)) status = "远程连接：已连接 DSH";
             else if (RemoteRuntime.CONNECTING.equals(phase)) status = "远程连接：正在连接";
             else if (RemoteRuntime.RETRYING.equals(phase)) status = "远程连接：连接中断，正在重试";
-            else if (RemoteRuntime.NEEDS_PERMISSION.equals(phase)) status = "远程连接：需要 Shizuku 授权";
+            else if (RemoteRuntime.NEEDS_PERMISSION.equals(phase)) status = "远程连接：需要权限或 Shizuku 授权";
             else if (RemoteRuntime.REVOKED.equals(phase)) status = "远程连接：配对已被 DSH 撤销";
             else if (RemoteRuntime.INCOMPATIBLE.equals(phase)) status = "远程连接：版本不兼容";
             else if (RemoteRuntime.SCOPES_MISMATCH.equals(phase)) status = "远程连接：权限范围不匹配";
@@ -789,13 +805,56 @@ public final class RemotePanel {
             if (!runtime.scopes.isEmpty()) {
                 text.append("\n当前会话权限：").append(scopeLabels(runtime.scopes));
             }
-            text.append("\n启用后需保持常驻通知；可在系统设置中允许后台运行/忽略电池优化以降低断连。重启手机或重启 Shizuku 后可能需要你手动重新启用。");
+            text.append("\n启用后需保持常驻通知；可在系统设置中允许后台运行/忽略电池优化以降低断连。Shizuku 可选：仅在启用并授权后解锁 scrcpy 视频/音频、剪贴板同步、键盘输入、强制停止、电源/亮度控制、非共享存储文件和 shell；不授权不影响原生能力。");
             pairedInfo.setText(text.toString());
             enableButton.setEnabled(canInteract);
             pauseButton.setEnabled(canInteract && !RemoteRuntime.STOPPED.equals(runtime.phase));
             unpairButton.setEnabled(canInteract);
         }
         updateLocationUi(canInteract);
+        updateNativeUi();
+        updateFilesAccessButton();
+    }
+
+    private void updateNativeUi() {
+        boolean accessibility = FieldAccessibilityService.isRunning();
+        boolean location = hasLocationPermission();
+        boolean sharedFiles = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
+        StringBuilder text = new StringBuilder();
+        text.append("原生能力（不需要 Shizuku）：应用列表与启动、设备尺寸、音量、定位、无障碍界面/字段/单指手势/文本编辑");
+        if (Build.VERSION.SDK_INT >= 30) text.append("、原生截图");
+        text.append("、共享存储文件。\n");
+        text.append("无障碍服务：").append(accessibility ? "已连接（界面树、字段、手势、文本编辑可用）"
+                : "未连接（界面树、字段、手势、文本编辑和原生截图需要开启）").append("\n");
+        text.append("定位权限：").append(location ? "已授权" : "未授权").append("\n");
+        text.append("共享存储文件：").append(sharedFiles ? "已授权" : "未授权（需 Android 11+ 并授予所有文件访问）");
+        nativeStatusView.setText(text.toString());
+    }
+
+    private void updateFilesAccessButton() {
+        boolean show = Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()
+                && paired != null && paired.localScopes.contains("files");
+        filesAccessButton.setVisibility(show ? View.VISIBLE : View.GONE);
+        filesAccessButton.setEnabled(busy.isEmpty());
+    }
+
+    private void openAllFilesAccessSettings() {
+        if (Build.VERSION.SDK_INT < 30) {
+            setError("共享存储的原生文件访问需要 Android 11 或更高版本；低版本请使用 Shizuku。");
+            updateUi();
+            return;
+        }
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + activity.getPackageName())));
+        } catch (Exception error) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+            } catch (Exception ignored) {
+                setError("无法打开所有文件访问权限设置。");
+                updateUi();
+            }
+        }
     }
 
     private void updateLocationUi(boolean canInteract) {
@@ -843,11 +902,11 @@ public final class RemotePanel {
         boolean showAuth = false;
         String text;
         if (ShizukuShell.rootBacked()) {
-            text = "Shizuku：正在以 root 身份运行。本 App 只接受 ADB/无线调试启动的 shell 身份，不会使用 root 权限。";
+            text = "Shizuku（可选）：正在以 root 身份运行。本 App 只接受 ADB/无线调试启动的 shell 身份，不会使用 root 权限。";
         } else if (!ShizukuShell.binderAlive()) {
-            text = "Shizuku：未运行或未安装。控制、文件与 shell 能力需要先安装 Shizuku，并用无线调试/ADB 启动后授权本 App；定位能力只使用系统定位权限，不需要 Shizuku。";
+            text = "Shizuku（可选）：未运行或未安装。不授权仍可使用原生能力；需要 scrcpy 视频/音频、剪贴板同步、键盘输入、强制停止、电源/亮度控制、非共享存储文件或 shell 时，再安装并用无线调试/ADB 启动 Shizuku。";
         } else if (ShizukuShell.canUse()) {
-            text = "Shizuku：已授权，接口为 ADB shell 身份（非 root）。";
+            text = "Shizuku（可选）：已授权，接口为 ADB shell 身份（非 root）。已批准 scope 内的 Shizuku 专属功能可用。";
         } else {
             boolean granted = false;
             try {
@@ -856,9 +915,9 @@ public final class RemotePanel {
                 // handled as not authorized below
             }
             if (granted) {
-                text = "Shizuku：接口版本或身份不受支持，需要从无线调试/ADB 启动的 Shizuku。";
+                text = "Shizuku（可选）：接口版本或身份不受支持，需要从无线调试/ADB 启动的 Shizuku。";
             } else {
-                text = "Shizuku：运行中，尚未授权本 App。控制、文件与 shell 能力在授权前不可用；定位不需要 Shizuku。";
+                text = "Shizuku（可选）：运行中，尚未授权本 App。原生能力不受影响；授权后可在已批准 scope 内解锁 Shizuku 专属功能。";
                 showAuth = true;
             }
         }
@@ -883,12 +942,12 @@ public final class RemotePanel {
 
     private static String scopeDescription(String scope) {
         switch (scope) {
-            case "observe": return "截图、实时画面、应用列表、前台与无障碍界面树";
-            case "input": return "点击、滑动、按键和文本（非 ASCII 文本需要 ADBKeyboard）";
-            case "files": return "在允许的目录内浏览、上传和下载";
+            case "observe": return "截图、实时画面、应用列表、前台与无障碍界面树（原生可用的部分不需要 Shizuku）";
+            case "input": return "点击、滑动、按键和文本（原生手势/文本编辑；键盘输入、ADBKeyboard 与强制停止等需要 Shizuku）";
+            case "files": return "在允许的目录内浏览、上传和下载（共享存储可由原生实现，其他路径需要 Shizuku）";
             case "location": return "使用本 App 的系统定位权限读取手机位置，默认不启用";
-            case "clipboard": return "读写手机剪贴板";
-            case "shell": return "以 Shizuku shell 身份执行命令，风险最高";
+            case "clipboard": return "读写手机剪贴板（当前通过 scrcpy 控制通道，需要授权 Shizuku）";
+            case "shell": return "以 Shizuku shell 身份执行命令，必须授权 Shizuku，风险最高";
             default: return "";
         }
     }

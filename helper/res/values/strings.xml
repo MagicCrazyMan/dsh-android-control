@@ -2,7 +2,7 @@
 <resources>
     <string name="app_name">DSH Android 助手</string>
     <string name="service_label">DSH 字段读取服务</string>
-    <string name="app_subtitle">为 DeepSeek Harness 提供焦点字段读取与配对式 APP 远程连接（可选组件）</string>
+    <string name="app_subtitle">为 DeepSeek Harness 提供焦点字段读取与配对式 APP 远程连接（原生能力无需 Shizuku，Shizuku 为可选增强）</string>
     <string name="open_accessibility">打开无障碍设置</string>
     <string name="open_battery">电池优化设置</string>
     <string name="open_app_info">应用信息</string>
@@ -11,15 +11,16 @@
     <string name="coloros_title">ColorOS / 低电量提醒</string>
     <string name="coloros_warning">ColorOS 在低电量、省电模式或后台清理时，可能自动停止无障碍应用，导致本助手停止工作、面板读取输入框失败。\n\n建议：点击“电池优化设置”将本应用设为“不优化”，并在应用信息中允许自启动/后台运行。DSH 面板读取输入框失败时，请回到本页面确认无障碍服务仍为“已开启并连接”，必要时重新开关或重新打开本应用。</string>
     <string name="about_title">这个应用做什么</string>
-    <string name="about_body">本应用有两种用途：\n\n1. 无障碍字段助手：响应经 adb forward 到达的本机 DSH 面板请求，只读取当前焦点输入框的文本、光标/选区和字段身份；密码框只返回 masked 标记。\n\n2. 配对式 APP 连接：在 DSH 所有者批准、且你本机明确接受后，主动连接已配对的 DSH 主机，执行获准的输入或 shell 操作。APP 连接不依赖 adb，不需要开放手机入站端口。\n\n本应用不保存输入内容或屏幕内容；配对记录经 Android Keystore 加密，可在页面内随时解除配对。</string>
+    <string name="about_body">本应用有两种用途：\n\n1. 无障碍字段助手：响应经 adb forward 到达的本机 DSH 面板请求，只读取当前焦点输入框的文本、光标/选区和字段身份；密码框只返回 masked 标记。\n\n2. 配对式 APP 连接：在 DSH 所有者批准、且你本机明确接受后，主动连接已配对的 DSH 主机。定位、无障碍观察与文本编辑、应用列表/启动、单指手势、音量、原生截图和共享存储文件等原生能力不需要 Shizuku 或 adb；只有在需要 scrcpy 视频/音频、剪贴板同步、键盘输入、强制停止、电源/亮度控制、非共享存储文件或 shell 时，才需要在手机上额外授权 Shizuku（ADB shell 身份，非 root）。APP 连接不依赖 adb，不需要开放手机入站端口。\n\n本应用不保存输入内容或屏幕内容；配对记录经 Android Keystore 加密，可在页面内随时解除配对。</string>
     <string name="footer">可选组件 · v0.2.0</string>
-    <string name="a11y_description">仅供 DeepSeek Harness 安卓远程控制面板使用：响应本机面板请求，读取当前焦点输入框的文本和选区；不抓屏、不记录按键。</string>
+    <string name="a11y_description">仅供 DeepSeek Harness 安卓远程控制使用：响应本机或已配对主机的请求，读取当前焦点输入框、界面树和前台应用，按需截取屏幕，执行单指手势、系统导航动作和焦点输入框文本替换；不持续抓屏、不记录按键。</string>
     <string name="remote_title">APP 远程连接</string>
-    <string name="remote_intro">在 DSH 中生成一次性邀请并批准后，手机可主动连接 DSH，不需要 adb。配对只建立通道；本机会再次选择接受的能力，并可随时暂停或解除。</string>
+    <string name="remote_intro">在 DSH 中生成一次性邀请并批准后，手机可主动连接 DSH，不需要 adb 或 Shizuku。配对只建立通道；本机会再次选择接受的能力，并可随时暂停或解除。Shizuku 仅作为可选增强，用于授权使用其专属功能。</string>
     <string name="remote_security_warning">安全警告：只可连接你本人控制且信任的 DSH 服务。不要连接来源不明的 DSH 地址、配对码或邀请。不受信任的 DSH 获得授权后可读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 控制设备，导致隐私泄露或设备被控制。请核对 HTTPS 地址、服务器证书指纹、证书公钥指纹与主机指纹，并只授予你信任的能力。自签证书和私钥由你自行生成、保管和续期。</string>
     <string name="remote_shizuku_auth">授权 Shizuku</string>
     <string name="remote_location_status">定位权限：检查中…</string>
     <string name="remote_location_auth">授权定位权限</string>
+    <string name="remote_files_access">授予所有文件访问权限（共享存储）</string>
     <string name="remote_origin_hint">https://dsh.example.com</string>
     <string name="remote_tls_pin_hint">服务器证书公钥指纹（可选，64 位十六进制 SHA-256）</string>
     <string name="remote_code_hint">XXXX-XXXX-XXXX</string>

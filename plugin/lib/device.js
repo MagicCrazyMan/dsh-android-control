@@ -12,6 +12,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Adb, discoverWireless, isWirelessSerial } from './adb.js'
+import { deviceSnapshot, evaluateCapability } from './app-capabilities.js'
 import { normalizeExecutablePath, resolveExecutablePath } from './executables.js'
 
 /** Windows that cover the app but are not the app itself (ColorOS lock/charge UI). */
@@ -465,10 +466,50 @@ export class AndroidController {
    * @param {string} capability
    */
   #appSupports(serial, capability) {
-    const manager = this.appDevices
-    if (!manager || !this.#isAppSerial(serial)) return false
-    const device = manager.find(this.#appId(serial))
-    return Array.isArray(device?.capabilities) && device.capabilities.includes(capability)
+    return this.appCapability(serial, capability).available
+  }
+
+  /**
+   * Availability of one named APP-mode capability including effective scopes
+   * and helper-reported backend reasons.
+   * @param {string} serial
+   * @param {string} capability
+   */
+  appCapability(serial, capability) {
+    if (!this.#isAppSerial(serial)) {
+      return { available: true, reason: null, text: '', backend: null }
+    }
+    const device = this.appDevices?.find(this.#appId(serial))
+    return evaluateCapability(deviceSnapshot(device), capability)
+  }
+
+  /**
+   * Replace the focused field through the helper's accessibility backend.
+   * Requires both observe (read) and input (write) capabilities where noted.
+   * @param {string} serial
+   * @param {string} text
+   * @param {{ selectionStart?: number, selectionEnd?: number }} [options]
+   */
+  async appSetFocusedText(serial, text, options = {}) {
+    if (!this.#isAppSerial(serial)) throw new Error('appSetFocusedText is only used for APP devices')
+    const params = { text }
+    if (Number.isInteger(options.selectionStart) && Number.isInteger(options.selectionEnd)) {
+      params.selectionStart = options.selectionStart
+      params.selectionEnd = options.selectionEnd
+    }
+    return this.#appRequest(serial, 'ui.field.setText', params, {
+      scopes: ['input'],
+      timeoutMs: 20_000,
+    })
+  }
+
+  /** Send the focused field's IME action through accessibility. */
+  async appImeAction(serial) {
+    if (!this.#isAppSerial(serial)) throw new Error('appImeAction is only used for APP devices')
+    return this.#appRequest(serial, 'ui.field.imeAction', {}, {
+      scopes: ['input'],
+      timeoutMs: 12_000,
+    })
   }
 
   /** @param {string} serial @param {string} command @param {{ timeoutMs?: number }} [options] */
@@ -533,6 +574,26 @@ export class AndroidController {
     if (!this.#isAppSerial(serial)) {
       return this.shell(serial, `input keyevent ${Array.from({ length: repeat }, () => code).join(' ')}`)
     }
+    const globalAction = code === 4 ? 'back' : code === 3 ? 'home' : code === 187 ? 'recents' : null
+    if (globalAction !== null && this.#appSupports(serial, 'input.global')) {
+      for (let index = 0; index < repeat; index += 1) {
+        await this.#appRequest(serial, 'input.global', { action: globalAction }, {
+          scopes: ['input'],
+          timeoutMs: 12_000,
+        })
+      }
+      return
+    }
+    const volume = code === 24 ? 'up' : code === 25 ? 'down' : code === 164 ? 'toggle' : null
+    if (volume !== null && this.#appSupports(serial, 'input.volume')) {
+      for (let index = 0; index < repeat; index += 1) {
+        await this.#appRequest(serial, 'input.volume', { stream: 'media', direction: volume }, {
+          scopes: ['input'],
+          timeoutMs: 12_000,
+        })
+      }
+      return
+    }
     if (this.#appSupports(serial, 'input.key.repeat')) {
       await this.#appRequest(serial, 'input.key', { keycode: code, repeat }, {
         scopes: ['input'],
@@ -569,13 +630,14 @@ export class AndroidController {
   async focusedFieldText(serial, options = {}) {
     if (this.#isAppSerial(serial)) {
       if (!this.#appSupports(serial, 'ui.field')) {
+        const capability = this.appCapability(serial, 'ui.field')
         return {
           found: false,
           text: '',
           masked: false,
           class: '',
           fieldKey: '',
-          error: 'APP 模式读取输入框需要升级 helper APK',
+          error: `APP 模式无法读取输入框：${capability.text}`,
         }
       }
       try {
@@ -676,8 +738,9 @@ export class AndroidController {
    */
   async appImeState(serial) {
     if (!this.#isAppSerial(serial)) throw new Error('appImeState is only used for APP devices')
-    if (!this.#appSupports(serial, 'ime.get')) {
-      throw new Error('当前 helper 版本不支持 APP 模式读取输入法状态，请升级 helper APK')
+    const imeGet = this.appCapability(serial, 'ime.get')
+    if (!imeGet.available) {
+      throw new Error(`APP 模式无法读取输入法状态：${imeGet.text}`)
     }
     const result = await this.#appRequest(serial, 'ime.get', {}, {
       // The device allows ime.get with either observe or input; the helper
@@ -708,8 +771,9 @@ export class AndroidController {
    */
   async appImeSet(serial, action) {
     if (!this.#isAppSerial(serial)) throw new Error('appImeSet is only used for APP devices')
-    if (!this.#appSupports(serial, 'ime.set')) {
-      throw new Error('当前 helper 版本不支持 APP 模式切换输入法，请升级 helper APK')
+    const imeSetCapability = this.appCapability(serial, 'ime.set')
+    if (!imeSetCapability.available) {
+      throw new Error(`APP 模式无法切换 ADBKeyboard：${imeSetCapability.text}`)
     }
     if (action !== 'use-adb-keyboard' && action !== 'restore-adb-keyboard') {
       throw new Error('invalid IME action')
@@ -1382,13 +1446,24 @@ export class AndroidController {
   async ensureAwake(serial) {
     if (!this.config.ensureAwake) return { locked: false }
     if (this.#isAppSerial(serial)) {
-      const result = await this.#appRequest(serial, 'input.wake', {}, {
-        // The device allows this automatic pre-action wake with either
-        // observe or input; a screenshot-only session must not need input.
-        scopes: [],
-        timeoutMs: 12_000,
-      })
-      return { locked: result?.locked === true }
+      // Waking a real display without Shizuku is not available through public
+      // Android APIs. Do not turn every native action into a wake failure:
+      // skip the pre-action wake when the optional backend is unavailable and
+      // let the actual operation report if the screen is off.
+      const wake = this.appCapability(serial, 'input.wake')
+      if (!wake.available) return { locked: false }
+      try {
+        const result = await this.#appRequest(serial, 'input.wake', {}, {
+          // The device allows this automatic pre-action wake with either
+          // observe or input; a screenshot-only session must not need input.
+          scopes: [],
+          timeoutMs: 12_000,
+        })
+        return { locked: result?.locked === true }
+      } catch (error) {
+        this.logger?.debug?.(`[android-control] APP wake skipped: ${String(error?.message ?? error)}`)
+        return { locked: false }
+      }
     }
     const probe = await this.shell(serial, 'dumpsys power | grep -m1 "mWakefulness="; dumpsys window policy | grep -m1 "showing="; dumpsys window | grep -m1 "mCurrentFocus="')
     const awake = /mWakefulness=Awake/.test(probe)
@@ -1858,11 +1933,54 @@ export class AndroidController {
    * @param {string} serial
    * @param {string} text
    * @param {{ clear?: boolean }} [options]
-   * @returns {Promise<{ method: 'adbkeyboard'|'input', characters: number, cleared: boolean }>}
+   * @returns {Promise<{ method: 'adbkeyboard'|'input'|'accessibility', characters: number, cleared: boolean }>}
    */
   async inputText(serial, text, options = {}) {
     if (this.#isAppSerial(serial)) {
       if (typeof text !== 'string') throw new Error('text must be a string')
+      const canRead = this.#appSupports(serial, 'ui.field')
+      const canSet = this.#appSupports(serial, 'ui.field.setText')
+      if (canRead && canSet) {
+        let field = null
+        try {
+          field = await this.#appRequest(serial, 'ui.field', {}, { scopes: ['observe'], timeoutMs: 12_000 })
+        } catch {
+          field = null
+        }
+        if (field?.ok === true && field?.found === true && field?.masked !== true) {
+          const current = typeof field.text === 'string' ? field.text : ''
+          let target = text
+          let caret = text.length
+          if (options.clear !== true) {
+            const rawStart = Number.isInteger(field.selectionStart) ? field.selectionStart : -1
+            const rawEnd = Number.isInteger(field.selectionEnd) ? field.selectionEnd : -1
+            const start = rawStart >= 0 && rawStart <= current.length ? rawStart : current.length
+            const end = rawEnd >= start && rawEnd <= current.length ? rawEnd : start
+            target = current.slice(0, start) + text + current.slice(end)
+            caret = start + text.length
+          }
+          await this.appSetFocusedText(serial, target, {
+            selectionStart: caret,
+            selectionEnd: caret,
+          })
+          return {
+            method: 'accessibility',
+            characters: [...text].length,
+            cleared: options.clear === true,
+          }
+        }
+      }
+      if (!this.#appSupports(serial, 'input.text')) {
+        const state = this.appCapability(serial, 'input.text')
+        const native = this.appCapability(serial, 'ui.field.setText')
+        if (!native.available && native.reason !== 'helper-unsupported') {
+          throw new Error(`APP 模式无法输入文本：${native.text}`)
+        }
+        if (native.available) {
+          throw new Error('APP 模式未检测到可编辑的焦点输入框，且未授权 Shizuku 作为替代输入后端')
+        }
+        throw new Error(`APP 模式无法输入文本：${state.text || '需要授权 Shizuku'}`)
+      }
       const result = await this.#appRequest(serial, 'input.text', {
         text,
         clear: options.clear === true,
