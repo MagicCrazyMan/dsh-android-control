@@ -2,9 +2,11 @@
 
 ## [未发布]
 
+## [0.28.0] - 2026-12-29
+
 ### Added
 
-- **APP 模式 Agent 通知推送（`android_notify` / `notify` scope）**：新增
+- **APP 模式 Agent 通知推送（`android_notify` / `notify` scope，配套 helper APK 0.5.0）**：新增
   `android_notify` 工具，允许 Agent 在 APP 连接模式下向手机通知栏推送标题与正文
   （`title` 可选，默认「DSH 通知」，≤120 字符；`text` 必填，≤2000 字符），使用独立
   `notify` scope（默认不启用）和 `notify.post` 原生能力，不经过 Shizuku 或 adb shell；
