@@ -9,8 +9,10 @@ import static org.junit.Assert.assertTrue;
 
 public final class DeviceCapabilitiesTest {
     private static JSONObject snapshot(int sdk, boolean accessibility, boolean location,
-                                       boolean shared, String shizuku, boolean hevc) {
-        return DeviceCapabilities.evaluate(sdk, accessibility, location, shared, shizuku, hevc);
+                                       boolean notification, boolean shared,
+                                       String shizuku, boolean hevc) {
+        return DeviceCapabilities.evaluate(
+                sdk, accessibility, location, notification, shared, shizuku, hevc);
     }
 
     private static JSONObject state(JSONObject snapshot, String name) throws Exception {
@@ -19,9 +21,11 @@ public final class DeviceCapabilitiesTest {
 
     @Test
     public void nativeCapabilitiesWorkWithoutShizuku() throws Exception {
-        JSONObject result = snapshot(34, true, true, false,
+        JSONObject result = snapshot(34, true, true, true, false,
                 DeviceCapabilities.SHIZUKU_NOT_AUTHORIZED, false);
         assertTrue(state(result, "location.get").getBoolean("available"));
+        assertTrue(state(result, "notify.post").getBoolean("available"));
+        assertEquals("native", state(result, "notify.post").getString("backend"));
         assertTrue(state(result, "ui.field").getBoolean("available"));
         assertTrue(state(result, "input.tap").getBoolean("available"));
         assertEquals("native", state(result, "input.tap").getString("backend"));
@@ -44,14 +48,14 @@ public final class DeviceCapabilitiesTest {
 
     @Test
     public void accessibilityAndShizukuAreIndependentBackends() throws Exception {
-        JSONObject accessible = snapshot(30, true, false, false,
+        JSONObject accessible = snapshot(30, true, false, true, false,
                 DeviceCapabilities.SHIZUKU_NOT_AUTHORIZED, false);
         assertTrue(state(accessible, "input.tap").getBoolean("available"));
         assertEquals("native", state(accessible, "input.tap").getString("backend"));
         assertTrue(state(accessible, "ui.field.setText").getBoolean("available"));
         assertFalse(state(accessible, "input.text").getBoolean("available"));
 
-        JSONObject shizukuOnly = snapshot(29, false, false, true,
+        JSONObject shizukuOnly = snapshot(29, false, false, false, true,
                 DeviceCapabilities.SHIZUKU_READY, false);
         assertFalse(state(shizukuOnly, "ui.field").getBoolean("available"));
         assertEquals("accessibility-disabled", state(shizukuOnly, "ui.field").getString("reason"));
@@ -68,18 +72,38 @@ public final class DeviceCapabilitiesTest {
 
     @Test
     public void sharedStorageAndLowVersionReasons() throws Exception {
-        JSONObject shared = snapshot(34, false, false, true,
+        JSONObject shared = snapshot(34, false, false, true, true,
                 DeviceCapabilities.SHIZUKU_NOT_RUNNING, false);
         assertTrue(state(shared, "files.list").getBoolean("available"));
         assertEquals("native", state(shared, "files.list").getString("backend"));
         assertTrue(state(shared, "files.shared").getBoolean("available"));
         assertFalse(state(shared, "ui.field").getBoolean("available"));
 
-        JSONObject old = snapshot(29, false, false, false,
+        JSONObject old = snapshot(29, false, false, true, false,
                 DeviceCapabilities.SHIZUKU_NOT_INSTALLED, false);
         assertFalse(state(old, "screen.capture").getBoolean("available"));
         assertEquals("android-version-too-low", state(old, "screen.capture").getString("reason"));
         assertFalse(state(old, "files.shared").getBoolean("available"));
         assertEquals("android-version-too-low", state(old, "files.shared").getString("reason"));
+    }
+
+    @Test
+    public void notificationCapabilityFollowsAndroidPermission() throws Exception {
+        JSONObject denied = snapshot(34, false, false, false, false,
+                DeviceCapabilities.SHIZUKU_NOT_INSTALLED, false);
+        assertFalse(state(denied, "notify.post").getBoolean("available"));
+        assertEquals("notification-permission-required",
+                state(denied, "notify.post").getString("reason"));
+
+        JSONObject allowed = snapshot(33, false, false, true, false,
+                DeviceCapabilities.SHIZUKU_NOT_INSTALLED, false);
+        assertTrue(state(allowed, "notify.post").getBoolean("available"));
+        assertEquals("native", state(allowed, "notify.post").getString("backend"));
+        boolean listed = false;
+        org.json.JSONArray capabilities = allowed.getJSONArray("capabilities");
+        for (int index = 0; index < capabilities.length(); index += 1) {
+            if ("notify.post".equals(capabilities.optString(index))) listed = true;
+        }
+        assertTrue(listed);
     }
 }

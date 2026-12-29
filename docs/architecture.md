@@ -4,8 +4,9 @@
 
 ```
 plugin/index.js          apply()：注册工具、skill、提示词、镜像路由、自愈定时器
-├── lib/tools.js         ToolDefinition[]（16 个工具）
+├── lib/tools.js         ToolDefinition[]（17 个工具）
 ├── lib/location.js      LocationService：APP helper 定位 RPC + adb 探针与结果校验
+├── lib/notifications.js 通知参数校验（与 helper 端默认值/长度上限一致）
 ├── lib/buffer.js        StreamBuffer：无头保活、最近 GOP 缓存、按需 ffmpeg 解码
 ├── lib/device.js        AndroidController：连接、互斥、截图、输入、UI、应用、屏幕
 │   └── lib/adb.js       Adb：进程执行、设备解析、mDNS 发现
@@ -123,6 +124,23 @@ factory；React 始终从 DSH 模块表取得，源码不会在浏览器运行�
 - 结果：`serial`、`transport`、`source`（fresh/last-known）、`provider`、6 位小数的
   WGS84 经纬度、精度、`ageMs`、`fixTime`、`mock`，fresh 失败但有缓存时附 `freshError`。
   坐标只出现在本次工具结果中，不写日志、不写 `state.json`。
+
+### 手机通知（`android_notify`）
+
+`android_notify` 只支持 APP 连接：`controller.appNotify()` 先用 `appCapability()` 检查
+`notify.post`（因此旧 helper、缺少 `notify` scope 或通知权限都会返回可操作的提示），再通过
+设备通道发送 `notify.post` RPC，`scopes: ['notify']`，超时 12s。参数由
+`lib/notifications.js` 与 helper 的 `AgentNotification` 使用同一规则校验：`title` 可选
+（默认 `DSH 通知`，≤120 码点），`text` 必填（≤2000 码点）；返回包含 `notificationId`、
+规范化后的标题与正文。adb 设备直接拒绝，不回退 `android_shell`。
+
+helper 侧 `notify.post` 由 `NativeDeviceOperations` 原生处理：再次校验 `notify` scope 与
+通知权限（Android 13+ 的 `POST_NOTIFICATIONS`、应用级通知开关与 `dsh_agent_notifications`
+渠道均需启用），通过 `NotificationOperations` 在独立渠道发布可展开的 BigText 通知并返回
+唯一通知 tag。`DeviceCapabilities` 将 `notify.post` 上报为 `native`，权限缺失时上报
+`notification-permission-required`；App 内“授权通知权限”状态/按钮和权限回调会触发
+`capability-update`。通知内容只用于本次本地发布，不写日志、不写 `state.json`，服务停止后
+不会自动清除用户通知。
 
 ### 视频帧缓冲截图（`android_stream` / buffer 来源）
 

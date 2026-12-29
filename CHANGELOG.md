@@ -2,6 +2,19 @@
 
 ## [未发布]
 
+### Added
+
+- **APP 模式 Agent 通知推送（`android_notify` / `notify` scope）**：新增
+  `android_notify` 工具，允许 Agent 在 APP 连接模式下向手机通知栏推送标题与正文
+  （`title` 可选，默认「DSH 通知」，≤120 字符；`text` 必填，≤2000 字符），使用独立
+  `notify` scope（默认不启用）和 `notify.post` 原生能力，不经过 Shizuku 或 adb shell；
+  adb 模式不支持并给出明确错误。helper 通过独立渠道「DSH 代理通知」发送可展开的
+  BigText 通知，点击打开 helper；Android 13+ 使用 `POST_NOTIFICATIONS`，并检查应用及
+  渠道通知开关。helper App 新增通知权限状态与「授权通知权限」按钮，权限变化时上报
+  `notification-permission-required` 原因；Host 在配对设备页、能力目录与工具报错中
+  提示 `notify` scope 或通知权限缺失，旧版 helper/配对需升级并重新配对。通知内容不写入
+  日志或 `state.json`。
+
 ## [0.27.0] - 2026-12-28
 
 ### Added

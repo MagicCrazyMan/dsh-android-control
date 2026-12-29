@@ -4,7 +4,7 @@ Drive a **physical Android phone** from DeepSeek Harness over adb — USB or Wi-
 No root, no on-device agent, no APK (except the optional ADBKeyboard IME for
 Unicode text input).
 
-The plugin registers sixteen `android_*` tools, `android-control` and `android-location`
+The plugin registers seventeen `android_*` tools, `android-control` and `android-location`
 skills (loaded on demand), and a short prompt section. It runs in the Harness Host process, so
 `adb` sees exactly what your terminal sees: the same `~/.android` keypair, the
 same adb server, the same USB device nodes.
@@ -33,6 +33,7 @@ local root directory or its `plugin/` directory, also works.
 |---|---|
 | `android_status` | Connection (USB/Wi-Fi), model, Android version, display, foreground app, screen/battery state |
 | `android_location` | Phone physical location (WGS84 coordinates, accuracy, age, provider); cached last-known fix by default, optional fresh fix; APP mode uses the helper app's own Android location permission and `location` scope, adb mode uses a bundled probe |
+| `android_notify` | Push a title/text notification to the phone notification shade; APP mode only, requires the `notify` scope and Android notification permission |
 | `android_connect` | List adb devices, remembered wireless endpoints and mDNS-discovered endpoints; force a wireless reconnect (only reports a transport that actually came up over Wi-Fi) |
 | `android_stream` | Start, stop, or inspect the headless video frame buffer used for fast repeated screenshots |
 | `android_screenshot` | Capture the screen as an image block for a vision model; uses the active video buffer by default, otherwise adb with foreground/lock/FLAG_SECURE metadata |
@@ -335,6 +336,26 @@ fix with `freshError` when one exists.
   flags simulated locations. The `android-location` skill covers when to call, stale
   data, permissions and privacy; coordinates are not logged or persisted by the plugin.
 
+## Notifications
+
+`android_notify` pushes a notification to the phone's notification shade in APP
+connection mode. `text` is required (non-empty, up to 2000 characters) and `title` is
+optional (defaults to `DSH 通知`, up to 120 characters). The helper posts it on a
+separate `DSH 代理通知` channel with expandable BigText; tapping opens the helper app,
+and the user dismisses it normally.
+
+- **APP connection**: requires the separate `notify` scope granted by the DSH owner,
+  accepted on the phone during pairing, and Android notification permission
+  (`POST_NOTIFICATIONS` on Android 13+, plus app/channel notifications not disabled).
+  The helper app shows notification permission status and an "授权通知权限" button. It
+  uses the app's native notification backend, never Shizuku or adb shell. Existing
+  helpers/pairings must be updated and re-paired to obtain the new scope; missing
+  scope/permission yields a clear error.
+- **adb connection**: `android_notify` is not supported and returns a clear error.
+- Notification title/body validation is enforced on both the Host and the helper; the
+  body is sent only over the authenticated device channel and is not written to plugin
+  logs or `state.json`.
+
 ## Coordinates
 
 `android_screenshot` reports `imageWidth`/`imageHeight` (the pixels the model
@@ -388,6 +409,11 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   that accepts `location`, and the phone runtime Location permission; adb mode needs
   Location enabled and `app_process`. Fresh fixes may time out indoors; no reverse
   geocoding, background tracking, or coordinate logging.
+- **Notifications are APP-mode only**: requires the updated helper APK, a pairing that
+  accepts `notify`, and Android notification permission. Adb mode is unsupported; old
+  helpers or missing permission return an error. No scheduled delivery, cancel/list
+  history, or custom icon/action support; notifications stay in the shade until the
+  user dismisses them.
 - **File transfer is file-only**: directories are browse/upload targets, not
   recursive transfers; no delete/rename/mkdir/resume; symbolic links and special
   files are rejected; only configured writable roots are reachable (no `/data/data`,

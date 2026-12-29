@@ -11,6 +11,7 @@
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { normalizeTtlSeconds } from './buffer.js'
+import { normalizeNotificationInput } from './notifications.js'
 
 const TEXT_OUTPUT = {
   schema: {},
@@ -184,6 +185,40 @@ export function createAndroidTools(ctx, controller, options) {
         const result = await location.query({ fresh, timeoutMs, signal: exec.signal })
         exec.signal?.throwIfAborted()
         return result
+      },
+    }),
+
+    tool({
+      name: 'android_notify',
+      description: 'Push a notification to the phone\'s notification shade in APP connection mode. Requires a paired APP device with the "notify" scope and Android notification permission; adb mode is not supported. Use only when the user asks you to notify them or a task explicitly calls for a phone notification.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          title: {
+            type: 'string',
+            description: 'Notification title; defaults to "DSH 通知". Max 120 characters.',
+          },
+          text: {
+            type: 'string',
+            description: 'Notification body text; required, non-empty, max 2000 characters. Newlines are preserved.',
+          },
+        },
+        required: ['text'],
+      },
+      timeoutMs: 30_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        return controller.exclusive(async () => {
+          const input = normalizeNotificationInput(args)
+          const device = await controller.resolve()
+          if (device.transport !== 'app') {
+            throw new Error('android_notify is only supported for paired APP devices; adb mode is not supported')
+          }
+          const result = await controller.appNotify(device.serial, input)
+          exec.signal?.throwIfAborted()
+          return result
+        })
       },
     }),
 

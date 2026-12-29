@@ -1609,10 +1609,12 @@ window.__ModuleLoader__.load({
         files: "文件",
         location: "定位",
         clipboard: "剪贴板",
+        notify: "通知",
         shell: "Shell"
       });
       var CAPABILITY_CATALOG = Object.freeze({
         "location.get": { label: "读取定位", scopes: ["location"], backends: ["native"] },
+        "notify.post": { label: "推送手机通知", scopes: ["notify"], backends: ["native"] },
         "ui.tree": { label: "读取无障碍界面树", scopes: ["observe"], backends: ["native"] },
         "ui.field": { label: "读取焦点输入框", scopes: ["observe"], backends: ["native"] },
         "ui.field.setText": { label: "写入焦点输入框文本", scopes: ["input"], backends: ["native"] },
@@ -1666,6 +1668,7 @@ window.__ModuleLoader__.load({
         "shizuku-unsupported-identity": "需要 Shizuku：当前身份或版本不受支持，请使用 ADB/无线调试启动的非 root 版本",
         "accessibility-disabled": "需要启用 DSH 助手的无障碍服务",
         "location-permission-required": "需要定位权限：请在手机上打开 DSH 助手并允许定位",
+        "notification-permission-required": "需要通知权限：请在手机上打开 DSH 助手并允许通知",
         "files-access-required": "需要授予 DSH 助手“所有文件访问”权限（Android 11+）",
         "android-version-too-low": "当前 Android 版本不支持该原生能力",
         "not-supported": "当前设备或 helper 版本不支持该能力"
@@ -2879,6 +2882,7 @@ window.__ModuleLoader__.load({
         { id: "files", label: "文件", detail: "在允许的目录内浏览、上传和下载；共享存储可原生访问，其他路径需要 Shizuku" },
         { id: "location", label: "定位", detail: "读取手机当前位置，使用 helper App 的系统定位权限，默认不启用" },
         { id: "clipboard", label: "剪贴板", detail: "读写手机剪贴板；当前通过 scrcpy 控制通道实现，需要授权 Shizuku，默认不启用" },
+        { id: "notify", label: "通知", detail: "允许 Agent 向手机通知栏推送通知消息；使用 helper App 的系统通知权限，默认不启用" },
         { id: "shell", label: "Shell", detail: "以 Shizuku 的 shell 身份执行命令，风险最高" }
       ];
       var SHIZUKU_STATE_TEXT = {

@@ -3,9 +3,10 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
-- APP 模式原生优先、Shizuku 可选：定位、无障碍观察/文本/手势、应用、原生截图和共享存储文件等不需要 Shizuku；Shizuku 仅作为视频/音频、剪贴板同步、键盘输入、电源控制、其他文件路径和 shell 的可选后端
-- 16 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
+- APP 模式原生优先、Shizuku 可选：定位、通知推送、无障碍观察/文本/手势、应用、原生截图和共享存储文件等不需要 Shizuku；Shizuku 仅作为视频/音频、剪贴板同步、键盘输入、电源控制、其他文件路径和 shell 的可选后端
+- 17 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
 - 设备定位：APP 模式通过 helper App 的系统定位权限读取（独立 `location` scope，不需要 `shell`/Shizuku）；adb 模式由随包探针读取，避免 ColorOS `dumpsys location` 坐标脱敏
+- 手机通知：APP 模式新增 `android_notify` 与独立 `notify` scope（默认不启用），使用 helper App 的系统通知权限推送通知，不需要 Shizuku/shell
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
   无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码，可选同步声音）与图片流（MJPEG）、触摸/鼠标（实验性）回控输入模式、点击/拖动/滚轮/触屏多点触控回控、客户端截图与录制
@@ -31,8 +32,9 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   cordis.patch.yml      bundle 入口
   lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
-  lib/tools.js          16 个模型工具的 schema 与实现
+  lib/tools.js          17 个模型工具的 schema 与实现
   lib/location.js       设备定位：APP helper 定位 RPC 与 adb 定位探针
+  lib/notifications.js  手机通知参数校验（与 helper 端默认值/长度上限一致）
   lib/files.js          文件传输引擎：路径限制、按设备排队、原子推拉
   lib/file-routes.js    面板文件接口：目录列表、流式上传/下载
   lib/live.js           镜像采集循环 + JPEG 编码（sharp / ffmpeg / PNG）
@@ -137,8 +139,8 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 1. **字段读取助手**：通过无障碍服务读取当前焦点输入框，不占用 UiAutomation，可与 GKD 等
    常驻自动化工具共存；未安装/未启用时 Host 自动回退到 `uiautomator dump`。
 2. **配对式 APP 远程连接**：通过一次性邀请与 DSH 所有者配对，由手机主动连接受信任的 DSH
-   服务，无需 adb 即可使用观察、控制、文件、定位等已授权能力，并支持图片流（原生截图）以及
-   需要 Shizuku 的 H.264/H.265 视频、Opus 音频与回控。原生能力（无障碍、定位、原生截图、
+   服务，无需 adb 即可使用观察、控制、文件、定位、通知推送等已授权能力，并支持图片流（原生截图）以及
+   需要 Shizuku 的 H.264/H.265 视频、Opus 音频与回控。原生能力（无障碍、定位、通知、原生截图、
    共享存储文件等）不要求 Shizuku；Shizuku 授权只解锁 scope 内的增强功能。配对、scope 与协议细节见
    [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
    [helper/README.md](helper/README.md) 与 [docs/release.md](docs/release.md)。
@@ -195,13 +197,14 @@ adb install -r path/to/dsh-android-control-helper.apk
    - 在 DSH 的「设置 → Android 设备」创建一次性邀请，获得 HTTPS 根地址和 12 位配对码；
    - 在 App 的「APP 远程连接」中填写地址与配对码。如果 DSH 使用自签证书的**独立 HTTPS 设备监听**（无公网域名或桌面端），地址改为设置页显示的监听地址，并在“服务器证书公钥指纹（可选）”中填写 DSH 设置页显示的 **SPKI SHA-256** 指纹；
    - 提交前确认对话框会显示 TLS 证书指纹、证书公钥指纹和 DSH 主机公钥指纹；核对并勾选确认后再提交；
-   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / 位置 / Shell，
+   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / 定位 / 通知 / Shell，
      只能小于等于 DSH 批准的范围），再点「启用并启动常驻服务」。DSH 面板会自动禁用当前不可用的功能并在悬停提示中说明原因（例如需要开启无障碍服务或授权 Shizuku）。
 3. 连接成功后可在 App 内暂停或解除配对；不再使用某个设备时，也应在 DSH 中撤销该设备记录。
    配对码只在配对时使用，App 的地址输入框首次为空，不会预填或硬编码任何 DSH 服务地址。
 4. scope 是授权上限：**观察**（截图、实时画面、应用列表、前台与无障碍界面树）、**控制**
    （点击、滑动、按键、文本、唤醒、应用启动/停止、屏幕控制）、**文件**（允许根目录内
-   浏览、上传、下载）、**定位**（使用 App 系统定位权限）、**Shell**（以 Shizuku shell
+   浏览、上传、下载）、**定位**（使用 App 系统定位权限）、**通知**（APP 模式下允许
+   Agent 向手机通知栏推送消息，需允许系统通知权限）、**Shell**（以 Shizuku shell
    身份执行命令，风险最高）。Shizuku 授权是手机本地的可选后端权限，只在已批准的 scope
    内解锁需要它的功能，不会扩大 scope；实际可用性由手机当前权限/服务状态决定。只授予你信任的能力；不需要 Shell 时不要勾选。
 
@@ -221,6 +224,8 @@ adb install -r path/to/dsh-android-control-helper.apk
   不要粘贴到配置、聊天或日志，不要提交到仓库。只把监听绑定到局域网、Tailscale 或 VPN
   等可信地址并配置主机防火墙；直接暴露到公网会失去反向代理的边缘防护并增加 DoS 风险。
 - 仅在确实需要时授予 `files`、`shell` 等高权限能力；不要因为对方要求就勾选额外 scope。
+- 仅在需要 Agent 向你推送通知时授予 `notify` scope；推送的通知内容会出现在手机通知栏
+  及锁屏通知中，请避免让不可信的 DSH 发送敏感内容。
 - 只安装来自 npm 插件包或本项目 GitHub Release 的 APK；不要在安装来源不明时授予 Shizuku、
   无障碍或通知权限。正式 APK 包名为 `com.magiccrazyman.dsh.androidcontrol`，签名和版本可通过
   `helper-manifest.json` 与发布校验文件核对。
@@ -238,6 +243,7 @@ adb install -r path/to/dsh-android-control-helper.apk
 |---|---|
 | `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
 | `android_location` | 手机物理位置（WGS84 经纬度、精度、年龄、provider）；默认返回缓存，无缓存或 `fresh: true` 时尝试新定位 |
+| `android_notify` | APP 模式向手机通知栏推送标题与正文（`text` 必填、`title` 可选）；需要 `notify` scope 与通知权限 |
 | `android_connect` | 列出 USB / 记忆的无线端点 / mDNS 端点；强制无线重连（只认真正起来的无线传输） |
 | `android_stream` | 启动/停止/查看无头视频流帧缓冲；供重复或低延迟截图复用 |
 | `android_screenshot` | 截图并以图像块交给视觉模型；有活跃视频缓冲时默认走缓冲，否则用 adb 并返回前台/锁屏/安全窗口元数据 |
@@ -269,6 +275,13 @@ adb install -r path/to/dsh-android-control-helper.apk
 - **APP 模式（不走 adb shell）**：使用 helper App 自身的 Android 定位权限（`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`）与常驻服务的 `location` 前台服务类型，不经过 Shizuku，也不需要 `shell` scope。需要 DSH 所有者授予 `location` scope、手机配对时勾选“定位”，并在 helper App 中点击“授权定位权限”。旧版 helper 与既有配对需更新 helper APK 并重新配对后才能获得该能力；未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
 - **adb 模式**：随包的小探针 jar 通过 `app_process` 以 shell 身份读取 `LocationManager`，不安装 APK，也不修改系统定位开关。ColorOS 14 的 `dumpsys location` 会把坐标脱敏为 `xx.xx****`，因此不使用它作为位置来源。
 - 两者都要求手机系统定位已开启。`fresh` 可能短暂激活 GPS/网络定位；室内/信号差时可能超时，此时会返回缓存并附 `freshError`，否则返回可操作错误。坐标为 WGS84，不做逆地理编码；`mock: true` 表示位置被模拟。skill 要求仅在任务确实需要手机位置时调用，不轮询、不修改系统设置，也不在日志或状态文件保存坐标。
+
+## 手机通知
+
+`android_notify` 在 APP 连接模式下向手机通知栏推送一条通知。`text` 必填（非空，最多 2000 字符），`title` 可选（默认 `DSH 通知`，最多 120 字符）；通知使用独立渠道「DSH 代理通知」，支持展开长正文，点击打开 helper App，用户可在通知栏手动清除。通知正文不写入插件日志或 `state.json`。
+
+- **APP 模式**：需要 DSH 所有者授予 `notify` scope、手机配对时勾选「通知」，并在 helper App 中允许系统通知权限（Android 13+ 为 `POST_NOTIFICATIONS`；App 内提供「授权通知权限」状态与按钮，应用或渠道通知被关闭时也会提示）。`notify.post` 由 helper 原生通知实现，不经过 Shizuku，也不需要 `shell` scope。旧版 helper 与既有配对需更新 helper APK 并重新配对后才能获得该能力；未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
+- **adb 模式**：不支持 `android_notify`，会返回明确错误。
 
 ## 实时画面面板
 
@@ -541,6 +554,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 - 观察 → 行动 → 复验循环，禁止盲点连击
 - 设备定位（`android-location` skill）：缓存/fresh 取舍、权限与关闭定位处理、WGS84 与隐私边界
+- 手机通知（`android_notify`）：仅 APP 模式、需要 `notify` scope 与通知权限、按需发送且不滥发
 - 截图坐标、元素 id、物理像素三种坐标的取舍
 - UI 树与视觉的适用场景
 - 中文输入与 ADBKeyboard 的行为
@@ -718,6 +732,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
   录制不受保证（隐藏会自动收尾）；长录制受浏览器 Blob 内存上限约束，不做分段落盘、
   暂停/续录，也不支持图片流模式录制。
 - **定位仅按需查询**：APP 模式需要更新后的 helper APK、接受 `location` scope 的重新配对以及手机定位权限（精确或粗略）；adb 模式需要系统定位开启且 `app_process` 可用。室内 fresh 定位可能超时，不支持逆地理编码、后台连续定位或坐标落盘日志。
+- **通知仅支持 APP 模式**：需要更新后的 helper APK、包含 `notify` 的配对以及手机通知权限；旧 helper、未授权 scope 或未允许通知时明确报错，不回退 adb 或 Shizuku。通知会保留在通知栏直到用户清除，不支持定时发送、撤回/列出历史通知或自定义图标/按钮。
 - **文件传输仅支持普通文件**：不支持上传/下载整个目录、断点续传、删除、重命名或新建
   目录；目标父目录必须已存在。只能访问 shell 用户可读写的 `fileRoots`，不支持
   `/data/data`、SAF `content://` URI 或云盘；符号链接不可传输。Agent 工具的本机路径
@@ -745,6 +760,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 定位失败 / 无结果 | 先确认手机系统定位开启；APP 模式检查 `location` scope、helper App 的“授权定位权限”和旧版 helper/配对升级；adb 模式检查当前设备与 `app_process` 可用 |
+| 通知推送失败 | 仅 APP 模式支持：确认选中了已配对的 APP 设备、DSH 与本机均授予 `notify` scope，并在 helper App 中允许通知（点“授权通知权限”或系统设置）；旧版 helper/配对需升级并重新配对 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
 | 视频流失败（画面提示「视频流失败」，不会自动切换图片流） | 检查 `android_shell` 里能否运行 `app_process`，或点「刷新」重试、手动切换到「图片流」使用 MJPEG |
 | 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
@@ -761,6 +777,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 
 - 工具以手机 shell 用户身份执行，具备安装/卸载应用、修改设置的能力；`android_shell` 默认开启，可配置关闭。
 - 设备定位属于敏感数据：APP 模式需显式授予 `location` scope 与系统定位权限；位置只返回给当前模型调用，不写入插件日志或 `state.json`，也不做后台轮询。
+- 手机通知仅在 APP 模式显式授予 `notify` scope 并可发送；通知正文只经已认证的设备通道传给手机，不写入插件日志或 `state.json`，但会留在手机通知栏/锁屏通知中直到用户清除。
 - skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
 - 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
 - 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence（由 web carrier 在投递 handler

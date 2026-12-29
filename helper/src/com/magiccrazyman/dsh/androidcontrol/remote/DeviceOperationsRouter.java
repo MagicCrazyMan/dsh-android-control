@@ -209,6 +209,8 @@ final class DeviceOperationsRouter implements DeviceOperations {
                 return "需要启用本 App 的无障碍服务";
             case "location-permission-required":
                 return "未授予定位权限，请在手机上打开 DSH 助手并允许定位";
+            case "notification-permission-required":
+                return "未授予通知权限，请在手机上打开 DSH 助手并允许通知";
             case "files-access-required":
                 return "需要为本 App 授予所有文件访问权限，或授权 Shizuku";
             case "android-version-too-low":

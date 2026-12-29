@@ -20,6 +20,8 @@
     <string name="remote_shizuku_auth">授权 Shizuku</string>
     <string name="remote_location_status">定位权限：检查中…</string>
     <string name="remote_location_auth">授权定位权限</string>
+    <string name="remote_notification_status">通知权限：检查中…</string>
+    <string name="remote_notification_auth">授权通知权限</string>
     <string name="remote_files_access">授予所有文件访问权限（共享存储）</string>
     <string name="remote_origin_hint">https://dsh.example.com</string>
     <string name="remote_tls_pin_hint">服务器证书公钥指纹（可选，64 位十六进制 SHA-256）</string>

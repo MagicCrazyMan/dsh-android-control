@@ -17,6 +17,7 @@ const SCOPES = [
   { id: 'files', label: '文件', detail: '在允许的目录内浏览、上传和下载；共享存储可原生访问，其他路径需要 Shizuku' },
   { id: 'location', label: '定位', detail: '读取手机当前位置，使用 helper App 的系统定位权限，默认不启用' },
   { id: 'clipboard', label: '剪贴板', detail: '读写手机剪贴板；当前通过 scrcpy 控制通道实现，需要授权 Shizuku，默认不启用' },
+  { id: 'notify', label: '通知', detail: '允许 Agent 向手机通知栏推送通知消息；使用 helper App 的系统通知权限，默认不启用' },
   { id: 'shell', label: 'Shell', detail: '以 Shizuku 的 shell 身份执行命令，风险最高' },
 ]
 const SHIZUKU_STATE_TEXT = {

@@ -14,6 +14,11 @@ import { join } from 'node:path'
 import { Adb, discoverWireless, isWirelessSerial } from './adb.js'
 import { deviceSnapshot, evaluateCapability } from './app-capabilities.js'
 import { normalizeExecutablePath, resolveExecutablePath } from './executables.js'
+import {
+  NOTIFY_CAPABILITY,
+  NOTIFY_SCOPE,
+  normalizeNotificationInput,
+} from './notifications.js'
 
 /** Windows that cover the app but are not the app itself (ColorOS lock/charge UI). */
 const OVERLAY_WINDOW = /OplusChargeAnimationView|NotificationShade|Keyguard/i
@@ -809,6 +814,58 @@ export class AndroidController {
       scopes: ['location'],
       timeoutMs: timeoutMs + 8_000,
     })
+  }
+
+  /**
+   * Push a notification through the helper app's native notification backend.
+   * Only paired APP devices are supported; the helper checks the notify scope
+   * and Android notification permission again on the device.
+   * @param {string} serial
+   * @param {{ title?: string, text: string }} options
+   * @returns {Promise<Record<string, unknown>>}
+   */
+  async appNotify(serial, options = {}) {
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('android_notify is only supported for paired APP devices; adb mode is not supported')
+    }
+    const message = normalizeNotificationInput(options)
+    const capability = this.appCapability(serial, NOTIFY_CAPABILITY)
+    if (!capability.available) {
+      throw new Error(`APP 模式无法推送通知：${capability.text}`)
+    }
+    let raw
+    try {
+      raw = await this.#appRequest(serial, NOTIFY_CAPABILITY, message, {
+        scopes: [NOTIFY_SCOPE],
+        timeoutMs: 12_000,
+      })
+    } catch (error) {
+      const code = error?.code
+      if (code === 'notification-permission-required') {
+        throw new Error(
+          'Notification permission is not granted to the helper app. Open the DSH helper app on the phone, '
+          + 'allow notifications, and retry.',
+        )
+      }
+      if (code === 'missing-scope' || code === 'scope-denied') {
+        throw new Error(
+          'The phone did not accept the "notify" capability. Re-pair with the helper app and enable Notifications, then retry.',
+        )
+      }
+      if (code === 'timeout') {
+        throw new Error('The phone did not answer the notification request in time. Check the helper connection and retry.')
+      }
+      throw new Error(`notification request failed: ${String(error?.message ?? error)}`)
+    }
+    if (raw?.ok !== true) throw new Error('notification request returned an invalid result')
+    return {
+      ok: true,
+      posted: true,
+      serial,
+      notificationId: typeof raw.id === 'string' ? raw.id : null,
+      title: message.title,
+      text: message.text,
+    }
   }
 
   /**

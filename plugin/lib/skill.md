@@ -51,10 +51,10 @@ before retrying.
 
 ### APP-mode devices
 
-- APP mode is native-first with optional Shizuku. Location, accessibility UI/fields,
-  text replacement, single-finger tap/swipe, back/home/recents, volume, app list/launch,
-  device size, Android 11+ accessibility screenshots and shared-storage files work with
-  the helper's own Android permissions and no Shizuku.
+- APP mode is native-first with optional Shizuku. Location, Agent notifications,
+  accessibility UI/fields, text replacement, single-finger tap/swipe, back/home/recents,
+  volume, app list/launch, device size, Android 11+ accessibility screenshots and
+  shared-storage files work with the helper's own Android permissions and no Shizuku.
 - Shizuku is needed only for scrcpy video/audio/control, clipboard sync, keyboard input/key
   injection/ADBKeyboard, force-stopping apps, power/brightness/stay-awake/headless
   controls, file paths outside shared storage, and shell commands. If the helper has not
@@ -140,6 +140,20 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   accuracy, age and provider. Use it only when the task depends on where the phone is;
   the `android-location` skill covers staleness, fresh-fix timeouts, APP-mode `location`
   scope/permission handling and privacy. Do not use shell commands to obtain location.
+
+## Notifications
+
+- `android_notify` pushes one title/text notification to the phone notification shade.
+  It works only in APP connection mode: it requires a paired APP device with the `notify`
+  scope and the helper app's Android notification permission. It never uses adb shell or
+  Shizuku, and adb mode is not supported.
+- Use it only when the user asks you to notify them or the task explicitly requires a
+  phone notification. Do not use it for progress chatter or sensitive content the user
+  did not ask to display; notifications stay in the shade until the user dismisses them.
+- `text` is required and `title` defaults to `"DSH 通知"`. If notification permission is
+  missing, ask the user to open the helper app on the phone, allow notifications (or tap
+  "授权通知权限"), then retry. If the helper or pairing is old, ask the user to update
+  the helper APK and re-pair with the `notify` capability.
 
 ## Files
 

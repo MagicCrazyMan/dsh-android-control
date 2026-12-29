@@ -20,11 +20,12 @@ import {
   subscribeCapabilities,
 } from '../src/client/platform/capabilities.js'
 
-const commonScopes = ['observe', 'input', 'files', 'location']
+const commonScopes = ['observe', 'input', 'files', 'location', 'notify']
 
 function appDevice(overrides = {}) {
   const operationStates = {
     'location.get': { available: true, backend: 'native' },
+    'notify.post': { available: true, backend: 'native' },
     'ui.tree': { available: true, backend: 'native' },
     'ui.field': { available: true, backend: 'native' },
     'ui.field.setText': { available: true, backend: 'native' },
@@ -62,7 +63,7 @@ const helperSource = readFileSync(
   'utf8',
 )
 const emitted = new Set(
-  [...helperSource.matchAll(/"(?:location|ui|apps|device|ime|input|screen|shell|scrcpy|files|clipboard)\.[A-Za-z0-9.]+"/g)]
+  [...helperSource.matchAll(/"(?:location|notify|ui|apps|device|ime|input|screen|shell|scrcpy|files|clipboard)\.[A-Za-z0-9.]+"/g)]
     .map(match => match[0].slice(1, -1)),
 )
 for (const name of emitted) {
@@ -74,7 +75,7 @@ for (const name of Object.keys(CAPABILITY_CATALOG)) {
 
 // Native availability does not require Shizuku.
 const native = deviceSnapshot(appDevice())
-for (const name of ['location.get', 'ui.tree', 'input.tap', 'input.global', 'input.volume', 'screen.capture', 'apps.list']) {
+for (const name of ['location.get', 'notify.post', 'ui.tree', 'input.tap', 'input.global', 'input.volume', 'screen.capture', 'apps.list']) {
   const result = evaluateCapability(native, name)
   assert.equal(result.available, true, `${name} should be available natively`)
   assert.equal(result.backend, 'native')
@@ -91,6 +92,18 @@ const observeOnly = deviceSnapshot(appDevice({ scopes: ['observe'] }))
 const noInput = evaluateCapability(observeOnly, 'input.tap')
 assert.equal(noInput.available, false)
 assert.match(noInput.text, /尚未授予“控制”能力/)
+const noNotify = evaluateCapability(observeOnly, 'notify.post')
+assert.equal(noNotify.available, false)
+assert.match(noNotify.text, /尚未授予“通知”能力/)
+
+// Native notification availability explains the Android notification permission.
+const notifyDenied = evaluateCapability(deviceSnapshot(appDevice({
+  operationStates: { 'notify.post': { available: false, reason: 'notification-permission-required' } },
+})), 'notify.post')
+assert.equal(notifyDenied.available, false)
+assert.equal(notifyDenied.reason, 'notification-permission-required')
+assert.match(notifyDenied.text, /通知权限/)
+assert.match(notifyDenied.text, /允许通知/)
 
 // Native requirement plus Shizuku alternative are both explained.
 const noAccessibility = deviceSnapshot(appDevice({

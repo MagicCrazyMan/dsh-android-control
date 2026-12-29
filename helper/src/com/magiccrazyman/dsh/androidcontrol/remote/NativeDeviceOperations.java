@@ -38,12 +38,14 @@ final class NativeDeviceOperations implements DeviceOperations {
     private final Context context;
     private final DeviceActivityNotifier notifier;
     private final LocationOperations locationOperations;
+    private final NotificationOperations notificationOperations;
     private long lastUiTreeAt;
 
     NativeDeviceOperations(Context context, DeviceActivityNotifier notifier) {
         this.context = context.getApplicationContext();
         this.notifier = notifier;
         this.locationOperations = new LocationOperations(this.context);
+        this.notificationOperations = new NotificationOperations(this.context);
     }
 
     @Override
@@ -64,6 +66,9 @@ final class NativeDeviceOperations implements DeviceOperations {
                 operation.requireScope("location");
                 notifier.toast(DeviceNoticeFormatter.location());
                 return locationOperations.get(params, operation);
+            case "notify.post":
+                operation.requireScope("notify");
+                return notificationOperations.post(params);
             case "device.size":
                 operation.requireScope("observe");
                 return deviceSize();

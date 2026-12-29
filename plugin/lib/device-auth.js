@@ -25,7 +25,7 @@ import {
 export const DEVICE_PROTOCOL_VERSION = 1
 
 /** Capability names understood by the paired-device channel. */
-export const DEVICE_SCOPES = Object.freeze(['observe', 'input', 'files', 'location', 'clipboard', 'shell'])
+export const DEVICE_SCOPES = Object.freeze(['observe', 'input', 'files', 'location', 'clipboard', 'notify', 'shell'])
 
 /** Crockford base32: no I, L, O or U, so a typed code has one obvious reading. */
 const PAIR_CODE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'

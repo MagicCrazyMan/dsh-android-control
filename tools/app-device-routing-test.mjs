@@ -25,12 +25,13 @@ const device = {
   manufacturer: 'OnePlus',
   androidVersion: '14',
   appVersion: '0.2.0',
-  scopes: ['observe', 'input', 'location', 'shell'],
-  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
+  scopes: ['observe', 'input', 'location', 'notify', 'shell'],
+  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
   online: true,
-  connection: { online: true, scopes: ['observe', 'input', 'location', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
+  connection: { online: true, scopes: ['observe', 'input', 'location', 'notify', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
 }
 const pairing = { listDevices: () => [device] }
+let notifyError = null
 const hub = {
   describe(id) {
     return id === deviceId && online ? device.connection : { online: false, ready: false }
@@ -168,6 +169,10 @@ const hub = {
         freshAttempted: false,
         freshError: null,
       }
+    }
+    if (method === 'notify.post') {
+      if (notifyError !== null) throw Object.assign(new Error(`notify ${notifyError}`), { code: notifyError })
+      return { ok: true, id: 'dsh-agent-test-1' }
     }
     return {}
   },
@@ -355,6 +360,60 @@ try {
   const locationCall = calls.find(call => call.method === 'location.get')
   assert.deepEqual(locationCall.params, { fresh: true, timeoutMs: 3000 })
   assert.deepEqual(locationCall.options.scopes, ['location'])
+  const notifyResult = await tool('android_notify').execute({ title: ' 任务完成 ', text: ' 请查看结果 ' }, {})
+  assert.deepEqual(notifyResult, {
+    ok: true,
+    posted: true,
+    serial: appSerial,
+    notificationId: 'dsh-agent-test-1',
+    title: '任务完成',
+    text: '请查看结果',
+  })
+  const notifyCall = calls.find(call => call.method === 'notify.post')
+  assert.deepEqual(notifyCall.params, { title: '任务完成', text: '请查看结果' })
+  assert.deepEqual(notifyCall.options.scopes, ['notify'])
+  assert.equal(notifyCall.options.timeoutMs, 12_000)
+  const defaultNotify = await tool('android_notify').execute({ text: '仅正文' }, {})
+  assert.equal(defaultNotify.title, 'DSH 通知')
+  assert.equal(defaultNotify.text, '仅正文')
+  await assert.rejects(
+    () => tool('android_notify').execute({ text: '   ' }, {}),
+    /non-empty/,
+  )
+
+  notifyError = 'notification-permission-required'
+  await assert.rejects(
+    () => controller.appNotify(appSerial, { title: 'T', text: 'hello' }),
+    /Notification permission is not granted/,
+  )
+  notifyError = 'missing-scope'
+  await assert.rejects(
+    () => controller.appNotify(appSerial, { title: 'T', text: 'hello' }),
+    /did not accept the "notify" capability/,
+  )
+  notifyError = 'timeout'
+  await assert.rejects(
+    () => controller.appNotify(appSerial, { title: 'T', text: 'hello' }),
+    /did not answer the notification request in time/,
+  )
+  notifyError = null
+
+  device.capabilities = device.capabilities.filter(capability => capability !== 'notify.post')
+  device.connection.capabilities = device.capabilities.slice()
+  await assert.rejects(
+    () => tool('android_notify').execute({ text: 'hello' }, {}),
+    /不支持/,
+  )
+  device.capabilities = [...device.capabilities, 'notify.post']
+  device.connection.capabilities = device.capabilities.slice()
+  device.scopes = device.scopes.filter(scope => scope !== 'notify')
+  device.connection.scopes = device.scopes.slice()
+  await assert.rejects(
+    () => tool('android_notify').execute({ text: 'hello' }, {}),
+    /尚未授予“通知”能力/,
+  )
+  device.scopes = ['observe', 'input', 'location', 'notify', 'shell']
+  device.connection.scopes = device.scopes.slice()
   const typed = await tool('android_text').execute({ text: 'hello', clear: true }, {})
   assert.deepEqual(typed, { method: 'input', characters: 5, cleared: true })
   assert.equal(calls.find(call => call.method === 'input.text').options.scopes[0], 'input')

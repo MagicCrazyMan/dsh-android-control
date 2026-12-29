@@ -68,8 +68,8 @@ public class DeviceProtocolTest {
                 Arrays.asList("observe", "files", "shell"),
                 DeviceProtocol.normalizeScopes(Arrays.asList("shell", "observe", "files", "observe"), false));
         assertEquals(
-                Arrays.asList("observe", "location", "shell"),
-                DeviceProtocol.normalizeScopes(Arrays.asList("shell", "location", "observe"), false));
+                Arrays.asList("observe", "location", "notify", "shell"),
+                DeviceProtocol.normalizeScopes(Arrays.asList("shell", "notify", "location", "observe"), false));
         assertTrue(DeviceProtocol.normalizeScopes(Collections.emptyList(), true).isEmpty());
         try {
             DeviceProtocol.normalizeScopes(Collections.singletonList("root"), false);

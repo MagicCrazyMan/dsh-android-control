@@ -46,6 +46,7 @@ import rikka.shizuku.Shizuku;
 public final class RemotePanel {
     private static final String UI_PREFS = "remote_panel_ui";
     private static final String KEY_ORIGIN = "last_origin";
+    private static final String KEY_NOTIFICATION_REQUESTED = "notification_permission_requested";
     private static final int REQUEST_SHIZUKU = 17325;
     private static final int REQUEST_NOTIFICATIONS = 17326;
     private static final int REQUEST_LOCATION = 17327;
@@ -57,6 +58,7 @@ public final class RemotePanel {
         SCOPE_LABELS.put("files", "文件");
         SCOPE_LABELS.put("location", "定位");
         SCOPE_LABELS.put("clipboard", "剪贴板");
+        SCOPE_LABELS.put("notify", "通知");
         SCOPE_LABELS.put("shell", "Shell");
     }
 
@@ -81,6 +83,8 @@ public final class RemotePanel {
     private final Button shizukuAuthButton;
     private final TextView locationStatusView;
     private final Button locationAuthButton;
+    private final TextView notificationStatusView;
+    private final Button notificationAuthButton;
     private final Button filesAccessButton;
     private final LinearLayout pairingSection;
     private final EditText originInput;
@@ -144,6 +148,8 @@ public final class RemotePanel {
         shizukuAuthButton = activity.findViewById(R.id.shizuku_auth_button);
         locationStatusView = activity.findViewById(R.id.location_status);
         locationAuthButton = activity.findViewById(R.id.location_auth_button);
+        notificationStatusView = activity.findViewById(R.id.notification_status);
+        notificationAuthButton = activity.findViewById(R.id.notification_auth_button);
         filesAccessButton = activity.findViewById(R.id.files_access_button);
         pairingSection = activity.findViewById(R.id.remote_pairing_section);
         originInput = activity.findViewById(R.id.remote_origin);
@@ -171,6 +177,7 @@ public final class RemotePanel {
         claimButton.setOnClickListener(view -> beginClaim());
         shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
         locationAuthButton.setOnClickListener(view -> requestLocationPermission());
+        notificationAuthButton.setOnClickListener(view -> requestNotificationPermission());
         filesAccessButton.setOnClickListener(view -> openAllFilesAccessSettings());
         pollButton.setOnClickListener(view -> pollPending(true));
         cancelPendingButton.setOnClickListener(view -> cancelLocalPending());
@@ -220,12 +227,17 @@ public final class RemotePanel {
         if (requestCode == REQUEST_NOTIFICATIONS) {
             boolean start = startAfterNotification;
             startAfterNotification = false;
+            boolean granted = grantResults.length > 0
+                    && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             if (start) {
-                boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
                 if (!granted) {
                     notice = "未授予通知权限；常驻服务仍可运行，但状态可能只在系统任务管理器中可见。";
                 }
                 startServiceAfterLocationPermission();
+            } else if (!granted) {
+                notice = "未授予通知权限；Agent 推送通知暂不可用，可在“授权通知权限”中重试或在系统设置中开启。";
+            } else {
+                notice = "";
             }
             DeviceStateMonitor.notifyChanged();
             updateUi();
@@ -502,7 +514,10 @@ public final class RemotePanel {
             box.setText(scopeLabel(scope) + " — " + scopeDescription(scope));
             box.setTextSize(13f);
             box.setPadding(0, 0, 0, 0);
-            if (!"shell".equals(scope) && !"clipboard".equals(scope) && !"location".equals(scope)) box.setChecked(true);
+            if (!"shell".equals(scope) && !"clipboard".equals(scope)
+                    && !"location".equals(scope) && !"notify".equals(scope)) {
+                box.setChecked(true);
+            }
             box.setOnCheckedChangeListener((button, checked) -> updateUi());
             scopeBoxes.put(scope, box);
             scopeContainer.addView(box);
@@ -616,6 +631,7 @@ public final class RemotePanel {
                 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
             startAfterNotification = true;
+            uiPrefs.edit().putBoolean(KEY_NOTIFICATION_REQUESTED, true).apply();
             activity.requestPermissions(
                     new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
             return;
@@ -652,6 +668,41 @@ public final class RemotePanel {
                 Manifest.permission.ACCESS_FINE_LOCATION,
                 Manifest.permission.ACCESS_COARSE_LOCATION,
         }, REQUEST_LOCATION);
+    }
+
+    private void requestNotificationPermission() {
+        if (NotificationOperations.hasPermission(activity)) return;
+        boolean runtimeGranted = Build.VERSION.SDK_INT < 33
+                || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        if (runtimeGranted) {
+            openNotificationSettings();
+            return;
+        }
+        boolean asked = uiPrefs.getBoolean(KEY_NOTIFICATION_REQUESTED, false);
+        if (asked && !activity.shouldShowRequestPermissionRationale(
+                Manifest.permission.POST_NOTIFICATIONS)) {
+            openNotificationSettings();
+            return;
+        }
+        uiPrefs.edit().putBoolean(KEY_NOTIFICATION_REQUESTED, true).apply();
+        activity.requestPermissions(
+                new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+    }
+
+    private void openNotificationSettings() {
+        try {
+            activity.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName()));
+        } catch (Exception error) {
+            try {
+                activity.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + activity.getPackageName())));
+            } catch (Exception ignored) {
+                setError("无法打开通知设置。");
+                updateUi();
+            }
+        }
     }
 
     private void confirmUnpair() {
@@ -812,6 +863,7 @@ public final class RemotePanel {
             unpairButton.setEnabled(canInteract);
         }
         updateLocationUi(canInteract);
+        updateNotificationUi(canInteract);
         updateNativeUi();
         updateFilesAccessButton();
     }
@@ -821,12 +873,14 @@ public final class RemotePanel {
         boolean location = hasLocationPermission();
         boolean sharedFiles = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager();
         StringBuilder text = new StringBuilder();
-        text.append("原生能力（不需要 Shizuku）：应用列表与启动、设备尺寸、音量、定位、无障碍界面/字段/单指手势/文本编辑");
+        text.append("原生能力（不需要 Shizuku）：应用列表与启动、设备尺寸、音量、定位、通知、无障碍界面/字段/单指手势/文本编辑");
         if (Build.VERSION.SDK_INT >= 30) text.append("、原生截图");
         text.append("、共享存储文件。\n");
         text.append("无障碍服务：").append(accessibility ? "已连接（界面树、字段、手势、文本编辑可用）"
                 : "未连接（界面树、字段、手势、文本编辑和原生截图需要开启）").append("\n");
         text.append("定位权限：").append(location ? "已授权" : "未授权").append("\n");
+        text.append("通知权限：").append(NotificationOperations.hasPermission(activity)
+                ? "已授权" : "未授权（Agent 推送通知需要允许通知）").append("\n");
         text.append("共享存储文件：").append(sharedFiles ? "已授权" : "未授权（需 Android 11+ 并授予所有文件访问）");
         nativeStatusView.setText(text.toString());
     }
@@ -877,6 +931,16 @@ public final class RemotePanel {
             RemoteDeviceService.refreshForegroundType(activity);
         }
         lastLocationGrantState = state;
+    }
+
+    private void updateNotificationUi(boolean canInteract) {
+        if (destroyed) return;
+        boolean allowed = NotificationOperations.hasPermission(activity);
+        notificationStatusView.setText(allowed
+                ? "通知权限：已授予"
+                : "通知权限：未授予；“通知”能力需要允许通知权限。");
+        notificationAuthButton.setVisibility(allowed ? View.GONE : View.VISIBLE);
+        notificationAuthButton.setEnabled(canInteract);
     }
 
     private void loadOwnFingerprint() {
@@ -947,6 +1011,7 @@ public final class RemotePanel {
             case "files": return "在允许的目录内浏览、上传和下载（共享存储可由原生实现，其他路径需要 Shizuku）";
             case "location": return "使用本 App 的系统定位权限读取手机位置，默认不启用";
             case "clipboard": return "读写手机剪贴板（当前通过 scrcpy 控制通道，需要授权 Shizuku）";
+            case "notify": return "向手机通知栏推送 Agent 通知消息（需允许通知权限），默认不启用";
             case "shell": return "以 Shizuku shell 身份执行命令，必须授权 Shizuku，风险最高";
             default: return "";
         }

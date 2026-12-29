@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
 public final class DeviceProtocol {
     public static final int PROTOCOL_VERSION = 1;
     public static final List<String> SCOPES = Collections.unmodifiableList(
-            Arrays.asList("observe", "input", "files", "location", "clipboard", "shell"));
+            Arrays.asList("observe", "input", "files", "location", "clipboard", "notify", "shell"));
     private static final String PAIR_CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     private static final int PAIR_CODE_LENGTH = 12;
     private static final Pattern BASE64URL = Pattern.compile("^[A-Za-z0-9_-]+$");

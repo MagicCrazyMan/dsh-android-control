@@ -192,11 +192,12 @@ APP 模式按**原生优先、Shizuku 可选**实现。scope 仍是 Host 与本�
 - `operationStates`：每个能力/操作的状态，`{ available: true, backend: "native"|"shizuku" }` 或 `{ available: false, reason: "<原因码>" }`；
 - `backendStates.shizuku`：`ready` / `not-installed` / `not-running` / `not-authorized` / `unsupported-identity`。
 
-原因码使用固定枚举，例如 `accessibility-disabled`、`location-permission-required`、`files-access-required`、`android-version-too-low`、`shizuku-not-authorized`、`shizuku-not-running`、`shizuku-not-installed`、`shizuku-unsupported-identity`、`not-supported`。Host 负责把原因码和缺失 scope 转成可读提示，插件据此禁用入口并在 hover title 中显示原因；helper 在执行每个 RPC 时仍会再次校验 scope 和后端可用性，是最终权威。Shizuku 授权只是手机本地的可选后端权限，不能扩大 Host 或本机接受的 scope。
+原因码使用固定枚举，例如 `accessibility-disabled`、`location-permission-required`、`notification-permission-required`、`files-access-required`、`android-version-too-low`、`shizuku-not-authorized`、`shizuku-not-running`、`shizuku-not-installed`、`shizuku-unsupported-identity`、`not-supported`。Host 负责把原因码和缺失 scope 转成可读提示，插件据此禁用入口并在 hover title 中显示原因；helper 在执行每个 RPC 时仍会再次校验 scope 和后端可用性，是最终权威。Shizuku 授权只是手机本地的可选后端权限，不能扩大 Host 或本机接受的 scope。
 
 ### 原生能力（不需要 Shizuku 或 adb）
 
 - 定位：`location.get`（App 定位权限，见下文）。
+- 通知：`notify.post`（App 通知权限，见下文）。
 - 无障碍观察：`ui.tree`、`ui.field`、`apps.current`、`ime.get`。
 - 原生输入/编辑：`input.tap`、`input.swipe`（单指手势）、`input.global`（返回/Home/最近任务；Android 9+ 可锁屏）、`input.volume`（媒体音量）、`ui.field.setText`（替换焦点可编辑字段文本，Unicode 可用）、`ui.field.imeAction`（发送输入法动作，如搜索/发送/完成）、`apps.launch`（需要无障碍上下文，失败时在已授权 Shizuku 的前提下可回退 shell 启动）。`ime.get` 由无障碍焦点节点和系统默认输入法推导，不能取得的字段留空/保守值。
 - 其他原生：`apps.list`（`QUERY_ALL_PACKAGES`）、`device.size`（当前显示尺寸，与原生截图/手势同一坐标空间）、`screen.capture`（Android 11+ 无障碍截图，仍受锁屏/FLAG_SECURE 限制）、`screen.mirror`（图片流通知）。
@@ -218,6 +219,7 @@ APP 模式按**原生优先、Shizuku 可选**实现。scope 仍是 Host 与本�
 | `observe` | `ui.field` | 无障碍焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本 |
 | `observe` | `device.size` | 原生当前显示尺寸（与截图/手势一致），供面板归一化坐标与图片流使用 |
 | `location` | `location.get` | App 自身定位权限与 `LocationManager`；不经过 Shizuku 或 shell；未授权/系统定位关闭时返回明确错误 |
+| `notify` | `notify.post` | App 自身通知权限与 `NotificationManager`；在独立渠道发布 Agent 指定的标题/正文；不经过 Shizuku 或 shell；未授权/通知关闭时返回明确错误 |
 | `input` | `input.tap` / `input.swipe` | 无障碍单指手势；原生不可用且 Shizuku 已授权时回退 shell `input tap/swipe` |
 | `input` | `input.global` | 无障碍全局动作：`back`、`home`、`recents`、`notifications`、`quick-settings`、`lock-screen`（Android 9+） |
 | `input` | `input.volume` | `AudioManager` 调整 media/ring/alarm 音量（up/down/mute/unmute/toggle） |
@@ -252,13 +254,17 @@ helper 会在 APP 模式下向手机用户提示 DSH 正在触发的行为，adb
   图片流由 Host 在 MJPEG 订阅建立与结束时调用 `screen.mirror` 显示/清除「DSH 图片流进行中」。
   服务暂停、解除配对或会话清理时清除所有流提醒。旧版 Host 未发送 `screen.mirror` 时，
   helper 会把 1 秒内连续 3 次及以上的 `screen.capture` 推断为图片流，并在 3 秒无截图后自动清除。
+- Agent 通知（`notify.post`）使用另一条独立渠道「DSH 代理通知」，按 Agent 指定的标题/正文
+  显示普通可清除通知（不额外发 Toast，也不属于常驻流提醒）；会保留在通知栏直到用户清除。
 - 回控与内部查询保持静默：`input.tap`/`input.swipe`/`input.key`/`input.text`、
   `ui.field`/`ime.get`/`ime.set`、scrcpy
   `control` 流、自动 `input.wake`、`device.status`/`device.size`、`files.realpath`/
   `files.stat` 以及上传分块后的 `files.rename`/`files.delete` 不显示 Toast 或常驻通知。
 
-常驻通知使用 helper 的 `dsh_activity` 低重要性通知渠道，需要 `POST_NOTIFICATIONS`
-权限（Android 13+ 在启用常驻服务时请求）；未授予权限时 Toast 仍可显示，常驻通知不显示。
+常驻通知使用 helper 的 `dsh_activity` 低重要性通知渠道（Agent 通知则使用独立的
+`dsh_agent_notifications` 默认重要性渠道），都需要 `POST_NOTIFICATIONS` 权限
+（Android 13+ 在启用常驻服务或 App 内“授权通知权限”时请求）；未授予权限时 Toast 仍可显示，
+常驻通知与 Agent 通知不可用。
 
 面板在 APP 设备上优先使用 scrcpy 视频流：`/android/info` 返回 `transport:"app"`，
 并在设备上报 `scrcpy.h264` 且当前会话同时具备 `observe`、`input` scope 时返回
@@ -299,6 +305,8 @@ Shizuku 可用性，供文件界面禁用当前不可用的根目录并提示原
 
 `location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 helper 将 `location.get` 上报为不可用（原因 `location-permission-required`）并在执行时拒绝；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要升级 helper APK 并重新配对（新邀请包含 `location`）后才能在手机侧接受；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
 
+`notify` scope 与 `notify.post` 能力同样独立于 Shizuku：仅接受 `notify` 的配对也能建立会话并推送通知。helper 在 Manifest 声明 `POST_NOTIFICATIONS`，Android 13+ 在常驻服务启动流程中请求该运行时权限，并在 App 内提供“通知权限”状态和“授权通知权限”按钮（已请求且系统不再弹窗时跳转应用通知设置）；能力检查还要求应用通知开关开启且独立渠道 `dsh_agent_notifications` 未被关闭。未满足时 helper 将 `notify.post` 上报为不可用（原因 `notification-permission-required`）并在执行时拒绝。通知使用独立渠道「DSH 代理通知」（默认重要性、可展开 BigText、锁屏默认隐藏正文、点击打开 helper），标题默认 `DSH 通知`、最多 120 码点，正文必填、最多 2000 码点；Host 的 `lib/notifications.js` 与 helper 的 `AgentNotification` 双重校验相同规则。通知内容不经过 shell、不写日志、不写 `state.json`，也不会在服务停止/解除配对时自动清除（由用户清除）。旧版 helper 不认识 `notify` scope 或没有 `notify.post` 能力，需要升级 helper APK 并重新配对（新邀请包含 `notify`）后才能在手机侧接受；Host 在缺少能力/scope/权限时给出升级或授权提示，不退回 shell 或 Shizuku。
+
 Shizuku 是可选后端：仅在需要上述 Shizuku 专属能力时才由用户启动并授权，未安装/未运行/未授权时 helper 仍可连接并执行原生能力。Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当前 Shizuku API 13.1.5 已移除旧的 `newProcess` 接口；UserService 是官方支持的替代。使用 root 身份启动的 Shizuku 会被 App 拒绝，不会借道获得 root。每个命令是短生命周期进程，有超时、输出上限与截断标记；App 销毁服务时解绑。
 
 真机恢复注意：Shizuku 进程被重启或手机重启后，Shizuku 不会自动恢复（无 root 时需按 Shizuku App 提供的 ADB 命令重新运行 `/data/app/.../lib/arm64/libshizuku.so`）。此时即使用户重新启动 Shizuku 服务，已经运行过的助手 App 进程可能仍持有旧 binder，表现为会话在线但 shell/文件等调用失败；需要强制停止并重新打开助手 App 后再点“启用并连接”。强制停止助手 App 也会使 ColorOS 关闭开发版无障碍服务，重新打开后需在系统设置中重新启用。UserService 进程在运行中被杀时，修复后的 App 会在下一次调用自动重新绑定，无需重启 App。Android 的强制停止状态不允许应用自行后台拉起，因此该场景只能由用户重新打开助手并手动启用，不应期待自动恢复。
@@ -323,7 +331,7 @@ Android 11+ 优先由无障碍 `takeScreenshot` 生成 PNG；原生不可用或�
 - 独立监听器的证书/私钥文件不在 DSH 状态目录里强制存放，路径由所有者配置；插件只读取并在 POSIX 上要求私钥文件权限不向 group/other 开放；证书与私钥内容不进入配置、状态接口或日志。Helper 的配对/pending 记录可选保存服务器证书 SPKI SHA-256 指纹（加密存储，非秘密）。
 - 会话票据、挑战和待批准请求只存在 Host 进程内存；DSH 重启后手机重新认证即可，无需重新配对。
 - 权限收紧、重新批准或撤销会立即清除相关挑战/票据并关闭连接。App 本机解除配对会删除 Keystore 设备密钥、清除本地记录，并同步停止进程内会话。
-- 审计日志只记录事件、ID、scope 与时间等元数据，不记录配对码、签名、票据、输入文本或屏幕内容。
+- 审计日志只记录事件、ID、scope 与时间等元数据，不记录配对码、签名、票据、输入文本、通知正文或屏幕内容。
 
 ## 部署状态
 
@@ -370,6 +378,13 @@ Android 11+ 优先由无障碍 `takeScreenshot` 生成 PNG；原生不可用或�
 - 手机端操作提示已在 KB2000（Android 14 / ColorOS）的 debug 包上验证：一次性操作 Toast
   正常显示；视频流常驻通知（`dsh_activity` 渠道、`H.264 · 1080p · 15fps · 含音频，停止后
   自动消失`）与图片流常驻通知可分别在开始/停止时添加与清除。
+- APP 模式通知推送已在 KB2000（Android 14 / ColorOS，helper 0.4.0-dev debug 包）验证：
+  撤销通知权限后 App 显示“未授予”与“授权通知权限”按钮，点击触发系统权限弹窗，允许后
+  变为“已授权”且按钮隐藏；使用隔离测试 Host 仅授予 `notify` scope 配对并完成
+  `notify.post` 推送，通知栏确认独立渠道 `dsh_agent_notifications`（「DSH 代理通知」）、
+  标题/可展开多行 BigText 正文、锁屏可见性 PRIVATE 与独立通知 tag；重载插件后在 live DSH
+  上通过 `android_notify` 工具发送成功，通知分组中显示两条 Agent 通知并可点击打开 helper
+  后自动清除。
 - APP 模式输入条与虚拟键盘链路已在 KB2000（Android 14 / ColorOS，helper 0.3.0-dev）
   通过独立监听验证：聚焦 Chrome 地址栏后 `/android/ime` 返回 `editable:true`、
   `action:2`、`confirmable:true`、`fieldId:"0x7f010f7e"`、`view:UrlBarApi26`；

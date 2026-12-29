@@ -291,6 +291,29 @@
                 android:textColor="@color/button_secondary_text"
                 android:textSize="12sp" />
 
+            <TextView
+                android:id="@+id/notification_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/remote_notification_status"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/notification_auth_button"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_button_secondary"
+                android:backgroundTint="@null"
+                android:minHeight="40dp"
+                android:text="@string/remote_notification_auth"
+                android:textAllCaps="false"
+                android:textColor="@color/button_secondary_text"
+                android:textSize="12sp" />
+
             <Button
                 android:id="@+id/files_access_button"
                 android:layout_width="match_parent"
