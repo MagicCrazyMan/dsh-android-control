@@ -15,6 +15,10 @@ export const APP_OWNER_PATHS = Object.freeze({
   revokeDevice: '/android/app/devices/revoke',
   listenerStatus: '/android/app/listener',
   listenerReload: '/android/app/listener/reload',
+  notificationRules: '/android/app/notification-rules',
+  createNotificationRule: '/android/app/notification-rules/create',
+  updateNotificationRule: '/android/app/notification-rules/update',
+  deleteNotificationRule: '/android/app/notification-rules/delete',
 })
 
 /** Native device-facing routes; their auth is implemented by the plugin. */

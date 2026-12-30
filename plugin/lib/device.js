@@ -13,6 +13,14 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Adb, discoverWireless, isWirelessSerial } from './adb.js'
 import { deviceSnapshot, evaluateCapability } from './app-capabilities.js'
+import {
+  ID_PATTERN,
+  NOTIFICATION_IMAGE_KINDS,
+  NOTIFICATIONS_CAPABILITY,
+  NOTIFICATIONS_LIST_METHOD,
+  NOTIFICATIONS_SCOPE,
+  normalizeNotificationItem,
+} from './app-notifications.js'
 import { normalizeExecutablePath, resolveExecutablePath } from './executables.js'
 import {
   NOTIFY_CAPABILITY,
@@ -320,6 +328,8 @@ export class AndroidController {
      * device plane is available. Null keeps every legacy adb-only test intact.
      */
     this.appDevices = null
+    /** Optional AppNotificationCenter attached by the Host plugin. */
+    this.appNotifications = null
     /**
      * `endpoints` maps a phone identity (`ro.serialno`) to the LAN endpoint its
      * wireless transport was last seen on, so several phones each keep their own
@@ -866,6 +876,209 @@ export class AndroidController {
       title: message.title,
       text: message.text,
     }
+  }
+
+  /** @param {string} serial @param {unknown} method */
+  #requireNotificationCapability(serial) {
+    const capability = this.appCapability(serial, NOTIFICATIONS_CAPABILITY)
+    if (!capability.available) {
+      throw new Error(`APP 模式无法读取通知：${capability.text}`)
+    }
+  }
+
+  /**
+   * Human-readable identity of a paired APP device.
+   * @param {string} serial
+   */
+  appDeviceInfo(serial) {
+    if (!this.#isAppSerial(serial)) return null
+    const device = this.appDevices?.find(this.#appId(serial))
+    if (device === undefined) return null
+    return {
+      id: device.deviceId,
+      serial: device.serial,
+      name: device.name,
+      model: device.model,
+      manufacturer: device.manufacturer,
+      androidVersion: device.androidVersion,
+      appVersion: device.appVersion,
+      online: device.online === true,
+    }
+  }
+
+  /** @param {string} serial */
+  #requireNotificationManager(serial) {
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('notification reading is only supported for paired APP devices; adb mode is not supported')
+    }
+    const center = this.appNotifications
+    if (!center) {
+      throw new Error('APP notification reading is unavailable: the paired-device plane is not active on this Host')
+    }
+    return { center, deviceId: this.#appId(serial) }
+  }
+
+  /**
+   * Read the Host's transient recent-notification buffer.
+   * @param {string} serial
+   * @param {{ packages?: string[], includeOngoing?: boolean, limit?: number }} [options]
+   */
+  appNotificationsList(serial, options = {}) {
+    this.#requireNotificationCapability(serial)
+    const { center, deviceId } = this.#requireNotificationManager(serial)
+    return {
+      ok: true,
+      source: 'buffer',
+      serial,
+      deviceInfo: this.appDeviceInfo(serial),
+      items: center.list(deviceId, options),
+    }
+  }
+
+  /**
+   * Query currently active notifications from the phone.
+   * @param {string} serial
+   * @param {{ packages?: string[], includeOngoing?: boolean, limit?: number }} [options]
+   */
+  async appNotificationsActive(serial, options = {}) {
+    this.#requireNotificationCapability(serial)
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('notification reading is only supported for paired APP devices; adb mode is not supported')
+    }
+    const params = {
+      includeOngoing: options.includeOngoing === true,
+    }
+    if (Array.isArray(options.packages) && options.packages.length > 0) {
+      params.packages = options.packages
+    }
+    let raw
+    try {
+      raw = await this.#appRequest(serial, NOTIFICATIONS_LIST_METHOD, params, {
+        scopes: [NOTIFICATIONS_SCOPE],
+        timeoutMs: 15_000,
+      })
+    } catch (error) {
+      const code = error?.code
+      if (code === 'notification-access-required') {
+        throw new Error(
+          'Notification access is not granted to the helper app. Open the DSH helper app on the phone, '
+          + 'enable notification access in system settings, and retry.',
+        )
+      }
+      if (code === 'missing-scope' || code === 'scope-denied') {
+        throw new Error(
+          'The phone did not accept the "notifications" capability. Re-pair with the helper app and enable notification reading, then retry.',
+        )
+      }
+      if (code === 'timeout') {
+        throw new Error('The phone did not answer the notification request in time. Check the helper connection and retry.')
+      }
+      throw new Error(`notification read failed: ${String(error?.message ?? error)}`)
+    }
+    if (!Array.isArray(raw?.items)) throw new Error('notification read returned an invalid result')
+    const items = []
+    for (const entry of raw.items) {
+      const item = normalizeNotificationItem(entry)
+      if (item !== null) items.push(item)
+    }
+    const limit = Number.isInteger(options.limit) ? Math.max(1, Math.min(100, options.limit)) : 20
+    return {
+      ok: true,
+      source: 'active',
+      serial,
+      deviceInfo: this.appDeviceInfo(serial),
+      items: items.slice(0, limit),
+    }
+  }
+
+  /**
+   * Fetch one bounded notification image (small icon, large icon or picture)
+   * for a notification that is still in the phone's active shade.
+   * @param {string} serial
+   * @param {{ id: string, kind: string }} options
+   */
+  async appNotificationImage(serial, options = {}) {
+    this.#requireNotificationCapability(serial)
+    if (!this.#isAppSerial(serial)) {
+      throw new Error('notification image reading is only supported for paired APP devices; adb mode is not supported')
+    }
+    const id = options.id
+    const kind = options.kind
+    if (typeof id !== 'string' || !ID_PATTERN.test(id)) throw new Error('notification id is invalid')
+    if (typeof kind !== 'string' || !NOTIFICATION_IMAGE_KINDS.includes(kind)) {
+      throw new Error('notification image kind is invalid')
+    }
+    let raw
+    try {
+      raw = await this.#appRequest(serial, 'notifications.image', { id, kind }, {
+        scopes: [NOTIFICATIONS_SCOPE],
+        timeoutMs: 15_000,
+      })
+    } catch (error) {
+      const code = error?.code
+      if (code === 'notification-access-required') {
+        throw new Error(
+          'Notification access is not granted to the helper app. Open the DSH helper app on the phone, '
+          + 'enable notification access in system settings, and retry.',
+        )
+      }
+      if (code === 'image-unavailable') {
+        throw new Error('The notification image is unavailable; the notification may have been removed or it has no such image.')
+      }
+      if (code === 'missing-scope' || code === 'scope-denied') {
+        throw new Error(
+          'The phone did not accept the "notifications" capability. Re-pair with the helper app and enable notification reading, then retry.',
+        )
+      }
+      if (code === 'timeout') {
+        throw new Error('The phone did not answer the notification image request in time. Check the helper connection and retry.')
+      }
+      throw new Error(`notification image read failed: ${String(error?.message ?? error)}`)
+    }
+    const data = raw?.binaryData
+    if (!Buffer.isBuffer(data) || data.length < 8 || data.length > 512 * 1024) {
+      throw new Error('notification image result is invalid or too large')
+    }
+    const mediaType = raw.mediaType
+    const validPng = mediaType === 'image/png'
+      && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+    const validJpeg = mediaType === 'image/jpeg' && data[0] === 0xff && data[1] === 0xd8
+    if (!validPng && !validJpeg) throw new Error('notification image media type is invalid')
+    const width = Number(raw.width)
+    const height = Number(raw.height)
+    if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+      throw new Error('notification image dimensions are invalid')
+    }
+    return {
+      id,
+      kind,
+      mediaType,
+      width,
+      height,
+      bytes: data.length,
+      data,
+    }
+  }
+
+  /** @param {string} serial */
+  appNotificationRules(serial) {
+    const { center, deviceId } = this.#requireNotificationManager(serial)
+    return center.listRules().filter(rule => rule.deviceId === deviceId)
+  }
+
+  /** @param {string} serial @param {Record<string, unknown>} input */
+  appNotificationRuleCreate(serial, input) {
+    this.#requireNotificationCapability(serial)
+    const { center, deviceId } = this.#requireNotificationManager(serial)
+    return center.createRule({ ...input, deviceId })
+  }
+
+  /** @param {string} serial @param {string} ruleId */
+  appNotificationRuleDelete(serial, ruleId) {
+    const { center, deviceId } = this.#requireNotificationManager(serial)
+    const rule = center.listRules().find(entry => entry.id === ruleId)
+    if (rule === undefined || rule.deviceId !== deviceId) return false
+    return center.deleteRule(ruleId)
   }
 
   /**

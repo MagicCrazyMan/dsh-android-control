@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AppDeviceManager } from '../plugin/lib/app-devices.js'
+import { AppNotificationCenter } from '../plugin/lib/app-notifications.js'
 import { AndroidController } from '../plugin/lib/device.js'
 import { LocationService } from '../plugin/lib/location.js'
 import { createAndroidTools } from '../plugin/lib/tools.js'
@@ -25,10 +26,10 @@ const device = {
   manufacturer: 'OnePlus',
   androidVersion: '14',
   appVersion: '0.2.0',
-  scopes: ['observe', 'input', 'location', 'notify', 'shell'],
-  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
+  scopes: ['observe', 'input', 'location', 'notify', 'notifications', 'shell'],
+  capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notifications.read', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'],
   online: true,
-  connection: { online: true, scopes: ['observe', 'input', 'location', 'notify', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
+  connection: { online: true, scopes: ['observe', 'input', 'location', 'notify', 'notifications', 'shell'], capabilities: ['apps.current', 'apps.launch', 'apps.list', 'apps.stop', 'ime.get', 'ime.set', 'input.key', 'input.key.repeat', 'input.swipe', 'input.tap', 'input.text', 'input.wake', 'location.get', 'notifications.read', 'notify.post', 'screen.mirror', 'screen.wake', 'shell.exec', 'ui.field'] },
 }
 const pairing = { listDevices: () => [device] }
 let notifyError = null
@@ -173,6 +174,24 @@ const hub = {
     if (method === 'notify.post') {
       if (notifyError !== null) throw Object.assign(new Error(`notify ${notifyError}`), { code: notifyError })
       return { ok: true, id: 'dsh-agent-test-1' }
+    }
+    if (method === 'notifications.read') {
+      return {
+        items: [{
+          id: 'notif-active-1',
+          package: 'com.example.chat',
+          appLabel: '聊天',
+          title: '张三',
+          text: '你好',
+          subText: '',
+          postedAt: 1767000000000,
+          ongoing: false,
+          clearable: true,
+          category: 'msg',
+          truncated: false,
+          contentMayBeRedacted: false,
+        }],
+      }
     }
     return {}
   },
@@ -398,6 +417,60 @@ try {
   )
   notifyError = null
 
+  const notificationCenter = new AppNotificationCenter({ stateDir: join(dir, 'notifications-test') })
+  controller.appNotifications = notificationCenter
+  const notificationItem = {
+    id: 'notif-buffer-1',
+    package: 'com.example.chat',
+    appLabel: '聊天',
+    title: '张三',
+    text: '你好',
+    subText: '',
+    postedAt: 1767000000000,
+    ongoing: false,
+    clearable: true,
+    category: 'msg',
+    truncated: false,
+    contentMayBeRedacted: false,
+  }
+  assert.equal(notificationCenter.ingest(deviceId, notificationItem), true)
+  assert.deepEqual(controller.appDeviceInfo(appSerial), {
+    id: deviceId,
+    serial: appSerial,
+    name: device.name,
+    model: device.model,
+    manufacturer: device.manufacturer,
+    androidVersion: device.androidVersion,
+    appVersion: device.appVersion,
+    online: true,
+  })
+  const buffered = await tool('android_notifications').execute({ action: 'list' }, {})
+  assert.equal(buffered.source, 'buffer')
+  assert.equal(buffered.items[0].id, 'notif-buffer-1')
+  assert.equal(buffered.deviceInfo.name, device.name)
+  assert.equal(buffered.deviceInfo.model, device.model)
+  const activeList = await tool('android_notifications').execute({
+    action: 'active', packages: ['com.example.chat'], includeOngoing: false, limit: 5,
+  }, {})
+  assert.equal(activeList.source, 'active')
+  assert.equal(activeList.items[0].title, '张三')
+  const notificationListCall = calls.find(call => call.method === 'notifications.read')
+  assert.deepEqual(notificationListCall.params, {
+    includeOngoing: false,
+    packages: ['com.example.chat'],
+  })
+  assert.deepEqual(notificationListCall.options.scopes, ['notifications'])
+  const rule = controller.appNotificationRuleCreate(appSerial, {
+    taskId: 'task-test',
+    packages: ['com.example.chat'],
+  })
+  assert.ok(rule.id.startsWith('rule-'))
+  assert.equal(controller.appNotificationRules(appSerial).length, 1)
+  assert.equal(controller.appNotificationRuleDelete(appSerial, rule.id), true)
+  assert.equal(controller.appNotificationRules(appSerial).length, 0)
+  controller.appNotifications = null
+  notificationCenter.dispose()
+
   device.capabilities = device.capabilities.filter(capability => capability !== 'notify.post')
   device.connection.capabilities = device.capabilities.slice()
   await assert.rejects(
@@ -410,7 +483,7 @@ try {
   device.connection.scopes = device.scopes.slice()
   await assert.rejects(
     () => tool('android_notify').execute({ text: 'hello' }, {}),
-    /尚未授予“通知”能力/,
+    /尚未授予“推送通知”能力/,
   )
   device.scopes = ['observe', 'input', 'location', 'notify', 'shell']
   device.connection.scopes = device.scopes.slice()

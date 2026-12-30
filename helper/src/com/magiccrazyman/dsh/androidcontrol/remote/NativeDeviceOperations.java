@@ -39,6 +39,8 @@ final class NativeDeviceOperations implements DeviceOperations {
     private final DeviceActivityNotifier notifier;
     private final LocationOperations locationOperations;
     private final NotificationOperations notificationOperations;
+    private final NotificationReadOperations notificationReadOperations;
+    private final NotificationImageOperations notificationImageOperations;
     private long lastUiTreeAt;
 
     NativeDeviceOperations(Context context, DeviceActivityNotifier notifier) {
@@ -46,6 +48,8 @@ final class NativeDeviceOperations implements DeviceOperations {
         this.notifier = notifier;
         this.locationOperations = new LocationOperations(this.context);
         this.notificationOperations = new NotificationOperations(this.context);
+        this.notificationReadOperations = new NotificationReadOperations(this.context);
+        this.notificationImageOperations = new NotificationImageOperations(this.context);
     }
 
     @Override
@@ -69,6 +73,9 @@ final class NativeDeviceOperations implements DeviceOperations {
             case "notify.post":
                 operation.requireScope("notify");
                 return notificationOperations.post(params);
+            case "notifications.read":
+                operation.requireScope("notifications");
+                return notificationReadOperations.list(params, operation);
             case "device.size":
                 operation.requireScope("observe");
                 return deviceSize();
@@ -131,13 +138,17 @@ final class NativeDeviceOperations implements DeviceOperations {
 
     @Override
     public boolean isBinaryMethod(String method) {
-        return "screen.capture".equals(method) || "files.read".equals(method);
+        return "screen.capture".equals(method) || "files.read".equals(method)
+                || "notifications.image".equals(method);
     }
 
     @Override
     public BinaryResponse handleBinary(String method, JSONObject params, OperationContext operation)
             throws Exception {
         operation.checkAlive();
+        if ("notifications.image".equals(method)) {
+            return notificationImageOperations.read(params, operation);
+        }
         if ("files.read".equals(method)) {
             return NativeFileOperations.read(params, operation);
         }

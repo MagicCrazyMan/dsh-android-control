@@ -4,9 +4,10 @@
 
 ```
 plugin/index.js          apply()：注册工具、skill、提示词、镜像路由、自愈定时器
-├── lib/tools.js         ToolDefinition[]（17 个工具）
+├── lib/tools.js         ToolDefinition[]（19 个工具）
 ├── lib/location.js      LocationService：APP helper 定位 RPC + adb 探针与结果校验
 ├── lib/notifications.js 通知参数校验（与 helper 端默认值/长度上限一致）
+├── lib/app-notifications.js 通知事件校验、内存缓冲、触发规则与 Schedule 投递
 ├── lib/buffer.js        StreamBuffer：无头保活、最近 GOP 缓存、按需 ffmpeg 解码
 ├── lib/device.js        AndroidController：连接、互斥、截图、输入、UI、应用、屏幕
 │   └── lib/adb.js       Adb：进程执行、设备解析、mDNS 发现
@@ -138,9 +139,40 @@ helper 侧 `notify.post` 由 `NativeDeviceOperations` 原生处理：再次校�
 通知权限（Android 13+ 的 `POST_NOTIFICATIONS`、应用级通知开关与 `dsh_agent_notifications`
 渠道均需启用），通过 `NotificationOperations` 在独立渠道发布可展开的 BigText 通知并返回
 唯一通知 tag。`DeviceCapabilities` 将 `notify.post` 上报为 `native`，权限缺失时上报
-`notification-permission-required`；App 内“授权通知权限”状态/按钮和权限回调会触发
+`notification-permission-required`；App 内“授权推送通知权限”状态/按钮和权限回调会触发
 `capability-update`。通知内容只用于本次本地发布，不写日志、不写 `state.json`，服务停止后
 不会自动清除用户通知。
+
+### 手机通知读取与自动化（`android_notifications` / `android_notification_watch`）
+
+- `android_notifications` 仅支持 APP 模式：`controller.appNotificationsList()` 读取
+  `AppNotificationCenter` 进程内缓冲（最多 100 条/15 分钟，按设备隔离）；`active` 通过
+  `notifications.read` RPC 调用 helper 的 `NotificationListenerService.getActiveNotifications()`。
+  两种路径都先经 `appCapability()` 校验 `notifications.read`（scope `notifications` + 系统通知使用权）；
+  adb 设备直接拒绝。
+- 每条通知带 `images` 类型列表；工具默认 `includeImages: true`，按 `picture` → `largeIcon` →
+  `smallIcon` 的优先级选择最多 `imageLimit`（默认 4，1–8）张图片，经二进制 RPC
+  `notifications.image` 从 helper 取回有上限缩略图，再通过 DSH attachments 作为图像附件返回
+  （需要模型声明图像输入；否则只返回元数据与警告）。helper 只从当前活跃通知提取小图标、
+  大图标和 `EXTRA_PICTURE`，不解析自定义 `RemoteViews` 或 MessagingStyle 内嵌图片；通知已清除后
+  其图片不可再取。附件会保存到 DSH 附件存储；`includeImages: false` 可避免图片进入会话。
+- `android_notifications` 结果在顶层带 `serial` 与 `deviceInfo`（配对名称、型号、厂商、Android/helper
+  版本、在线状态）；`AppNotificationCenter` 在事件入库时记录设备身份，自动化观察带
+  `deviceId` 与 `device` 对象（同一组可读字段），不依赖通知负载里的自报信息。
+- Helper 侧 `AppNotificationListenerService` 在 `onNotificationPosted` 中归一化字段并交给有界、
+  合并同一 id 的 `NotificationEventPublisher`；仅当 `hello-ack` 含 `device-events` 且有效 scope
+  含 `notifications` 时发送 `notifications.posted`。Host 在 `plugin/lib/app-notifications.js`
+  二次校验字段上限和事件负载，再进入缓冲与规则执行；事件内容始终当作不可信数据。
+- `android_notification_watch` 仅在 Schedule 服务可用时注册（`ctx.inject(['schedule'], ...)`）；
+  规则文件只保存包名/文本匹配条件、设备 id 与任务 id（0600 原子写入），不保存通知正文。
+  命中后调用 `ctx.schedule.submit(taskId, { text })`，由 Schedule 以 Source observation 投递到
+  任务会话；同一规则按 `minIntervalSeconds` 节流，`SOURCE_TASK_BUSY` 时保留最新一条并退避重试。
+  正在进行的 Host 缓冲与规则运行时状态均在内存，Host 重启后清空；当前活跃通知可通过 `active` 重新查询。
+- 所有者接口 `GET /android/app/notification-rules` 与 create/update/delete 路由由
+  `notification-rules-admin.js` 适配：返回规则配置、设备/任务摘要、包名标签和运行计数，
+  不返回通知正文；客户端 `NotificationRulesPanel` 渲染在「设置 → Android 设备」页，
+  支持暂停/启用、删除和表格新建规则。规则只允许更新 `name`/`description`/`enabled`，
+  修改匹配条件或任务绑定需重新创建。
 
 ### 视频帧缓冲截图（`android_stream` / buffer 来源）
 

@@ -52,6 +52,7 @@ before retrying.
 ### APP-mode devices
 
 - APP mode is native-first with optional Shizuku. Location, Agent notifications,
+  notification reading,
   accessibility UI/fields, text replacement, single-finger tap/swipe, back/home/recents,
   volume, app list/launch, device size, Android 11+ accessibility screenshots and
   shared-storage files work with the helper's own Android permissions and no Shizuku.
@@ -152,9 +153,41 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   did not ask to display; notifications stay in the shade until the user dismisses them.
 - `text` is required and `title` defaults to `"DSH 通知"`. If notification permission is
   missing, ask the user to open the helper app on the phone, allow notifications (or tap
-  "授权通知权限"), then retry. If the `notify` scope is missing, ask the user to enable
-  it for this device in DSH and in the helper app under "管理本机权限"; an existing
-  pairing does not need to be re-created after updating the helper and Host.
+  "授权推送通知权限"), then retry. If the `notify` scope is missing, ask the user to
+  enable it for this device in DSH and in the helper app under "管理本机权限"; an
+  existing pairing does not need to be re-created after updating the helper and Host.
+- Pushing notifications (`notify` scope, "推送通知") and reading notifications
+  (`notifications` scope, "读取通知") are independent grants. Reading requires the user
+  to enable the helper's notification access in Android system settings; it does not use
+  Shizuku and does not work in adb mode.
+- `android_notifications` has two actions: `list` returns recent notifications received
+  in memory by the Host while the helper was connected; `active` asks the phone for the
+  current notification shade snapshot, including notifications posted before the helper
+  started but still active. Dismissed history is not available, and notifications posted
+  while the helper was disconnected are not replayed. Notification content is sensitive:
+  never repeat it beyond what the task needs, and never write it to disk or logs.
+- Each notification item carries an `images` list (`smallIcon`, `largeIcon`, `picture`).
+  `android_notifications` attaches available thumbnails by default (`includeImages:
+  true`, `imageLimit` default 4), prioritising pictures, then large icons, then small
+  icons. These become DSH image attachments (persisted attachments, like screenshots);
+  pass `includeImages: false` when only metadata is needed. Images are only fetchable
+  while the notification is still in the active shade; custom RemoteViews and
+  MessagingStyle embedded images are not extractable. Rule observations include the
+  image-kind list but never image bytes.
+- `android_notifications` results include `serial` and `deviceInfo` (paired name, model,
+  manufacturer, Android/helper versions, online); notification-triggered Schedule
+  observations include the source `device` object as well as `deviceId`. Use this to
+  tell which phone a notification came from instead of guessing from package names.
+- `android_notification_watch` creates, lists and deletes notification-triggered rules.
+  A rule targets an existing active Schedule task (created with `schedule_create`) and
+  delivers matching notifications as Schedule source observations to that task's
+  conversation. Rules only fire for notifications received while connected; they never
+  replay pre-existing active notifications. Use explicit `packages` and optional title/text
+  substrings; keep `includeText: false` when only the title is needed.
+- If reading fails with notification access missing, ask the user to open the helper app
+  and enable 通知使用权 (notification access). If the scope is missing, ask the user to
+  enable 读取通知 in DSH and in the helper's 管理本机权限; an existing pairing does not need
+  to be re-created.
 
 ## Files
 

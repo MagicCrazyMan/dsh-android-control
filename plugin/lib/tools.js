@@ -12,6 +12,7 @@ import { lstat, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { normalizeTtlSeconds } from './buffer.js'
 import { normalizeNotificationInput } from './notifications.js'
+import { PACKAGE_PATTERN } from './app-notifications.js'
 
 const TEXT_OUTPUT = {
   schema: {},
@@ -119,6 +120,7 @@ async function workspaceDestFile(ctx, exec, input, remotePath) {
 export function createAndroidTools(ctx, controller, options) {
   const transfers = options?.transfers
   const streamBuffer = options?.streamBuffer
+  const getSchedule = options?.getSchedule
   /** @param {any} exec */
   const agentId = exec => exec?.agent?.id ?? 'default'
 
@@ -218,6 +220,321 @@ export function createAndroidTools(ctx, controller, options) {
           const result = await controller.appNotify(device.serial, input)
           exec.signal?.throwIfAborted()
           return result
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_notifications',
+      description: 'Read phone notifications in APP connection mode. Requires a paired APP device with the "notifications" scope ("读取通知") and the helper notification-access grant; adb mode is not supported. "list" returns recent notifications received in memory by this Host while connected; "active" asks the phone for notifications currently in the notification shade, including ones posted before the helper started. Dismissed history is never available.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'active'],
+            description: '"list": recent Host-buffered notifications; "active": current phone notification shade snapshot.',
+          },
+          packages: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 20,
+            description: 'Optional Android package names to include, e.g. ["com.tencent.mm"].',
+          },
+          includeOngoing: {
+            type: 'boolean',
+            description: 'Include ongoing notifications (media playback, downloads, etc.). Defaults to false.',
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 100,
+            description: 'Maximum items to return, 1-100; defaults to 20.',
+          },
+          includeImages: {
+            type: 'boolean',
+            description: 'Attach available notification pictures, large icons and small icons to the tool result as images. Defaults to true when the model accepts images; set false to return metadata only.',
+          },
+          imageLimit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 8,
+            description: 'Maximum notification images to attach, 1-8; defaults to 4. Pictures are preferred over large icons over small icons.',
+          },
+        },
+        required: ['action'],
+      },
+      timeoutMs: 30_000,
+      output: {
+        schema: {},
+        render: (_args, value) => {
+          const { attachmentRefs, ...meta } = value
+          const blocks = [{ type: 'text', text: JSON.stringify(meta, null, 2) }]
+          for (const attachment of attachmentRefs ?? []) blocks.push({ type: 'image', attachment })
+          return blocks
+        },
+      },
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        const action = args.action
+        if (action !== 'list' && action !== 'active') throw new Error('action must be "list" or "active"')
+        let packages
+        if (args.packages !== undefined) {
+          if (!Array.isArray(args.packages) || args.packages.length > 20) {
+            throw new Error('packages must be an array of at most 20 package names')
+          }
+          packages = []
+          for (const value of args.packages) {
+            if (typeof value !== 'string' || !PACKAGE_PATTERN.test(value)) {
+              throw new Error('packages must contain valid Android package names')
+            }
+            if (!packages.includes(value)) packages.push(value)
+          }
+        }
+        let limit = 20
+        if (args.limit !== undefined) {
+          if (!Number.isInteger(args.limit) || args.limit < 1 || args.limit > 100) {
+            throw new Error('limit must be an integer from 1 to 100')
+          }
+          limit = args.limit
+        }
+        let imageLimit = 4
+        if (args.imageLimit !== undefined) {
+          if (!Number.isInteger(args.imageLimit) || args.imageLimit < 1 || args.imageLimit > 8) {
+            throw new Error('imageLimit must be an integer from 1 to 8')
+          }
+          imageLimit = args.imageLimit
+        }
+        const includeImages = args.includeImages !== false
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          if (device.transport !== 'app') {
+            throw new Error('android_notifications is only supported for paired APP devices; adb mode is not supported')
+          }
+          const input = {
+            ...(packages === undefined ? {} : { packages }),
+            includeOngoing: args.includeOngoing === true,
+            limit,
+          }
+          const result = action === 'active'
+            ? await controller.appNotificationsActive(device.serial, input)
+            : controller.appNotificationsList(device.serial, input)
+          exec.signal?.throwIfAborted()
+          const imageMeta = []
+          const imageErrors = []
+          const attachmentRefs = []
+          let imageWarning = null
+          if (includeImages) {
+            const candidates = []
+            for (const kind of ['picture', 'largeIcon', 'smallIcon']) {
+              for (const item of result.items ?? []) {
+                if (Array.isArray(item.images) && item.images.includes(kind)) {
+                  candidates.push({ item, kind })
+                }
+              }
+            }
+            if (candidates.length > imageLimit) {
+              imageWarning = `Only the first ${imageLimit} of ${candidates.length} available notification images are attached.`
+            }
+            const selected = candidates.slice(0, imageLimit)
+            if (selected.length > 0) {
+              const attachments = ctx.get?.('attachments')
+              if (!attachments || typeof attachments.saveImages !== 'function') {
+                imageWarning = 'The attachments service is unavailable; notification images were not attached.'
+              } else {
+                let visionSupported = true
+                const llm = ctx.get?.('llm')
+                const routed = exec.agent?.session?.requestHeader?.()?.config
+                const provider = routed?.provider ?? exec.agent?.options?.provider
+                const model = routed?.model ?? exec.agent?.options?.model
+                if (llm && provider !== undefined && model !== undefined) {
+                  try {
+                    const info = await llm.resolveModelInfo(provider, model, exec.signal)
+                    visionSupported = info.inputModalities?.includes('image') === true
+                  } catch {
+                    visionSupported = true
+                  }
+                }
+                if (!visionSupported) {
+                  imageWarning = 'The selected model does not declare image input, so notification images were not attached.'
+                } else {
+                  const fetched = []
+                  for (const { item, kind } of selected) {
+                    exec.signal?.throwIfAborted()
+                    try {
+                      const image = await controller.appNotificationImage(device.serial, { id: item.id, kind })
+                      fetched.push({ item, image })
+                    } catch (error) {
+                      imageErrors.push({
+                        notificationId: item.id,
+                        kind,
+                        error: String(error?.message ?? error).slice(0, 200),
+                      })
+                    }
+                  }
+                  if (fetched.length > 0) {
+                    try {
+                      const refs = await attachments.saveImages(fetched.map(entry => ({
+                        data: entry.image.data,
+                        mediaType: entry.image.mediaType,
+                      })))
+                      for (let index = 0; index < fetched.length; index += 1) {
+                        const ref = refs[index]
+                        if (!ref) continue
+                        attachmentRefs.push(ref)
+                        imageMeta.push({
+                          notificationId: fetched[index].item.id,
+                          kind: fetched[index].image.kind,
+                          mediaType: fetched[index].image.mediaType,
+                          width: fetched[index].image.width,
+                          height: fetched[index].image.height,
+                          bytes: fetched[index].image.bytes,
+                        })
+                      }
+                    } catch (error) {
+                      imageWarning = `Notification image attachment failed: ${String(error?.message ?? error).slice(0, 200)}`
+                    }
+                  }
+                }
+              }
+            }
+          }
+          return {
+            ...result,
+            device: device.serial,
+            images: imageMeta,
+            ...(imageErrors.length > 0 ? { imageErrors } : {}),
+            ...(imageWarning !== null ? { imageWarning } : {}),
+            attachmentRefs,
+          }
+        })
+      },
+    }),
+
+    tool({
+      name: 'android_notification_watch',
+      description: 'Manage notification-triggered automation rules. A matching phone notification is delivered as an observation to an existing active Schedule task created with schedule_create. Requires a paired APP device with the "notifications" scope ("读取通知"), helper notification-access, and the DSH Schedule service. Only notifications received while the helper is connected trigger rules; pre-existing active notifications are never replayed. Use actions create, list, or delete.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['create', 'list', 'delete'],
+            description: 'create a rule, list rules, or delete a rule.',
+          },
+          taskId: {
+            type: 'string',
+            description: 'create: id of an existing active Schedule task (from schedule_create) to receive matching notifications.',
+          },
+          name: {
+            type: 'string',
+            description: 'create: optional short human-readable rule name shown in the device settings page (max 100 characters).',
+          },
+          description: {
+            type: 'string',
+            description: 'create: optional description of what this rule is for, shown in the settings page (max 500 characters).',
+          },
+          packages: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 20,
+            description: 'create: non-empty allowlist of Android package names to match.',
+          },
+          titleContains: {
+            type: 'string',
+            description: 'create: optional case-insensitive title substring.',
+          },
+          textContains: {
+            type: 'string',
+            description: 'create: optional case-insensitive body substring.',
+          },
+          includeOngoing: {
+            type: 'boolean',
+            description: 'create: include ongoing notifications. Defaults to false.',
+          },
+          includeText: {
+            type: 'boolean',
+            description: 'create: include notification body text in the observation. Defaults to true.',
+          },
+          minIntervalSeconds: {
+            type: 'integer',
+            minimum: 5,
+            maximum: 3600,
+            description: 'create: minimum seconds between deliveries for this rule; 5-3600, default 30.',
+          },
+          ruleId: {
+            type: 'string',
+            description: 'delete: rule id returned by list or create.',
+          },
+        },
+        required: ['action'],
+      },
+      timeoutMs: 30_000,
+      async execute(args, exec) {
+        exec.signal?.throwIfAborted()
+        const action = args.action
+        if (action !== 'create' && action !== 'list' && action !== 'delete') {
+          throw new Error('action must be "create", "list", or "delete"')
+        }
+        return controller.exclusive(async () => {
+          const device = await controller.resolve()
+          if (device.transport !== 'app') {
+            throw new Error('android_notification_watch is only supported for paired APP devices; adb mode is not supported')
+          }
+          if (action === 'list') {
+            return {
+              ok: true,
+              serial: device.serial,
+              deviceInfo: controller.appDeviceInfo?.(device.serial) ?? null,
+              rules: controller.appNotificationRules(device.serial),
+            }
+          }
+          if (action === 'delete') {
+            if (typeof args.ruleId !== 'string' || args.ruleId.trim() === '') {
+              throw new Error('ruleId is required to delete a notification rule')
+            }
+            const removed = controller.appNotificationRuleDelete(device.serial, args.ruleId.trim())
+            if (!removed) throw new Error('notification rule not found for the selected APP device')
+            return {
+              ok: true,
+              serial: device.serial,
+              deviceInfo: controller.appDeviceInfo?.(device.serial) ?? null,
+              deleted: true,
+              ruleId: args.ruleId.trim(),
+            }
+          }
+          const schedule = typeof getSchedule === 'function' ? getSchedule() : null
+          if (!schedule) {
+            throw new Error('Schedule service is unavailable; cannot create notification-triggered automation rules')
+          }
+          if (typeof args.taskId !== 'string' || args.taskId.trim() === '') {
+            throw new Error('taskId is required to create a notification rule')
+          }
+          const taskId = args.taskId.trim()
+          const task = await schedule.view({ id: taskId })
+          if (task?.code === 'schedule_not_found') throw new Error(`Schedule task not found: ${taskId}`)
+          if (task?.status !== 'active') {
+            throw new Error('Notification rules can only target an active Schedule task')
+          }
+          const rule = controller.appNotificationRuleCreate(device.serial, {
+            taskId,
+            packages: args.packages,
+            titleContains: args.titleContains,
+            textContains: args.textContains,
+            includeOngoing: args.includeOngoing,
+            includeText: args.includeText,
+            minIntervalSeconds: args.minIntervalSeconds,
+            ...(args.name === undefined ? {} : { name: args.name }),
+            ...(args.description === undefined ? {} : { description: args.description }),
+          })
+          return {
+            ok: true,
+            serial: device.serial,
+            deviceInfo: controller.appDeviceInfo?.(device.serial) ?? null,
+            rule,
+          }
         })
       },
     }),

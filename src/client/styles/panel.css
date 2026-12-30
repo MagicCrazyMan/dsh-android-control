@@ -269,6 +269,54 @@
 }
 .dsh-ac-chip.is-danger { border-color: color-mix(in srgb, var(--ac-danger) 40%, transparent); color: var(--ac-danger); }
 .dsh-ac-pair-footer { padding-top: 4px; }
+.dsh-ac-rule-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--ac-font-small);
+  color: var(--ac-text-secondary);
+  overflow-wrap: anywhere;
+}
+.dsh-ac-rule-summary .dsh-ac-field-label { margin-bottom: 0; }
+.dsh-ac-rule-details { margin-top: 2px; }
+.dsh-ac-rule-details summary {
+  cursor: pointer;
+  color: var(--ac-text-tertiary);
+  font-size: var(--ac-font-caption);
+  overflow-wrap: anywhere;
+}
+.dsh-ac-rule-pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ac-border);
+  border-radius: var(--ac-radius-xs);
+  background: var(--ac-surface);
+  color: var(--ac-text-secondary);
+  font: inherit;
+  font-size: var(--ac-font-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+}
+.dsh-ac-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px 12px;
+}
+.dsh-ac-form-wide { grid-column: 1 / -1; }
+.dsh-ac-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+  font-size: var(--ac-font-small);
+  color: var(--ac-text-secondary);
+}
+.dsh-ac-check-row label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.dsh-ac-check-row input { accent-color: var(--ac-accent); }
 @media (max-width: 620px) {
   .dsh-ac-device-edit { grid-template-columns: 1fr; }
   .dsh-ac-pair-code { font-size: 20px; }

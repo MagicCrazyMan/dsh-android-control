@@ -63,7 +63,7 @@ const helperSource = readFileSync(
   'utf8',
 )
 const emitted = new Set(
-  [...helperSource.matchAll(/"(?:location|notify|ui|apps|device|ime|input|screen|shell|scrcpy|files|clipboard)\.[A-Za-z0-9.]+"/g)]
+  [...helperSource.matchAll(/"(?:location|notify|notifications|ui|apps|device|ime|input|screen|shell|scrcpy|files|clipboard)\.[A-Za-z0-9.]+"/g)]
     .map(match => match[0].slice(1, -1)),
 )
 for (const name of emitted) {
@@ -94,7 +94,7 @@ assert.equal(noInput.available, false)
 assert.match(noInput.text, /尚未授予“控制”能力/)
 const noNotify = evaluateCapability(observeOnly, 'notify.post')
 assert.equal(noNotify.available, false)
-assert.match(noNotify.text, /尚未授予“通知”能力/)
+assert.match(noNotify.text, /尚未授予“推送通知”能力/)
 
 // Native notification availability explains the Android notification permission.
 const notifyDenied = evaluateCapability(deviceSnapshot(appDevice({

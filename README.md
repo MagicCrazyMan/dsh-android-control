@@ -3,10 +3,10 @@
 用 **adb（USB / Wi-Fi）** 让 DeepSeek Harness 远程控制一台真实安卓手机，并在 Web UI 里提供实时画面面板。
 
 - 无需 root，手机上不常驻任何 agent 进程
-- APP 模式原生优先、Shizuku 可选：定位、通知推送、无障碍观察/文本/手势、应用、原生截图和共享存储文件等不需要 Shizuku；Shizuku 仅作为视频/音频、剪贴板同步、键盘输入、电源控制、其他文件路径和 shell 的可选后端
-- 17 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
+- APP 模式原生优先、Shizuku 可选：定位、通知推送与读取、无障碍观察/文本/手势、应用、原生截图和共享存储文件等不需要 Shizuku；Shizuku 仅作为视频/音频、剪贴板同步、键盘输入、电源控制、其他文件路径和 shell 的可选后端
+- 19 个 `android_*` 工具 + 内置 `android-control` 与 `android-location` skill
 - 设备定位：APP 模式通过 helper App 的系统定位权限读取（独立 `location` scope，不需要 `shell`/Shizuku）；adb 模式由随包探针读取，避免 ColorOS `dumpsys location` 坐标脱敏
-- 手机通知：APP 模式新增 `android_notify` 与独立 `notify` scope（默认不启用），使用 helper App 的系统通知权限推送通知，不需要 Shizuku/shell
+- 手机通知：APP 模式用独立 `notify` scope（“推送通知”）配合 `android_notify` 推送；用独立 `notifications` scope（“读取通知”）配合 `android_notifications` 读取活跃/实时通知，并通过 `android_notification_watch` 将匹配通知投递到 Schedule 自动化任务。两者互不影响，都不需要 Shizuku/shell
 - 手动配对一次后自动重连：USB 优先、Wi-Fi 兜底；每台手机按 `ro.serialno` 各自记住
   无线端点，adb server 或电脑重启后自动恢复，多台手机同时在线也可以
 - 右下角悬浮面板：视频流（H.264/H.265，30–60 fps，WebCodecs 解码，可选同步声音）与图片流（MJPEG）、触摸/鼠标（实验性）回控输入模式、点击/拖动/滚轮/触屏多点触控回控、客户端截图与录制
@@ -32,7 +32,8 @@ plugin/                 可安装的 DSH bundle（profile 以符号链接指向�
   cordis.patch.yml      bundle 入口
   lib/adb.js            adb 进程、设备解析、avahi/原生 mDNS
   lib/device.js         连接管理 + 截图/输入/UI/应用/屏幕原语
-  lib/tools.js          17 个模型工具的 schema 与实现
+  lib/tools.js          19 个模型工具的 schema 与实现
+  lib/app-notifications.js 通知事件校验、内存缓冲与触发规则
   lib/location.js       设备定位：APP helper 定位 RPC 与 adb 定位探针
   lib/notifications.js  手机通知参数校验（与 helper 端默认值/长度上限一致）
   lib/files.js          文件传输引擎：路径限制、按设备排队、原子推拉
@@ -139,7 +140,7 @@ plugin_manager action=set_plugin target=include:android-control enabled=true
 1. **字段读取助手**：通过无障碍服务读取当前焦点输入框，不占用 UiAutomation，可与 GKD 等
    常驻自动化工具共存；未安装/未启用时 Host 自动回退到 `uiautomator dump`。
 2. **配对式 APP 远程连接**：通过一次性邀请与 DSH 所有者配对，由手机主动连接受信任的 DSH
-   服务，无需 adb 即可使用观察、控制、文件、定位、通知推送等已授权能力，并支持图片流（原生截图）以及
+   服务，无需 adb 即可使用观察、控制、文件、定位、通知推送与读取等已授权能力，并支持图片流（原生截图）以及
    需要 Shizuku 的 H.264/H.265 视频、Opus 音频与回控。原生能力（无障碍、定位、通知、原生截图、
    共享存储文件等）不要求 Shizuku；Shizuku 授权只解锁 scope 内的增强功能。配对、scope 与协议细节见
    [docs/app-connection.md](docs/app-connection.md)，构建/发布说明见
@@ -192,19 +193,20 @@ adb install -r path/to/dsh-android-control-helper.apk
    **DSH 字段读取服务**，回到 App 确认显示“已开启并连接”。字段读取由 Host 通过
    `adb forward` 自动配置本地 token，不需要 APP 配对。
 2. 使用 APP 远程连接时，还需要：
-   - 按需开启无障碍服务、允许通知、定位权限和“所有文件访问”权限，并在「电池优化设置」中将 App 设为不优化、允许后台运行（ColorOS 等系统可能冻结后台进程，导致常驻连接断开）；
+   - 按需开启无障碍服务、允许通知、定位权限和“所有文件访问”权限；需要使用「读取通知」时，在系统设置中为本 App 开启「通知使用权」；并在「电池优化设置」中将 App 设为不优化、允许后台运行（ColorOS 等系统可能冻结后台进程，导致常驻连接断开）；
    - **可选**：需要 scrcpy 视频/音频、剪贴板同步、键盘输入、ADBKeyboard、强制停止、电源/亮度控制、非共享存储文件或 shell 时，通过 ADB 或无线调试启动 Shizuku（使用 ADB shell 身份，不支持 root），在 App 中点击「授权 Shizuku」并允许；不授权 Shizuku 不影响原生能力；
    - 在 DSH 的「设置 → Android 设备」创建一次性邀请，获得 HTTPS 根地址和 12 位配对码；
    - 在 App 的「APP 远程连接」中填写地址与配对码。如果 DSH 使用自签证书的**独立 HTTPS 设备监听**（无公网域名或桌面端），地址改为设置页显示的监听地址，并在“服务器证书公钥指纹（可选）”中填写 DSH 设置页显示的 **SPKI SHA-256** 指纹；
    - 提交前确认对话框会显示 TLS 证书指纹、证书公钥指纹和 DSH 主机公钥指纹；核对并勾选确认后再提交；
-   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / 定位 / 通知 / Shell，
+   - 由 DSH 所有者批准后，在本机勾选愿意接受的能力 scope（观察 / 控制 / 文件 / 定位 / 推送通知 / 读取通知 / Shell，
      只能小于等于 DSH 批准的范围），再点「启用并启动常驻服务」。DSH 面板会自动禁用当前不可用的功能并在悬停提示中说明原因（例如需要开启无障碍服务或授权 Shizuku）。
 3. 连接成功后可在 App 内暂停或解除配对；不再使用某个设备时，也应在 DSH 中撤销该设备记录。
    配对码只在配对时使用，App 的地址输入框首次为空，不会预填或硬编码任何 DSH 服务地址。
 4. scope 是授权上限：**观察**（截图、实时画面、应用列表、前台与无障碍界面树）、**控制**
    （点击、滑动、按键、文本、唤醒、应用启动/停止、屏幕控制）、**文件**（允许根目录内
-   浏览、上传、下载）、**定位**（使用 App 系统定位权限）、**通知**（APP 模式下允许
-   Agent 向手机通知栏推送消息，需允许系统通知权限）、**Shell**（以 Shizuku shell
+   浏览、上传、下载）、**定位**（使用 App 系统定位权限）、**推送通知**（APP 模式下允许
+   Agent 向手机通知栏推送消息，需允许系统通知权限）、**读取通知**（读取当前活跃通知与
+   连接期间的新通知，需在系统设置开启 helper 的通知使用权；与推送通知相互独立）、**Shell**（以 Shizuku shell
    身份执行命令，风险最高）。Shizuku 授权是手机本地的可选后端权限，只在已批准的 scope
    内解锁需要它的功能，不会扩大 scope；实际可用性由手机当前权限/服务状态决定。只授予你信任的能力；不需要 Shell 时不要勾选。
 
@@ -226,10 +228,11 @@ adb install -r path/to/dsh-android-control-helper.apk
   不要粘贴到配置、聊天或日志，不要提交到仓库。只把监听绑定到局域网、Tailscale 或 VPN
   等可信地址并配置主机防火墙；直接暴露到公网会失去反向代理的边缘防护并增加 DoS 风险。
 - 仅在确实需要时授予 `files`、`shell` 等高权限能力；不要因为对方要求就勾选额外 scope。
-- 仅在需要 Agent 向你推送通知时授予 `notify` scope；推送的通知内容会出现在手机通知栏
+- 仅在需要 Agent 向你推送通知时授予 `notify` scope（推送通知）；推送的通知内容会出现在手机通知栏
   及锁屏通知中，请避免让不可信的 DSH 发送敏感内容。
+- 仅在需要 Agent 读取通知时授予 `notifications` scope（读取通知）；它能让 DSH 看到其他 App 的通知内容（包括当前通知栏和连接期间的新通知），仅在信任的 Host 上启用，并考虑关闭规则的正文匹配或正文投递。
 - 只安装来自 npm 插件包或本项目 GitHub Release 的 APK；不要在安装来源不明时授予 Shizuku、
-  无障碍或通知权限。正式 APK 包名为 `com.magiccrazyman.dsh.androidcontrol`，签名和版本可通过
+  无障碍、推送通知权限或通知使用权。正式 APK 包名为 `com.magiccrazyman.dsh.androidcontrol`，签名和版本可通过
   `helper-manifest.json` 与发布校验文件核对。
 - App 不请求 root；Shizuku 使用 ADB shell 身份（UID 2000）仍拥有较高权限，授予 shell
   能力意味着受信任的 DSH 可以以该身份执行命令。配对私钥保存在 Android Keystore 中，
@@ -245,7 +248,9 @@ adb install -r path/to/dsh-android-control-helper.apk
 |---|---|
 | `android_status` | 连接方式、机型/系统、分辨率、前台应用、屏幕/锁屏/电池状态 |
 | `android_location` | 手机物理位置（WGS84 经纬度、精度、年龄、provider）；默认返回缓存，无缓存或 `fresh: true` 时尝试新定位 |
-| `android_notify` | APP 模式向手机通知栏推送标题与正文（`text` 必填、`title` 可选）；需要 `notify` scope 与通知权限 |
+| `android_notify` | APP 模式向手机通知栏推送标题与正文（`text` 必填、`title` 可选）；需要 `notify` scope（推送通知）与推送通知权限 |
+| `android_notifications` | 读取通知：`list` 返回 Host 内存中的最近通知，`active` 查询手机当前通知栏快照；可按需把通知图标/图片作为图像附件返回；需要 `notifications` scope 与系统通知使用权 |
+| `android_notification_watch` | 创建/列出/删除通知触发规则，把匹配通知投递到已有 Schedule 任务；需要 `notifications` scope、通知使用权与 Schedule 服务 |
 | `android_connect` | 列出 USB / 记忆的无线端点 / mDNS 端点；强制无线重连（只认真正起来的无线传输） |
 | `android_stream` | 启动/停止/查看无头视频流帧缓冲；供重复或低延迟截图复用 |
 | `android_screenshot` | 截图并以图像块交给视觉模型；有活跃视频缓冲时默认走缓冲，否则用 adb 并返回前台/锁屏/安全窗口元数据 |
@@ -282,8 +287,30 @@ adb install -r path/to/dsh-android-control-helper.apk
 
 `android_notify` 在 APP 连接模式下向手机通知栏推送一条通知。`text` 必填（非空，最多 2000 字符），`title` 可选（默认 `DSH 通知`，最多 120 字符）；通知使用独立渠道「DSH 代理通知」，支持展开长正文，点击打开 helper App，用户可在通知栏手动清除。通知正文不写入插件日志或 `state.json`。
 
-- **APP 模式**：需要 DSH 所有者授予 `notify` scope、手机本机接受「通知」，并在 helper App 中允许系统通知权限（Android 13+ 为 `POST_NOTIFICATIONS`；App 内提供「授权通知权限」状态与按钮，应用或渠道通知被关闭时也会提示）。`notify.post` 由 helper 原生通知实现，不经过 Shizuku，也不需要 `shell` scope。既有配对升级 helper/Host 后，可在两边权限设置中补授 `notify`，无需重新配对；旧版 helper 需先升级。未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
+- **APP 模式**：需要 DSH 所有者授予 `notify` scope（“推送通知”）、手机本机接受「推送通知」，并在 helper App 中允许系统通知权限（Android 13+ 为 `POST_NOTIFICATIONS`；App 内提供「推送通知权限」状态与按钮，应用或渠道通知被关闭时也会提示）。`notify.post` 由 helper 原生通知实现，不经过 Shizuku，也不需要 `shell` scope。既有配对升级 helper/Host 后，可在两边权限设置中补授 `notify`，无需重新配对；旧版 helper 需先升级。未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
 - **adb 模式**：不支持 `android_notify`，会返回明确错误。
+
+### 读取通知与通知触发自动化
+
+`android_notifications` 读取其他 App 的通知，使用独立于推送的 `notifications` scope（“读取通知”）和 helper 的 Android 通知使用权：
+
+- **授权**：在 helper 内点击「打开通知使用权设置」，在系统设置中为「DSH 通知读取服务」开启通知使用权；配对新邀请时勾选「读取通知」。只能由用户手动开启，无法由 App 自行授予。
+- **active**：向手机查询当前通知栏快照，包含开启监听前已存在且仍在通知栏的通知；已被清除、撤回或重启后消失的历史通知无法获取。
+- **list**：返回 Host 内存中最近收到的通知（最多 100 条/15 分钟，不落盘）；断线期间的通知不补发。
+- **来源设备**：工具结果带 `serial`（`app:<deviceId>`）与 `deviceInfo`（配对名称、型号、厂商、Android 版本、helper 版本、在线状态）；自动化观察的 `device` 字段包含对应的设备 id/名称/型号/厂商/系统与 helper 版本，因此 DSH 可以区分是哪个设备传来的通知。
+- 图标与图片：通知会带 `images` 字段列出可用类型（`smallIcon` / `largeIcon` / `picture`）。默认 `includeImages: true` 会把通知图片、大图标、小图标按优先级缩成有界缩略图并作为图像附件返回给模型（`imageLimit` 默认 4，范围 1–8；小图标仅在前两类不足时补充）；设为 `false` 可只返回元数据。图片只在通知仍处于当前通知栏时可取；模型不接受图像或附件服务不可用时只返回元数据与警告。**附件会保存到 DSH 的附件存储并进入会话**，与截图附件行为一致。自定义 `RemoteViews` 内的图片、MessagingStyle 消息中的内嵌图片等未通过标准 extras 暴露的内容仍无法提取。
+- 通知内容只通过已认证的设备通道传输，默认只在 Host 内存和投递到自动化会话时出现；不写日志、`state.json` 或规则文件。Android 15 起系统可能隐藏疑似 OTP 的正文并标记 `contentMayBeRedacted`；使用自定义 `RemoteViews` 的通知可能没有可读标题/正文。
+
+`android_notification_watch` 用规则把匹配通知投递到已有 Schedule 任务：
+
+1. 先用 `schedule_create` 创建任务，写好收到通知后要执行的提示词并取得任务 id。
+2. 调用 `android_notification_watch action=create`，指定 `taskId`、`packages`（必填 allowlist，最多 20 个包名）以及可选 `titleContains`/`textContains`、`includeOngoing`、`includeText`、`minIntervalSeconds`。
+3. 匹配通知会作为 Schedule source 观察数据投递到目标任务会话；任务提示词保持不变。观察数据包含 `device` 来源设备信息与 `images` 类型列表，但不包含图片二进制；需要看图时可在会话中调用 `android_notifications`。规则只保存匹配条件和任务 id，不保存通知正文。
+4. 规则只响应 helper 连接期间的新事件，连接/重连时不会重放已有活跃通知；使用 `action=list` 查看状态、`action=delete` 删除规则。
+
+在「设置 → Android 设备」页面的「4. 通知规则」可以看到每条规则的名称/说明、来源设备、匹配条件、目标自动化任务及其提示词、上次匹配/投递状态与累计投递次数，并可暂停/启用、删除或新建规则（选择已授予「读取通知」的设备与启用中的 Schedule 任务，填写包名、关键词、是否投递正文和最短间隔）。规则配置保存在 `${DSH_HOME}/android-control/app-notification-rules.json`，只含匹配条件和任务绑定，不保存通知正文。
+
+旧版 helper 或旧配对需要升级 helper APK 并重新配对（包含 `notifications`）；读取与推送 scope 相互独立。
 
 ## 实时画面面板
 
@@ -556,7 +583,7 @@ Web UI 右下角的悬浮按钮（图标即仓库中的 `plugin/icon.webp`）打
 
 - 观察 → 行动 → 复验循环，禁止盲点连击
 - 设备定位（`android-location` skill）：缓存/fresh 取舍、权限与关闭定位处理、WGS84 与隐私边界
-- 手机通知（`android_notify`）：仅 APP 模式、需要 `notify` scope 与通知权限、按需发送且不滥发
+- 手机通知（`android_notify` / `android_notifications` / `android_notification_watch`）：仅 APP 模式；推送使用 `notify`，读取与自动化使用 `notifications`，两者相互独立；按需使用，不把通知正文持久化到日志或状态文件
 - 截图坐标、元素 id、物理像素三种坐标的取舍
 - UI 树与视觉的适用场景
 - 中文输入与 ADBKeyboard 的行为
@@ -734,7 +761,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
   录制不受保证（隐藏会自动收尾）；长录制受浏览器 Blob 内存上限约束，不做分段落盘、
   暂停/续录，也不支持图片流模式录制。
 - **定位仅按需查询**：APP 模式需要更新后的 helper APK、DSH 与本机两边接受 `location` scope 以及手机定位权限（精确或粗略；已有配对可在权限设置中直接补授，无需重新配对）；adb 模式需要系统定位开启且 `app_process` 可用。室内 fresh 定位可能超时，不支持逆地理编码、后台连续定位或坐标落盘日志。
-- **通知仅支持 APP 模式**：需要更新后的 helper APK、包含 `notify` 的配对以及手机通知权限；旧 helper、未授权 scope 或未允许通知时明确报错，不回退 adb 或 Shizuku。通知会保留在通知栏直到用户清除，不支持定时发送、撤回/列出历史通知或自定义图标/按钮。
+- **通知仅支持 APP 模式**：推送需要更新后的 helper APK、DSH 与本机两边接受 `notify` 以及手机通知权限；读取需要两边接受 `notifications` 和系统通知使用权（已有配对升级后可补授，无需重新配对）；旧 helper、未授权 scope/权限时明确报错，不回退 adb 或 Shizuku。推送的通知会保留在通知栏直到用户清除，不支持定时发送、撤回或自定义图标/按钮。读取只能获取当前活跃通知和连接期间的新事件，无法读取已清除的历史通知或断线期间的通知。
 - **文件传输仅支持普通文件**：不支持上传/下载整个目录、断点续传、删除、重命名或新建
   目录；目标父目录必须已存在。只能访问 shell 用户可读写的 `fileRoots`，不支持
   `/data/data`、SAF `content://` URI 或云盘；符号链接不可传输。Agent 工具的本机路径
@@ -762,7 +789,8 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 定位失败 / 无结果 | 先确认手机系统定位开启；APP 模式检查 `location` scope、helper App 的“授权定位权限”和旧版 helper/配对升级；adb 模式检查当前设备与 `app_process` 可用 |
-| 通知推送失败 | 仅 APP 模式支持：确认选中了已配对的 APP 设备、DSH 与本机均授予 `notify` scope（已有配对可在两边权限设置中补授），并在 helper App 中允许通知（点“授权通知权限”或系统设置）；旧版 helper 需升级 |
+| 通知推送失败 | 仅 APP 模式支持：确认选中了已配对的 APP 设备、DSH 与本机均授予 `notify` scope（已有配对可在两边权限设置中补授），并在 helper App 中允许通知（点“授权推送通知权限”或系统设置）；旧版 helper 需升级 |
+| 通知读取失败 | 仅 APP 模式支持：确认选中已配对 APP 设备并授予 `notifications` scope，在 helper 中开启系统通知使用权并在「管理本机权限」中勾选「读取通知」；旧 helper 需升级 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
 | 视频流失败（画面提示「视频流失败」，不会自动切换图片流） | 检查 `android_shell` 里能否运行 `app_process`，或点「刷新」重试、手动切换到「图片流」使用 MJPEG |
 | 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
@@ -779,7 +807,9 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 
 - 工具以手机 shell 用户身份执行，具备安装/卸载应用、修改设置的能力；`android_shell` 默认开启，可配置关闭。
 - 设备定位属于敏感数据：APP 模式需显式授予 `location` scope 与系统定位权限；位置只返回给当前模型调用，不写入插件日志或 `state.json`，也不做后台轮询。
-- 手机通知仅在 APP 模式显式授予 `notify` scope 并可发送；通知正文只经已认证的设备通道传给手机，不写入插件日志或 `state.json`，但会留在手机通知栏/锁屏通知中直到用户清除。
+- 手机通知推送仅在 APP 模式显式授予 `notify` scope 并可发送；通知正文只经已认证的设备通道传给手机，不写入插件日志或 `state.json`，但会留在手机通知栏/锁屏通知中直到用户清除。
+- 手机通知读取需要独立的 `notifications` scope 和系统通知使用权；当前活跃通知与连接期间的新通知只经已认证设备通道传给 Host，Host 仅保存在进程内存，不写日志、`state.json` 或规则文件。自动化规则命中后，通知内容会随观察消息进入目标会话历史；规则保存时只保存包名/文本匹配条件和任务 id。通知读取能力可读到其他 App 的通知内容，请仅在信任的 DSH Host 和明确授权下使用。
+- 调用 `android_notifications` 并请求图片时，提取出的通知图标/图片会作为图像附件保存到 DSH 会话附件存储并进入模型上下文（与截图附件相同）；不需要图片时传 `includeImages: false`，或调低 `imageLimit`。
 - skill 中已写明：支付、发消息、删除数据、卸载应用、关闭开发者选项等操作必须先向用户确认。
 - 无线调试密钥保存在 `~/.android`，与人工 `adb` 共用；不要分享该目录。
 - 面板与镜像路由复用 DSH 的会话 Cookie 与 Host/Origin fence（由 web carrier 在投递 handler

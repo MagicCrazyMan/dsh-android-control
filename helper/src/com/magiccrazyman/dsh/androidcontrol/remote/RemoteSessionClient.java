@@ -103,6 +103,29 @@ public final class RemoteSessionClient {
         if (attempt != null) attempt.publishCapabilityUpdate();
     }
 
+    /** Whether any live session can receive notification events. */
+    public static boolean hasNotificationEventReceiver() {
+        for (RemoteSessionClient client : ACTIVE_CLIENTS) {
+            Attempt attempt;
+            synchronized (client.attemptLock) {
+                attempt = client.current;
+            }
+            if (attempt != null && attempt.canSendNotificationEvent()) return true;
+        }
+        return false;
+    }
+
+    /** Broadcast one scoped notification event to every eligible session. */
+    public static void broadcastNotificationEvent(String name, JSONObject data) {
+        for (RemoteSessionClient client : ACTIVE_CLIENTS) {
+            Attempt attempt;
+            synchronized (client.attemptLock) {
+                attempt = client.current;
+            }
+            if (attempt != null) attempt.sendNotificationEvent(name, data);
+        }
+    }
+
     public void start() {
         if (!running.compareAndSet(false, true)) return;
         ACTIVE_CLIENTS.add(this);
@@ -349,6 +372,7 @@ public final class RemoteSessionClient {
         volatile String failureMessage;
         volatile List<String> effectiveScopes = Collections.emptyList();
         volatile boolean capabilityUpdatesEnabled;
+        volatile boolean deviceEventsEnabled;
         volatile int closeCode = 0;
         int nextStreamId = 0;
         final Map<Integer, DeviceStream> deviceStreams = new ConcurrentHashMap<>();
@@ -408,6 +432,24 @@ public final class RemoteSessionClient {
                 if (currentSocket != null) currentSocket.send(message.toString());
             } catch (Exception ignored) {
                 // A failed write is followed by onFailure/onClosed.
+            }
+        }
+
+        boolean canSendNotificationEvent() {
+            return helloAcked && deviceEventsEnabled && !closed
+                    && effectiveScopes.contains("notifications");
+        }
+
+        void sendNotificationEvent(String name, JSONObject data) {
+            if (!canSendNotificationEvent() || data == null) return;
+            try {
+                JSONObject message = new JSONObject();
+                message.put("type", "event");
+                message.put("name", name);
+                message.put("data", data);
+                send(message);
+            } catch (JSONException ignored) {
+                // Static keys and the validated payload always encode.
             }
         }
 
@@ -682,10 +724,14 @@ public final class RemoteSessionClient {
             }
             JSONArray features = message.optJSONArray("features");
             capabilityUpdatesEnabled = false;
+            deviceEventsEnabled = false;
             if (features != null) {
                 for (int index = 0; index < features.length(); index += 1) {
                     if ("capability-update".equals(features.opt(index))) {
                         capabilityUpdatesEnabled = true;
+                    }
+                    if ("device-events".equals(features.opt(index))) {
+                        deviceEventsEnabled = true;
                     }
                 }
             }

@@ -120,21 +120,30 @@ function requireMethod(req, res, method) {
  *   hub: import('./device-channel.js').DeviceConnectionHub,
  *   logger?: object,
  *   listener?: (() => import('./device-listener.js').DeviceListenerManager | null) | import('./device-listener.js').DeviceListenerManager | null,
+ *   notifications?: (() => import('./notification-rules-admin.js').ReturnType<typeof import('./notification-rules-admin.js').createNotificationRulesAdmin> | null) | import('./notification-rules-admin.js').ReturnType<typeof import('./notification-rules-admin.js').createNotificationRulesAdmin> | null,
  * }} options
  */
-export function createDeviceRouteSet({ pairing, hub, logger, listener = null }) {
+export function createDeviceRouteSet({ pairing, hub, logger, listener = null, notifications = null }) {
   const requireOwner = (req, res, peer) => {
     if (peer?.principal?.kind === 'owner') return true
     sendError(res, 403, 'owner-required', 'only an authenticated DSH owner can manage paired Android devices')
     return false
   }
   const resolveListener = () => (typeof listener === 'function' ? listener() : listener)
+  const resolveNotifications = () => (typeof notifications === 'function' ? notifications() : notifications)
   const requireListener = () => {
     const manager = resolveListener()
     if (manager === null || manager === undefined) {
       throw Object.assign(new Error('the device listener is not initialized'), { status: 503, code: 'listener-unavailable' })
     }
     return manager
+  }
+  const requireNotifications = () => {
+    const adapter = resolveNotifications()
+    if (adapter === null || adapter === undefined) {
+      throw Object.assign(new Error('notification rules are not initialized'), { status: 503, code: 'notifications-unavailable' })
+    }
+    return adapter
   }
 
   const run = async (res, work) => {
@@ -241,6 +250,26 @@ export function createDeviceRouteSet({ pairing, hub, logger, listener = null }) 
         await manager.reload()
         return manager.getStatus()
       }, { owner: true }),
+    },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.notificationRules,
+      handler: get(async () => requireNotifications().listRules(), { owner: true }),
+    },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.createNotificationRule,
+      handler: post(async body => requireNotifications().createRule(body), { owner: true }),
+    },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.updateNotificationRule,
+      handler: post(body => requireNotifications().updateRule(body), { owner: true }),
+    },
+    {
+      kind: 'exact',
+      path: APP_OWNER_PATHS.deleteNotificationRule,
+      handler: post(body => requireNotifications().deleteRule(body), { owner: true }),
     },
 
     // Native-device handshake. These routes opt out of DSH cookie auth but

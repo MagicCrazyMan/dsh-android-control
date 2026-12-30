@@ -807,7 +807,7 @@ await check('Hello and capability-update expose validated operation states witho
     })
     const ack = await client.nextJson()
     assert.equal(ack.type, 'hello-ack')
-    assert.deepEqual(ack.features, ['capability-update'])
+    assert.deepEqual(ack.features, ['capability-update', 'device-events'])
     assert.deepEqual(ack.scopes, ['observe', 'input'])
     assert.deepEqual(ack.hostScopes, ['observe', 'input', 'location'])
     let described = host.hub.describe(device.deviceId)

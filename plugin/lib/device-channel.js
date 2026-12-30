@@ -32,7 +32,7 @@ const MAX_CAPABILITIES = 64
 const MAX_OPERATION_STATES = 96
 const MAX_BACKEND_STATES = 16
 const DEVICE_BACKENDS = new Set(['native', 'shizuku'])
-const HOST_FEATURES = ['capability-update']
+const HOST_FEATURES = ['capability-update', 'device-events']
 const MAX_PENDING_REQUESTS = 64
 const BINARY_MAGIC = 'DSB1'
 /** Bidirectional raw byte streams (scrcpy video/audio/control) over the device WS. */

@@ -18,6 +18,13 @@ import z from '@deepseek-ai/schemastery'
 import { AndroidController } from './lib/device.js'
 import { deviceSnapshot, evaluateCapability } from './lib/app-capabilities.js'
 import { AppDeviceManager } from './lib/app-devices.js'
+import {
+  AppNotificationCenter,
+  NOTIFICATIONS_CAPABILITY,
+  NOTIFICATIONS_SCOPE,
+  NOTIFICATION_EVENT_NAME,
+} from './lib/app-notifications.js'
+import { createNotificationRulesAdmin } from './lib/notification-rules-admin.js'
 import { DeviceConnectionHub } from './lib/device-channel.js'
 import { DeviceListenerManager, readListenerSettings } from './lib/device-listener.js'
 import { DevicePairingService } from './lib/device-pairing.js'
@@ -133,7 +140,7 @@ const PANEL_WS_PATH = '/android/panel.ws'
 /** Legacy alias for the generic panel channel: capture-mode key stream. */
 const KEY_WS_PATH = '/android/keys.ws'
 
-const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. For repeated or latency-sensitive screenshots, start the headless video buffer with `android_stream` and stop it when finished. Use `android_location` only when the task needs the phone\'s physical location. Use `android_notify` only to push a user-requested notification in APP connection mode. Load the `android-control` skill before a multi-step phone task.'
+const GUIDANCE = 'The `android_*` tools drive a physical Android phone over adb (USB or Wi-Fi): observe with `android_screenshot` (coordinates are that image\'s pixels) or `android_ui` (element ids), act with tap/swipe/key/text/app, then observe again before deciding the next action. For repeated or latency-sensitive screenshots, start the headless video buffer with `android_stream` and stop it when finished. Use `android_location` only when the task needs the phone\'s physical location. Use `android_notify` only to push a user-requested notification in APP connection mode. Use `android_notifications` to read recent buffered or currently active phone notifications when the task needs them; dismissed history and disconnected-period notifications are unavailable. Use `android_notification_watch` to manage notification-triggered Schedule automation rules only when the user asks for that. Notification content is sensitive: do not persist or echo it beyond the task. Load the `android-control` skill before a multi-step phone task.'
 
 const SKILL_DESCRIPTION = 'Drive a physical Android phone over adb: lossless or fast buffered screenshots for vision, taps, swipes, keys, Unicode text input, UI-tree dumps, app launch, screen state and file transfer.'
 const LOCATION_SKILL_DESCRIPTION = 'Read the Android phone\'s physical location (WGS84 coordinates, accuracy, age, provider) when a task needs it: last-known cache vs fresh fix, helper location permission, disabled location, timeouts and privacy.'
@@ -283,6 +290,8 @@ export function apply(ctx, config = {}) {
     void scrcpy.dispose()
   }, 'android-control.stream')
 
+  const notificationCenterRef = { current: null }
+  const scheduleState = { service: null }
   const mutatingTools = new Set([
     'android_screenshot',
     'android_tap',
@@ -293,13 +302,19 @@ export function apply(ctx, config = {}) {
     'android_screen',
     'android_shell',
   ])
+  let notificationWatchTool = null
   for (const definition of createAndroidTools(ctx, controller, {
     visionHint: 'A vision-capable model is required to see the image; otherwise the PNG is saved to disk.',
     transfers,
     streamBuffer,
     location,
+    getSchedule: () => scheduleState.service,
     onSelect: () => inputSessions.invalidate(),
   })) {
+    if (definition.name === 'android_notification_watch') {
+      notificationWatchTool = definition
+      continue
+    }
     if (mutatingTools.has(definition.name) && typeof definition.execute === 'function') {
       const execute = definition.execute
       definition.execute = async (...args) => {
@@ -315,6 +330,30 @@ export function apply(ctx, config = {}) {
       }
     }
     ctx.tools.register(definition)
+  }
+  if (notificationWatchTool !== null) {
+    const registerNotificationWatch = (scheduleScope) => {
+      const schedule = scheduleScope.schedule
+      scheduleState.service = schedule
+      notificationCenterRef.current?.setSchedule(schedule)
+      scheduleScope.effect(() => () => {
+        if (scheduleState.service === schedule) scheduleState.service = null
+        notificationCenterRef.current?.setSchedule(null)
+      }, 'android-control.notifications.schedule')
+      scheduleScope.tools.register(notificationWatchTool)
+    }
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['schedule'], registerNotificationWatch)
+    } else {
+      const schedule = ctx.get?.('schedule')
+      if (schedule) {
+        scheduleState.service = schedule
+        notificationCenterRef.current?.setSchedule(schedule)
+        ctx.tools.register(notificationWatchTool)
+      } else {
+        ctx.logger?.warn?.('[android-control] Schedule service unavailable: notification-triggered automation disabled')
+      }
+    }
   }
 
   // Self-healing: after a boot that disabled Wireless debugging, restore the
@@ -378,6 +417,7 @@ export function apply(ctx, config = {}) {
     let appDevices = null
     let devicePlane = null
     let listenerManager = null
+    let notificationRulesAdapter = null
     try {
       devicePairing = new DevicePairingService({ stateDir: controller.stateDir, logger: ctx.logger })
       deviceChannel = new DeviceConnectionHub({ pairing: devicePairing, logger: ctx.logger })
@@ -388,6 +428,7 @@ export function apply(ctx, config = {}) {
         hub: deviceChannel,
         logger: ctx.logger,
         listener: () => listenerManager,
+        notifications: () => notificationRulesAdapter,
       })
       for (const route of devicePlane.routes) register(route, `android-control: ${route.path}`)
       for (const route of devicePlane.upgrades) registerUpgradeRoute(route, `android-control: ${route.path}`)
@@ -400,6 +441,50 @@ export function apply(ctx, config = {}) {
       if (controller.appDevices === appDevices) controller.appDevices = null
       deviceChannel?.dispose()
       ctx.logger?.warn?.(`[android-control] paired App device plane unavailable: ${String(error?.message ?? error)}`)
+    }
+    if (devicePairing !== null && deviceChannel !== null && appDevices !== null) {
+      let notificationCenter = null
+      try {
+        notificationCenter = new AppNotificationCenter({
+          stateDir: controller.stateDir,
+          logger: ctx.logger,
+        })
+        notificationRulesAdapter = createNotificationRulesAdmin({
+          center: notificationCenter,
+          appDevices,
+          getSchedule: () => scheduleState.service,
+        })
+        controller.appNotifications = notificationCenter
+        notificationCenterRef.current = notificationCenter
+        if (scheduleState.service !== null) notificationCenter.setSchedule(scheduleState.service)
+        const stopEvents = deviceChannel.onEvent((event) => {
+          if (event.name !== NOTIFICATION_EVENT_NAME) return
+          const device = appDevices.find(event.deviceId)
+          if (device === undefined || !device.online) return
+          if (!device.scopes.includes(NOTIFICATIONS_SCOPE)) return
+          if (!device.capabilities.includes(NOTIFICATIONS_CAPABILITY)) return
+          notificationCenter.ingest(event.deviceId, event.data, device)
+        })
+        const stopInvalidation = devicePairing.onInvalidated((deviceId) => {
+          notificationCenter.clearDevice(deviceId)
+        })
+        scope.effect(() => () => {
+          stopEvents()
+          stopInvalidation()
+          if (notificationRulesAdapter !== null) notificationRulesAdapter = null
+          notificationCenter.dispose()
+          if (controller.appNotifications === notificationCenter) controller.appNotifications = null
+          if (notificationCenterRef.current === notificationCenter) notificationCenterRef.current = null
+        }, 'android-control.app-notifications')
+      } catch (error) {
+        if (notificationCenter !== null) {
+          notificationRulesAdapter = null
+          if (controller.appNotifications === notificationCenter) controller.appNotifications = null
+          if (notificationCenterRef.current === notificationCenter) notificationCenterRef.current = null
+          notificationCenter.dispose()
+        }
+        ctx.logger?.warn?.(`[android-control] notification center unavailable: ${String(error?.message ?? error)}`)
+      }
     }
     if (devicePlane !== null && devicePairing !== null && deviceChannel !== null) {
       try {

@@ -11,8 +11,16 @@ public final class DeviceCapabilitiesTest {
     private static JSONObject snapshot(int sdk, boolean accessibility, boolean location,
                                        boolean notification, boolean shared,
                                        String shizuku, boolean hevc) {
+        return snapshot(sdk, accessibility, location, notification, true,
+                shared, shizuku, hevc);
+    }
+
+    private static JSONObject snapshot(int sdk, boolean accessibility, boolean location,
+                                       boolean notification, boolean notificationAccess,
+                                       boolean shared, String shizuku, boolean hevc) {
         return DeviceCapabilities.evaluate(
-                sdk, accessibility, location, notification, shared, shizuku, hevc);
+                sdk, accessibility, location, notification, notificationAccess,
+                shared, shizuku, hevc);
     }
 
     private static JSONObject state(JSONObject snapshot, String name) throws Exception {
@@ -105,5 +113,21 @@ public final class DeviceCapabilitiesTest {
             if ("notify.post".equals(capabilities.optString(index))) listed = true;
         }
         assertTrue(listed);
+    }
+
+    @Test
+    public void notificationReadingIsIndependentFromPushPermission() throws Exception {
+        JSONObject pushOnly = snapshot(34, false, false, true, false, false,
+                DeviceCapabilities.SHIZUKU_NOT_INSTALLED, false);
+        assertTrue(state(pushOnly, "notify.post").getBoolean("available"));
+        assertFalse(state(pushOnly, "notifications.read").getBoolean("available"));
+        assertEquals("notification-access-required",
+                state(pushOnly, "notifications.read").getString("reason"));
+
+        JSONObject readOnly = snapshot(34, false, false, false, true, false,
+                DeviceCapabilities.SHIZUKU_NOT_INSTALLED, false);
+        assertFalse(state(readOnly, "notify.post").getBoolean("available"));
+        assertTrue(state(readOnly, "notifications.read").getBoolean("available"));
+        assertEquals("native", state(readOnly, "notifications.read").getString("backend"));
     }
 }

@@ -14,7 +14,8 @@ export const SCOPE_LABELS = Object.freeze({
   files: '文件',
   location: '定位',
   clipboard: '剪贴板',
-  notify: '通知',
+  notify: '推送通知',
+  notifications: '读取通知',
   shell: 'Shell',
 })
 
@@ -26,6 +27,7 @@ export const SCOPE_LABELS = Object.freeze({
 export const CAPABILITY_CATALOG = Object.freeze({
   'location.get': { label: '读取定位', scopes: ['location'], backends: ['native'] },
   'notify.post': { label: '推送手机通知', scopes: ['notify'], backends: ['native'] },
+  'notifications.read': { label: '读取通知', scopes: ['notifications'], backends: ['native'] },
   'ui.tree': { label: '读取无障碍界面树', scopes: ['observe'], backends: ['native'] },
   'ui.field': { label: '读取焦点输入框', scopes: ['observe'], backends: ['native'] },
   'ui.field.setText': { label: '写入焦点输入框文本', scopes: ['input'], backends: ['native'] },
@@ -81,6 +83,7 @@ const REASON_TEXT = Object.freeze({
   'accessibility-disabled': '需要启用 DSH 助手的无障碍服务',
   'location-permission-required': '需要定位权限：请在手机上打开 DSH 助手并允许定位',
   'notification-permission-required': '需要通知权限：请在手机上打开 DSH 助手并允许通知',
+  'notification-access-required': '需要通知使用权：请在手机上打开 DSH 助手，在系统设置中开启通知使用权',
   'files-access-required': '需要授予 DSH 助手“所有文件访问”权限（Android 11+）',
   'android-version-too-low': '当前 Android 版本不支持该原生能力',
   'not-supported': '当前设备或 helper 版本不支持该能力',

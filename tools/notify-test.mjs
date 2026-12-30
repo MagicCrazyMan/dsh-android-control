@@ -53,9 +53,10 @@ assert.throws(
 
 // ---- scope/capability catalog and helper parity ----
 
-assert.deepEqual(DEVICE_SCOPES, ['observe', 'input', 'files', 'location', 'clipboard', 'notify', 'shell'])
+assert.deepEqual(DEVICE_SCOPES, ['observe', 'input', 'files', 'location', 'clipboard', 'notify', 'notifications', 'shell'])
 assert.deepEqual(normalizeScopes(['shell', 'notify', 'observe', 'notify'], false), ['observe', 'notify', 'shell'])
-assert.equal(SCOPE_LABELS.notify, '通知')
+assert.equal(SCOPE_LABELS.notify, '推送通知')
+assert.equal(SCOPE_LABELS.notifications, '读取通知')
 assert.deepEqual(CAPABILITY_CATALOG['notify.post'], {
   label: '推送手机通知',
   scopes: ['notify'],
@@ -82,7 +83,7 @@ const missingScope = evaluateCapability(deviceSnapshot({
   backendStates: { shizuku: 'not-installed' },
 }), 'notify.post')
 assert.equal(missingScope.available, false)
-assert.match(missingScope.text, /尚未授予“通知”能力/)
+assert.match(missingScope.text, /尚未授予“推送通知”能力/)
 const permissionDenied = evaluateCapability(deviceSnapshot({
   online: true,
   scopes: ['notify'],
@@ -109,14 +110,15 @@ const capabilitiesSource = readFileSync(new URL('src/com/magiccrazyman/dsh/andro
 const notificationSource = readFileSync(new URL('src/com/magiccrazyman/dsh/androidcontrol/remote/NotificationOperations.java', helperRoot), 'utf8')
 const panelSource = readFileSync(new URL('src/com/magiccrazyman/dsh/androidcontrol/remote/RemotePanel.java', helperRoot), 'utf8')
 const manifestSource = readFileSync(new URL('AndroidManifest.xml', helperRoot), 'utf8')
-assert.match(protocolSource, /Arrays\.asList\("observe", "input", "files", "location", "clipboard", "notify", "shell"\)/)
+assert.match(protocolSource, /Arrays\.asList\("observe", "input", "files", "location", "clipboard", "notify", "notifications", "shell"\)/)
 assert.match(capabilitiesSource, /"notify\.post"/)
 assert.match(capabilitiesSource, /notification-permission-required/)
 assert.match(notificationSource, /CHANNEL_ID = "dsh_agent_notifications"/)
 assert.match(notificationSource, /POST_NOTIFICATIONS/)
 assert.match(notificationSource, /BigTextStyle/)
 assert.match(manifestSource, /android\.permission\.POST_NOTIFICATIONS/)
-assert.match(panelSource, /SCOPE_LABELS\.put\("notify", "通知"\)/)
+assert.match(panelSource, /SCOPE_LABELS\.put\("notify", "推送通知"\)/)
+assert.match(panelSource, /SCOPE_LABELS\.put\("notifications", "读取通知"\)/)
 assert.match(panelSource, /requestNotificationPermission/)
 assert.match(panelSource, /notification_auth_button/)
 
@@ -132,7 +134,7 @@ const appController = {
   },
 }
 const tools = createAndroidTools({ get: () => undefined }, appController, { visionHint: 'test' })
-assert.equal(tools.length, 17)
+assert.equal(tools.length, 19)
 const notifyTool = tools.find(item => item.name === 'android_notify')
 assert.ok(notifyTool, 'android_notify is registered')
 assert.equal(notifyTool.parameters.additionalProperties, false)

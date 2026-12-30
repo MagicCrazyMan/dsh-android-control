@@ -311,7 +311,7 @@ const parserTools = createAndroidTools({ get: () => undefined }, {}, {
   visionHint: 'test',
   location: locationService,
 })
-assert.equal(parserTools.length, 17)
+assert.equal(parserTools.length, 19)
 const locationTool = parserTools.find(item => item.name === 'android_location')
 assert.ok(locationTool, 'android_location is registered')
 assert.equal(locationTool.parameters.additionalProperties, false)

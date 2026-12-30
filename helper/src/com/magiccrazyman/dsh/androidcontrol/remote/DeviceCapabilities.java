@@ -25,7 +25,7 @@ import java.util.Map;
  */
 final class DeviceCapabilities {
     static final List<String> SCOPES = Collections.unmodifiableList(
-            Arrays.asList("observe", "input", "files", "location", "clipboard", "notify", "shell"));
+            Arrays.asList("observe", "input", "files", "location", "clipboard", "notify", "notifications", "shell"));
 
     static final String BACKEND_NATIVE = "native";
     static final String BACKEND_SHIZUKU = "shizuku";
@@ -39,6 +39,7 @@ final class DeviceCapabilities {
     static final String REASON_ACCESSIBILITY = "accessibility-disabled";
     static final String REASON_LOCATION = "location-permission-required";
     static final String REASON_NOTIFICATION = "notification-permission-required";
+    static final String REASON_NOTIFICATION_ACCESS = "notification-access-required";
     static final String REASON_FILES = "files-access-required";
     static final String REASON_API = "android-version-too-low";
     static final String REASON_NOT_SUPPORTED = "not-supported";
@@ -57,6 +58,7 @@ final class DeviceCapabilities {
         inputs.put("accessibility", FieldAccessibilityService.isRunning());
         inputs.put("locationPermission", hasLocationPermission(context));
         inputs.put("notificationPermission", hasNotificationPermission(context));
+        inputs.put("notificationAccess", hasNotificationAccess(context));
         inputs.put("sharedAccess", Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager());
         inputs.put("shizukuState", shizukuState(context));
         inputs.put("hevc", ShizukuDeviceOperations.hasHevcEncoder());
@@ -69,6 +71,7 @@ final class DeviceCapabilities {
                 FieldAccessibilityService.isRunning(),
                 hasLocationPermission(context),
                 hasNotificationPermission(context),
+                hasNotificationAccess(context),
                 Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager(),
                 shizukuState(context),
                 ShizukuDeviceOperations.hasHevcEncoder());
@@ -79,11 +82,13 @@ final class DeviceCapabilities {
      * based only on booleans/strings so behavior is easy to verify.
      */
     static JSONObject evaluate(int sdk, boolean accessibility, boolean locationPermission,
-                               boolean notificationPermission, boolean sharedAccess,
+                               boolean notificationPermission, boolean notificationAccess,
+                               boolean sharedAccess,
                                String shizukuState, boolean hevc) {
         Builder b = new Builder(sdk, accessibility, sharedAccess, shizukuState, hevc);
         b.location(locationPermission);
         b.notification(notificationPermission);
+        b.notificationReading(notificationAccess);
         b.accessibilityOnly();
         b.nativeFallbackShizuku();
         b.nativeOnly();
@@ -102,6 +107,10 @@ final class DeviceCapabilities {
 
     static boolean hasNotificationPermission(Context context) {
         return NotificationOperations.hasPermission(context);
+    }
+
+    static boolean hasNotificationAccess(Context context) {
+        return AppNotificationListenerService.isReady(context);
     }
 
     static String shizukuState(Context context) {
@@ -164,6 +173,11 @@ final class DeviceCapabilities {
         void notification(boolean permission) {
             if (permission) available("notify.post", BACKEND_NATIVE);
             else unavailable("notify.post", REASON_NOTIFICATION);
+        }
+
+        void notificationReading(boolean access) {
+            if (access) available("notifications.read", BACKEND_NATIVE);
+            else unavailable("notifications.read", REASON_NOTIFICATION_ACCESS);
         }
 
         void accessibilityOnly() {

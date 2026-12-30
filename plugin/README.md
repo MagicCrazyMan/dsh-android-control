@@ -34,6 +34,8 @@ local root directory or its `plugin/` directory, also works.
 | `android_status` | Connection (USB/Wi-Fi), model, Android version, display, foreground app, screen/battery state |
 | `android_location` | Phone physical location (WGS84 coordinates, accuracy, age, provider); cached last-known fix by default, optional fresh fix; APP mode uses the helper app's own Android location permission and `location` scope, adb mode uses a bundled probe |
 | `android_notify` | Push a title/text notification to the phone notification shade; APP mode only, requires the `notify` scope and Android notification permission |
+| `android_notifications` | Read phone notifications in APP mode: `list` from the Host's in-memory buffer or `active` from the current notification shade snapshot; requires the independent `notifications` scope and Android notification access |
+| `android_notification_watch` | Manage notification-triggered rules that deliver matching notifications to an existing active Schedule task as source observations; requires the `notifications` scope and the Schedule service |
 | `android_connect` | List adb devices, remembered wireless endpoints and mDNS-discovered endpoints; force a wireless reconnect (only reports a transport that actually came up over Wi-Fi) |
 | `android_stream` | Start, stop, or inspect the headless video frame buffer used for fast repeated screenshots |
 | `android_screenshot` | Capture the screen as an image block for a vision model; uses the active video buffer by default, otherwise adb with foreground/lock/FLAG_SECURE metadata |
@@ -348,7 +350,7 @@ and the user dismisses it normally.
 - **APP connection**: requires the separate `notify` scope granted by the DSH owner,
   accepted on the phone during pairing, and Android notification permission
   (`POST_NOTIFICATIONS` on Android 13+, plus app/channel notifications not disabled).
-  The helper app shows notification permission status and an "授权通知权限" button. It
+  The helper app shows notification permission status and an "授权推送通知权限" button. It
   uses the app's native notification backend, never Shizuku or adb shell. Existing
   pairings can add `notify` from DSH device permissions and the helper's "管理本机权限"
   without re-pairing; missing scope/permission yields a clear error.
@@ -356,6 +358,47 @@ and the user dismisses it normally.
 - Notification title/body validation is enforced on both the Host and the helper; the
   body is sent only over the authenticated device channel and is not written to plugin
   logs or `state.json`.
+
+### Reading notifications and automating tasks
+
+The separate `notifications` scope (displayed as `读取通知`) is independent from
+`notify` (`推送通知`). The helper declares a `NotificationListenerService` that the
+user must enable in Android system notification-access settings; the helper shows
+the status and an "打开通知使用权设置" button. There is no Shizuku or adb fallback.
+
+- `android_notifications` `list` returns recent notifications held in memory by the
+  Host (at most 100 entries / 15 minutes); `active` queries the current shade,
+  including notifications posted before the helper started but still active.
+  Dismissed history and notifications posted while disconnected are unavailable.
+- Results include `serial` and `deviceInfo` (paired name, model, manufacturer,
+  Android/helper versions, online). Notification-triggered Schedule observations
+  carry a source `device` object with the same host-trusted identity.
+- Notification items list available `images` (`smallIcon`, `largeIcon`, `picture`).
+  By default the tool fetches up to `imageLimit` (default 4) bounded thumbnails via the
+  binary `notifications.image` RPC and returns them as DSH image attachments
+  (`includeImages: false` returns metadata only). Images are fetched only for
+  notifications still in the active shade; custom RemoteViews and MessagingStyle
+  embedded images are not extractable. Attachments are persisted by DSH like
+  screenshot attachments; rule observations include image kinds but not image bytes.
+- `android_notification_watch` creates rules bound to an existing active Schedule
+  task (`schedule_create` first). Rules match by package allowlist plus optional
+  title/text substrings and minimum interval, then submit an observation via
+  `ctx.schedule.submit`. Rules are stored in
+  `${DSH_HOME}/android-control/app-notification-rules.json` (0600) with only matching
+  conditions, device id and task id; notification text is never persisted. Only new
+  events received while connected trigger rules; pre-existing notifications are not
+  replayed. Android 15 may redact OTP text and marks it `contentMayBeRedacted`.
+- The Settings → Android devices page shows a "通知规则" section with each rule's
+  name/description, source device, package/keyword/interval conditions, target Schedule
+  task and prompt, last match/delivery error and delivery count. It supports pause/
+  enable, delete, and creating a rule from an eligible device and active Schedule task
+  without using the Agent tool. Only configuration and runtime counters are returned;
+  notification bodies are never shown in this page.
+- The helper filters its own notifications and sends bounded fields only (no image
+  bytes, PendingIntents, actions or raw extras). Notification text stays in Host
+  process memory; notification content is logged only into the target Schedule
+  conversation when a rule delivers it. Requested images are bounded thumbnails
+  returned on demand through the authenticated binary RPC.
 
 ## Coordinates
 
@@ -416,6 +459,13 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   Android notification permission. Adb mode is unsupported; old helpers or missing
   permission return an error. No scheduled delivery, cancel/list history, or custom
   icon/action support; notifications stay in the shade until the user dismisses them.
+- **Notification reading is live-only**: requires the updated helper APK,
+  `notifications` accepted on both sides (existing pairings can add it without
+  re-pairing), the system notification-access grant, and an online helper. Only the
+  current shade and notifications posted while connected are available; removed or
+  rebooted-away history cannot be read. Rules require an active Schedule task and the
+  Schedule service; event delivery is throttled per rule and may drop observations
+  when the task is busy/within the interval.
 - **Scope changes do not re-pair**: DSH stores the Host-approved set and the helper
   stores the locally accepted set; the session uses their intersection. Each side can
   change its own set, including adding scopes after an app/plugin update; new scopes

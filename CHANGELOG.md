@@ -7,11 +7,44 @@
 - **权限与配对解耦**：已配对设备的 Host 批准权限与手机本机接受权限现在是两个独立集合，生效权限始终取交集；Host 在「设置 → Android 设备」修改权限、helper 在已配对卡片点击「管理本机权限」修改本机权限，都不需要重新配对，也不会更换 `deviceId`。helper 显示每项权限当前是“已生效 / Host 已批准本机未接受 / 等待 DSH 授权”，保存后重连常驻服务。
 - **`hello-ack.hostScopes` 可选字段**：Host 在会话确认中额外返回完整批准集合，helper 用于更新并展示 Host 授权状态；协议版本保持 1，旧 helper 忽略未知字段，旧 Host 不提供该字段时 helper 仍可管理本地权限。
 - **默认拒绝新权限**：App 升级只扩充本机支持列表，不会自动接受新 scope；Host 插件升级不修改已有设备的批准集合；必须两边分别明确启用后才会生效。
+- **APP 模式读取手机通知（`notifications` scope / `android_notifications`）**：helper 新增
+  `NotificationListenerService`（需用户在系统「通知使用权」页面手动开启），可上报当前活跃
+  通知（含监听开启前仍在通知栏的通知）并在连接期间发送 `notifications.posted` 事件；Host
+  校验字段上限后只保存在进程内 100 条/15 分钟缓冲，不落盘、不写日志。新增独立
+  `notifications` scope（展示名「读取通知」）与 `notifications.read` 原生能力，无法获得
+  通知使用权时上报 `notification-access-required`；支持 `list`（内存缓冲）与 `active`
+  （当前通知栏快照），adb 模式明确不支持。通知项带 `images` 类型列表（`smallIcon`/
+  `largeIcon`/`picture`），工具默认按需通过二进制 RPC `notifications.image` 取回有界缩略图
+  并作为 DSH 图像附件返回（`includeImages`/`imageLimit` 可调）；只支持标准通知 extras，
+  RemoteViews/MessagingStyle 内嵌图片不可提取。已清除的历史通知和断线期间的通知不可获取。
+- **通知触发自动化（`android_notification_watch`）**：在 Schedule 服务可用时注册
+  `android_notification_watch`，用包名与可选标题/正文子串、ongoing、正文开关和最小间隔
+  匹配通知，并通过 `ctx.schedule.submit` 把观察结果投递到已有活跃 Schedule 任务。规则只
+  保存匹配条件、设备 id 与任务 id（0600 文件），不保存通知正文；仅连接期间的新事件触发，
+  不重放启动快照；`SOURCE_TASK_BUSY` 保留最新一条退避重试。
+- **通知来源设备信息**：`android_notifications` 顶层结果新增 `deviceInfo`（配对名称、型号、
+  厂商、Android/helper 版本、在线状态），自动化观察新增 `device` 对象，均为 Host 配对记录
+  中的可信设备身份，便于多设备时确定通知来源。
+- **通知规则可视化界面**：在「设置 → Android 设备」新增「通知规则」区块，展示规则名称/说明、
+  来源设备、包名（含已观察到的应用名）、标题/正文子串、常驻通知/正文开关、最短间隔、目标
+  自动化任务及其提示词、上次匹配/投递时间与错误、累计投递次数；支持暂停/启用、删除和通过
+  表单新建规则。规则新增 `name`/`description`/`enabled` 字段，旧规则默认启用。新增所有者
+  接口用于列出、创建、更新和删除规则，只返回配置/任务摘要和运行计数，不返回通知正文。
+- **配对展示更名**：保留既有 `notify` scope id、`notify.post` 能力与推送行为不变，仅把
+  用户可见展示名从「通知」改为「推送通知」（helper 权限行同步改为「推送通知权限」）。
+  兼容性：既有配对升级 helper/Host 后可在两边权限设置中补授 `notifications`，不需要重新
+  配对；仅授予 `notify` 不会获得读取能力，反之亦然。
 
 ### Changed
 
 - `PairedHost` 不再要求本机接受集合必须是 Host 批准集合的子集；Host 撤销某项权限时只缩小交集，不迫使手机删除本地接受记录，之后 Host 重新批准即可恢复。
 - helper 的 `RemoteSessionClient` 增加 Host 授权集合监听并在重连前验证 `scopes ⊆ hostScopes`；新增 `ACTION_REFRESH_SESSION` 用于保存本地权限后重连。
+- 通知读取与推送共享同一设备事件通道但各自独立授权；Host 仅在 `device-events` feature
+  协商成功且有效 scope 含 `notifications` 时接收 `notifications.posted`。helper 过滤自身
+  通知、截断字段并忽略图标/图片/PendingIntent/原始 extras；Android 15 起可能收到系统
+  替换后的 OTP 占位正文并标记 `contentMayBeRedacted`。
+- 新增离线测试 `tools/app-notifications-test.mjs` 和 helper `NotificationPayloadTest`，
+  覆盖 scope/能力目录、事件/缓冲边界、规则匹配/节流/重试/持久化与工具路由。
 
 ## [0.28.0] - 2026-12-29
 

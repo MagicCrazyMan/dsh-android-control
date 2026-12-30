@@ -3,7 +3,7 @@
 这是 `dsh-android-control` 的**可选**手机端组件，有两个用途：
 
 1. **字段读取**：替代 `uiautomator dump` 读取当前焦点输入框，不占用 UiAutomation，因此可以和 GKD 等常驻无障碍/自动化应用同时运行。
-2. **APP 连接**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件、定位、通知或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。APP 模式采用**原生优先、Shizuku 可选**：定位、Agent 通知推送、无障碍 UI 树/字段、文本替换、单指手势、导航/音量、应用列表与启动、设备尺寸、原生截图（Android 11+）和共享存储文件由 App 原生实现，不要求 Shizuku；scrcpy H.264/H.265 视频、Opus 音频与控制流、剪贴板同步、键盘输入、ADBKeyboard、强制停止、电源/亮度/常亮控制、非共享存储文件与 shell 仍需要已授权的 Shizuku。未授权 Shizuku 时 App 仍可连接 DSH 并使用原生能力；DSH 插件会禁用当前不可用的入口并给出提示。
+2. **APP 连接**：通过一次性邀请与 DSH 所有者配对，主动建立出站 HTTPS/WSS 通道，在不需要 adb 的情况下执行本机接受、DSH 批准的观察、输入、文件、定位、通知推送、通知读取或 shell 操作。配对、设备通道、当前支持的 scope、面板能力与安全边界见 [docs/app-connection.md](../docs/app-connection.md)。APP 模式采用**原生优先、Shizuku 可选**：定位、Agent 通知推送、通知读取、无障碍 UI 树/字段、文本替换、单指手势、导航/音量、应用列表与启动、设备尺寸、原生截图（Android 11+）和共享存储文件由 App 原生实现，不要求 Shizuku；scrcpy H.264/H.265 视频、Opus 音频与控制流、剪贴板同步、键盘输入、ADBKeyboard、强制停止、电源/亮度/常亮控制、非共享存储文件与 shell 仍需要已授权的 Shizuku。未授权 Shizuku 时 App 仍可连接 DSH 并使用原生能力；DSH 插件会禁用当前不可用的入口并给出提示。
 
 > **安全警告**：不要连接不信任或来源不明的 DSH 服务（包括来源不明的地址、配对码或邀请链接）。APP 连接在你批准并授予能力后，可让 DSH 读取屏幕、无障碍界面、输入文本、剪贴板、文件和手机位置，并可能通过 shell 执行设备命令；不受信任的 DSH 会造成隐私泄露和设备被远程控制的风险。只连接你本人部署或明确信任的主机，核对 HTTPS 地址、服务器证书指纹/证书公钥指纹（自签监听时）与主机身份指纹，并谨慎授予 `shell` 等高风险能力。自签证书和私钥由你自行生成、保管和续期。
 
@@ -98,7 +98,8 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
   不持久化输入文本，不保存屏幕内容或文件内容。
 - 可在系统无障碍设置中随时关闭。
 - `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`（可选）：仅用于 `location` scope 的按需定位。App 内“授权定位权限”按钮同时请求精确与粗略权限，用户可只授予粗略位置；不申请 `ACCESS_BACKGROUND_LOCATION`。常驻服务声明 `specialUse|location` 前台服务类型（`FOREGROUND_SERVICE_LOCATION`），仅在已授予定位权限且本机接受 `location` 时使用 location 类型；撤销权限后定位请求返回明确错误。
-- `POST_NOTIFICATIONS`（Android 13+ 运行时权限，可选）：用于启用常驻服务通知以及 `notify` scope 的 Agent 通知推送。App 内显示“通知权限”状态与“授权通知权限”按钮；未授予、应用通知被关闭或「DSH 代理通知」渠道被关闭时，`notify.post` 上报不可用（原因 `notification-permission-required`）并拒绝执行。Agent 通知使用独立的 `dsh_agent_notifications` 渠道（默认重要性、可展开 BigText、锁屏默认隐藏正文、可点击打开 App），不使用 Toast，也不写入日志或存储。
+- `POST_NOTIFICATIONS`（Android 13+ 运行时权限，可选）：用于启用常驻服务通知以及 `notify` scope（“推送通知”）的 Agent 通知推送。App 内显示“推送通知权限”状态与“授权推送通知权限”按钮；未授予、应用通知被关闭或「DSH 代理通知」渠道被关闭时，`notify.post` 上报不可用（原因 `notification-permission-required`）并拒绝执行。Agent 通知使用独立的 `dsh_agent_notifications` 渠道（默认重要性、可展开 BigText、锁屏默认隐藏正文、可点击打开 App），不使用 Toast，也不写入日志或存储。
+- 通知使用权（系统设置，非运行时权限；可选，仅 `notifications` scope 使用）：声明 `AppNotificationListenerService`（`BIND_NOTIFICATION_LISTENER_SERVICE`），由用户在系统“通知使用权”页面手动开启；App 内显示状态与“打开通知使用权设置”按钮。开启后，`notifications.read` 可读取当前活跃通知，连接期间新通知通过 `notifications.posted` 事件发给已配对 DSH。未开启/服务未连接时 `notifications.read` 上报不可用（原因 `notification-access-required`）。`notify` 与 `notifications` 是两个独立 scope，互不影响；读取到的通知内容不写入磁盘或日志，Android 15 起系统可能隐藏疑似 OTP 的正文（标记 `contentMayBeRedacted`）。按需通过 `notifications.image` 二进制 RPC 返回小图标、大图标和标准大图的有界缩略图（仅当前仍活跃的通知）；自定义 RemoteViews 与 MessagingStyle 内嵌图片不在标准 extras 中，无法提取。
 - `QUERY_ALL_PACKAGES`：用于原生列出已安装应用（与 adb `pm list packages` 语义一致）。
 - `MODIFY_AUDIO_SETTINGS`：用于原生调整媒体音量。
 - `MANAGE_EXTERNAL_STORAGE`（Android 11+ 特殊访问权限，可选）：仅在用户于 App 内点击
@@ -147,7 +148,7 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 
 ## 配对式 APP 连接（基础能力）
 
-配对入口在 DSH 的 `设置 → Android 设备`。手机侧在本 App 的卡片里填写 DSH HTTPS 根地址和一次性配对码，核对主机指纹并提交；DSH 所有者批准后，手机还要在本地选择接受的能力并启用常驻服务。首次授权 Shizuku、启用无障碍和通知权限都必须由用户在手机上完成。
+配对入口在 DSH 的 `设置 → Android 设备`。手机侧在本 App 的卡片里填写 DSH HTTPS 根地址和一次性配对码，核对主机指纹并提交；DSH 所有者批准后，手机还要在本地选择接受的能力并启用常驻服务。首次授权 Shizuku、启用无障碍、推送通知权限和系统通知使用权都必须由用户在手机上完成。
 
 配对完成后，已配对卡片中提供「管理本机权限」：可以随时修改本机接受的能力，显示每项能力当前是“已生效 / Host 已批准本机未接受 / 等待 DSH 授权”。Host 侧在 DSH「Android 设备」中独立修改批准范围，两边修改都不需要重新配对，实际生效权限取交集；保存本机权限后会重连常驻服务。App 升级新增的能力默认不勾选，不会自动加入已配对的本机接受列表。
 
@@ -155,7 +156,7 @@ APP 连接模式下，helper 会告知你 DSH 当前在手机上触发了什么�
 
 当前能力分为两类：
 
-- **原生能力（不需要 Shizuku 或 adb）**：按需定位（App 系统定位权限）、Agent 通知推送（`notify` scope 与通知权限）、无障碍界面树与焦点字段读取、当前焦点字段文本替换/输入法动作、单指点击/滑动、系统导航动作、媒体音量、应用列表/前台应用/启动、设备尺寸、Android 11+ 无障碍截图、共享存储内文件浏览/上传/下载（需用户授予所有文件访问）。无障碍相关能力需要用户开启本 App 的无障碍服务，定位、通知和文件访问各自需要对应系统权限。
+- **原生能力（不需要 Shizuku 或 adb）**：按需定位（App 系统定位权限）、Agent 通知推送（`notify` scope 与通知权限）、通知读取（`notifications` scope 与系统通知使用权，可读取当前活跃通知并发送连接期间的新通知事件）、无障碍界面树与焦点字段读取、当前焦点字段文本替换/输入法动作、单指点击/滑动、系统导航动作、媒体音量、应用列表/前台应用/启动、设备尺寸、Android 11+ 无障碍截图、共享存储内文件浏览/上传/下载（需用户授予所有文件访问）。无障碍相关能力需要用户开启本 App 的无障碍服务，定位、推送通知、通知使用权和文件访问各自需要对应系统权限。
 - **可选 Shizuku 后端**：scrcpy-server 视频/音频/控制流（随 APK 打包）、剪贴板同步、键盘输入与修饰键注入、ADBKeyboard 路径、`ime.set`、应用强制停止、屏幕唤醒/休眠/解锁、充电常亮/亮度/headless 控制、非共享存储文件路径与 raw shell。通过 Shizuku 官方 UserService 以 ADB shell 身份（UID 2000）执行；App 拒绝 root 身份启动的 Shizuku。
 
 能力是否可用由手机本地权限/服务状态决定并通过配对通道上报；DSH 批准并且本机接受的 scope 仍是授权上限，Shizuku 授权只会在这些 scope 内解锁其专属功能，不会扩大 scope。旧版配对无需因为能力上报更新而重新配对即可使用原生能力；需要某能力时仍需在 DSH 与本机授予相应 scope。构建产物在 `helper/build/outputs/apk/debug/dsh-field-helper-debug.apk`；签名 release APK 由 GitHub Actions 构建并作为 GitHub Release 资产上传，随后由插件发布 workflow 注入 npm 包，不要把 debug 包作为发布资产分发。

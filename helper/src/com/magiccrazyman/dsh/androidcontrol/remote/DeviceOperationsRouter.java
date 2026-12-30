@@ -86,13 +86,22 @@ final class DeviceOperationsRouter implements DeviceOperations {
 
     @Override
     public boolean isBinaryMethod(String method) {
-        return "screen.capture".equals(method) || "files.read".equals(method);
+        return "screen.capture".equals(method) || "files.read".equals(method)
+                || "notifications.image".equals(method);
     }
 
     @Override
     public BinaryResponse handleBinary(String method, JSONObject params, OperationContext operation)
             throws Exception {
         operation.checkAlive();
+        if ("notifications.image".equals(method)) {
+            JSONObject state = operationState("notifications.read");
+            String backend = requireBackend("notifications.read", state);
+            if (!BACKEND_NATIVE.equals(backend)) {
+                throw new Failure("not-supported", "通知图片仅支持原生读取");
+            }
+            return nativeOperations.handleBinary(method, params, operation);
+        }
         if ("files.read".equals(method)) {
             if (NativeFileOperations.canHandle(method, params)) {
                 return nativeOperations.handleBinary(method, params, operation);
@@ -211,6 +220,8 @@ final class DeviceOperationsRouter implements DeviceOperations {
                 return "未授予定位权限，请在手机上打开 DSH 助手并允许定位";
             case "notification-permission-required":
                 return "未授予通知权限，请在手机上打开 DSH 助手并允许通知";
+            case "notification-access-required":
+                return "未开启通知使用权，请在手机上打开 DSH 助手并开启通知使用权";
             case "files-access-required":
                 return "需要为本 App 授予所有文件访问权限，或授权 Shizuku";
             case "android-version-too-low":
