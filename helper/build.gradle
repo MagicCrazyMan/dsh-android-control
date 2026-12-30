@@ -23,8 +23,8 @@ android {
         minSdk 26
         targetSdk 35
         // The helper APK has its own version sequence, independent of the DSH bundle.
-        versionCode 7
-        versionName '0.6.0'
+        versionCode 8
+        versionName '0.7.0'
     }
 
     sourceSets {

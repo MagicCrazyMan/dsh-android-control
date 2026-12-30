@@ -4,6 +4,7 @@
 
 ### Added
 
+- **配套 helper APK 0.7.0**：新增 Android 15+ 敏感通知读取授权与撤销按钮（风险警告与二次确认），旧 helper 需升级后才能在手机上管理敏感通知授权；升级后沿用现有配对。
 - **helper 敏感通知读取授权（Android 15+）**：Android 15 起系统会对未受信任的通知监听器隐藏敏感通知正文。helper 现在在 Android 15+ 显示“敏感通知读取”状态，并在 Shizuku 可用时提供“允许读取敏感通知”按钮；授权前展示风险警告并二次确认，经 Shizuku 写入当前 helper 包的 `RECEIVE_SENSITIVE_NOTIFICATIONS` AppOps 后自动重连通知监听，已允许时可在 App 内撤销。该能力不新增 DSH scope，仅影响当前 helper 包的通知正文读取；Android 15 以下不显示该状态和按钮。
 
 ## [0.29.0] - 2026-12-30
