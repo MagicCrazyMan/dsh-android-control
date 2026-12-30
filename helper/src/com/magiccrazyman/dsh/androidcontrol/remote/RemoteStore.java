@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 
 import org.json.JSONObject;
 
+import java.util.List;
+
 /**
  * Pairing persistence. Records are authenticated-encrypted and never contain
  * the device private key, DSH session credentials or the plaintext pairing code.
@@ -60,6 +62,24 @@ public final class RemoteStore {
 
     public static void clearPaired(Context context) {
         prefs(context).edit().remove(KEY_PAIRED).commit();
+    }
+
+    /** Update the Host-approved set reported in hello-ack without re-pairing. */
+    public static synchronized PairedHost updateHostScopes(Context context, List<String> hostScopes) throws Exception {
+        PairedHost current = loadPaired(context);
+        if (current == null) return null;
+        PairedHost next = current.withHostScopes(hostScopes);
+        if (!next.hostScopes.equals(current.hostScopes)) savePaired(context, next);
+        return next;
+    }
+
+    /** Update the scopes accepted on this phone without re-pairing. */
+    public static synchronized PairedHost updateLocalScopes(Context context, List<String> localScopes) throws Exception {
+        PairedHost current = loadPaired(context);
+        if (current == null) return null;
+        PairedHost next = current.withLocalScopes(localScopes);
+        savePaired(context, next);
+        return next;
     }
 
     /** Remove all records and the device authentication key. */

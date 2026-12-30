@@ -152,8 +152,9 @@ and screens where the UI tree is noisy. The dump costs 1–3 s; a screenshot is 
   did not ask to display; notifications stay in the shade until the user dismisses them.
 - `text` is required and `title` defaults to `"DSH 通知"`. If notification permission is
   missing, ask the user to open the helper app on the phone, allow notifications (or tap
-  "授权通知权限"), then retry. If the helper or pairing is old, ask the user to update
-  the helper APK and re-pair with the `notify` capability.
+  "授权通知权限"), then retry. If the `notify` scope is missing, ask the user to enable
+  it for this device in DSH and in the helper app under "管理本机权限"; an existing
+  pairing does not need to be re-created after updating the helper and Host.
 
 ## Files
 

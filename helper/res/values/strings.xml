@@ -33,5 +33,9 @@
     <string name="remote_abandon">放弃这次配对</string>
     <string name="remote_enable">启用并连接</string>
     <string name="remote_pause">暂停常驻连接</string>
+    <string name="remote_manage_scopes">管理本机权限</string>
+    <string name="remote_manage_scopes_close">收起权限管理</string>
+    <string name="remote_scope_save">保存本机权限并重连</string>
+    <string name="remote_scope_hint">勾选本机愿意接受的能力。只有 DSH 批准且本机接受的能力才会生效；修改后无需重新配对，保存会重连常驻服务。新增能力默认不勾选。</string>
     <string name="remote_unpair">解除配对</string>
 </resources>

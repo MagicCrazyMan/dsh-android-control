@@ -32,9 +32,16 @@ public final class PairedHost {
         this.deviceName = deviceName;
         this.pairedAt = pairedAt;
         this.tlsSpkiSha256 = ServerCertificatePin.normalize(tlsSpkiSha256);
-        if (!this.hostScopes.containsAll(this.localScopes)) {
-            throw new IllegalArgumentException("local scopes exceed the Host grant");
-        }
+    }
+
+    /** Host-approved grants are independent of the scopes accepted on this phone. */
+    public PairedHost withHostScopes(List<String> nextHostScopes) {
+        return new PairedHost(origin, host, nextHostScopes, localScopes, deviceName, pairedAt, tlsSpkiSha256);
+    }
+
+    /** Change only the scopes accepted locally; the Host grant stays unchanged. */
+    public PairedHost withLocalScopes(List<String> nextLocalScopes) {
+        return new PairedHost(origin, host, hostScopes, nextLocalScopes, deviceName, pairedAt, tlsSpkiSha256);
     }
 
     public JSONObject toJson() throws JSONException {

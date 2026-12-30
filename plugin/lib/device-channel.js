@@ -710,6 +710,7 @@ export class DeviceConnectionHub {
         sessionId: session.sessionId,
         deviceId: session.deviceId,
         scopes: effectiveScopes,
+        hostScopes: [...session.scopes],
         heartbeatMs: hub.heartbeatMs,
         serverTime: Date.now(),
         features: HOST_FEATURES,

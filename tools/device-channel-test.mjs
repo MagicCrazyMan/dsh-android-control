@@ -787,7 +787,7 @@ await check('Hello and capability-update expose validated operation states witho
   const device = makeDevice()
   let client = null
   try {
-    await preparePairing(host, device, ['observe', 'input'])
+    await preparePairing(host, device, ['observe', 'input', 'location'])
     const ticket = await getTicket(host, device)
     const connected = await RawWsClient.connect(host, ticket.ticket)
     client = connected.client
@@ -808,6 +808,8 @@ await check('Hello and capability-update expose validated operation states witho
     const ack = await client.nextJson()
     assert.equal(ack.type, 'hello-ack')
     assert.deepEqual(ack.features, ['capability-update'])
+    assert.deepEqual(ack.scopes, ['observe', 'input'])
+    assert.deepEqual(ack.hostScopes, ['observe', 'input', 'location'])
     let described = host.hub.describe(device.deviceId)
     assert.deepEqual(described.scopes, ['observe', 'input'])
     assert.equal(described.operationStates['input.key'].reason, 'shizuku-not-authorized')

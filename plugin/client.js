@@ -3079,7 +3079,7 @@ window.__ModuleLoader__.load({
             ])
           ]),
           h("div", { key: "actions", className: "dsh-ac-actions" }, [
-            h("span", { key: "hint", className: "dsh-ac-hint" }, "修改权限或撤销会立即断开当前连接"),
+            h("span", { key: "hint", className: "dsh-ac-hint" }, "这里是 DSH 批准范围，手机端还需在本机「管理本机权限」中接受；修改权限或撤销会立即断开当前连接，但不需要重新配对"),
             h("div", { key: "buttons", className: "dsh-ac-button-row" }, [
               h("button", {
                 key: "revoke",

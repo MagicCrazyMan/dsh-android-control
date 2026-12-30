@@ -42,6 +42,11 @@ public final class RemoteSessionClient {
         void onState(String phase, String detail, List<String> scopes);
     }
 
+    /** Host may report a wider grant than the current local intersection. */
+    public interface HostScopesListener {
+        void onHostScopes(List<String> hostScopes);
+    }
+
     private static final Pattern TOKEN = Pattern.compile("^[A-Za-z0-9_-]{16,160}$");
     private static final Pattern METHOD = Pattern.compile("^[a-z][a-zA-Z0-9._-]{0,63}$");
     private static final int MAX_RESULT_BYTES = 200 * 1024;
@@ -61,6 +66,7 @@ public final class RemoteSessionClient {
     private final List<String> localScopes;
     private final DeviceOperations operations;
     private final Listener listener;
+    private final HostScopesListener hostScopesListener;
     private final String appVersion;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final ExecutorService rpcExecutor = Executors.newSingleThreadExecutor(runnable -> {
@@ -74,11 +80,13 @@ public final class RemoteSessionClient {
     private OkHttpClient webSocketClient;
 
     public RemoteSessionClient(PairedHost paired, List<String> localScopes,
-                               DeviceOperations operations, Listener listener, String appVersion) {
+                               DeviceOperations operations, Listener listener,
+                               HostScopesListener hostScopesListener, String appVersion) {
         this.paired = paired;
         this.localScopes = Collections.unmodifiableList(new ArrayList<>(localScopes));
         this.operations = operations;
         this.listener = listener;
+        this.hostScopesListener = hostScopesListener;
         this.appVersion = appVersion;
     }
 
@@ -646,6 +654,32 @@ public final class RemoteSessionClient {
                 socket.close(1008, "scope widening rejected");
                 return;
             }
+            List<String> hostScopes = null;
+            JSONArray hostScopesArray = message.optJSONArray("hostScopes");
+            if (hostScopesArray != null) {
+                List<String> known = new ArrayList<>();
+                for (int index = 0; index < hostScopesArray.length(); index += 1) {
+                    Object value = hostScopesArray.opt(index);
+                    if (!(value instanceof String)) {
+                        markTerminal(RemoteRuntime.INCOMPATIBLE, "DSH 会话确认的 Host 授权范围无效。");
+                        socket.close(1008, "invalid host scopes");
+                        return;
+                    }
+                    if (DeviceProtocol.SCOPES.contains(value)) known.add((String) value);
+                }
+                try {
+                    hostScopes = DeviceProtocol.normalizeScopes(known, false);
+                } catch (IllegalArgumentException error) {
+                    markTerminal(RemoteRuntime.INCOMPATIBLE, "DSH 会话确认的 Host 授权范围无效。");
+                    socket.close(1008, "invalid host scopes");
+                    return;
+                }
+                if (!hostScopes.containsAll(scopes)) {
+                    markTerminal(RemoteRuntime.SCOPES_MISMATCH, "DSH 返回了超出其授权范围的会话权限。");
+                    socket.close(1008, "host scopes mismatch");
+                    return;
+                }
+            }
             JSONArray features = message.optJSONArray("features");
             capabilityUpdatesEnabled = false;
             if (features != null) {
@@ -656,6 +690,14 @@ public final class RemoteSessionClient {
                 }
             }
             effectiveScopes = scopes;
+            if (hostScopes != null && hostScopesListener != null
+                    && !hostScopes.equals(paired.hostScopes)) {
+                try {
+                    hostScopesListener.onHostScopes(hostScopes);
+                } catch (RuntimeException ignored) {
+                    // A persistence failure must not break an otherwise valid session.
+                }
+            }
             helloAcked = true;
             helloLatch.countDown();
             synchronized (monitor) {

@@ -429,6 +429,7 @@ try {
     const second = deviceTicket(service, device)
     const narrowed = service.updateDevice({ deviceId: device.deviceId, scopes: ['observe'] })
     assert.deepEqual(narrowed.scopes, ['observe'])
+    assert.equal(narrowed.deviceId, device.deviceId)
     assert.equal(invalidations, 1)
     assert.equal(lastReason, 'scopes-changed')
     rejectsWith(() => service.consumeSessionTicket(second.ticket.ticket), 'ticket-invalid', 401)

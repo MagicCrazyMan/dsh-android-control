@@ -9,6 +9,7 @@ import java.security.KeyPairGenerator;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -93,5 +94,39 @@ public class PairingRecordPinTest {
         } catch (JSONException expected) {
             // expected
         }
+    }
+
+    @Test
+    public void hostAndLocalScopesAreIndependentWithoutChangingIdentity() throws Exception {
+        HostInfo host = hostInfo();
+        PairedHost paired = new PairedHost(
+                "https://192.168.1.5:8443", host,
+                Arrays.asList("observe", "input", "location"), Collections.singletonList("observe"),
+                "KB2000", 1234567890L, PIN);
+        PairedHost local = paired.withLocalScopes(Arrays.asList("observe", "notify"));
+        assertEquals(Arrays.asList("observe", "input", "location"), local.hostScopes);
+        assertEquals(Arrays.asList("observe", "notify"), local.localScopes);
+        assertEquals(paired.origin, local.origin);
+        assertEquals(paired.host.hostId, local.host.hostId);
+        assertEquals(paired.deviceName, local.deviceName);
+        assertEquals(paired.pairedAt, local.pairedAt);
+        assertEquals(PIN, local.tlsSpkiSha256);
+
+        PairedHost hosted = local.withHostScopes(Arrays.asList("observe", "input", "location", "shell"));
+        assertEquals(Arrays.asList("observe", "input", "location", "shell"), hosted.hostScopes);
+        assertEquals(Arrays.asList("observe", "notify"), hosted.localScopes);
+
+        // A shrink on the Host side must not remove local acceptance; the
+        // session simply uses the intersection.
+        PairedHost narrowed = local.withHostScopes(Collections.singletonList("observe"));
+        assertEquals(Collections.singletonList("observe"), narrowed.hostScopes);
+        assertEquals(Arrays.asList("observe", "notify"), narrowed.localScopes);
+
+        PairedHost legacy = new PairedHost(
+                "https://dsh.example.test", host,
+                Collections.singletonList("observe"), Arrays.asList("observe", "input"),
+                "KB2000", 1234567890L);
+        List<String> loadedLocal = PairedHost.fromJson(legacy.toJson()).localScopes;
+        assertEquals(Arrays.asList("observe", "input"), loadedLocal);
     }
 }

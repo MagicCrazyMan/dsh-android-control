@@ -917,6 +917,23 @@ z-index 69，可拖动并记忆位置 `dsh-android-control-files-pos`）。关�
   `realpath` 后必须仍在该目录内，覆盖默认 false（skill 要求先征得用户同意）。
   工具超时上限 1 小时，内部仍受 `transferTimeoutMs` 约束。
 
+## 权限与配对
+
+配对记录只建立设备身份（`deviceId` / 设备密钥 / Host 身份）与基础信任；scope 授权分成两个独立集合：
+Host 设备记录里的 `HostGrantedScopes`（所有者通过 `/android/app/devices/update` 修改）与 helper
+`PairedHost.localScopes`（App 内「管理本机权限」修改）。会话握手时 `hello.scopes` 是 helper 的本机
+接受集合，Host 计算并发送 `hello-ack.scopes = HostGrantedScopes ∩ localScopes`，同时附带可选的
+`hostScopes = HostGrantedScopes` 完整集合供 helper 展示“已批准但本机未接受 / 等待 DSH 授权”。
+
+- `DeviceConnectionHub` 仍只接受交集，`package`/RPC/事件按有效 scope 校验；Host 单方面加权限不能
+  绕过 helper 本地接受，helper 单方面加权限也不能绕过 Host 批准。
+- Host `updateDevice` 修改 scope 只撤销票据与当前连接，不改 `deviceId`；helper 保存 localScopes 后
+  通过 `RemoteDeviceService.refreshSession` 重连。两边的授权变化都无需重新配对。
+- helper 的 `PairedHost` 不再要求 `localScopes` 是 `hostScopes` 的子集，只有首次配对激活时限制
+  本机选择不超过邀请范围；Host 撤销某项 scope 后手机端保留本地接受记录，重新批准时可自动恢复。
+- 新 scope 默认拒绝：新增 scope 只进入 `DeviceProtocol.SCOPES` / `DeviceCapabilities.SCOPES` 的
+  支持列表，不写入已有 `localScopes` 或 Host 设备记录；必须两边分别启用。
+
 ## 状态与文件
 
 | 路径 | 内容 |

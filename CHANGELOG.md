@@ -2,6 +2,17 @@
 
 ## [未发布]
 
+### Added
+
+- **权限与配对解耦**：已配对设备的 Host 批准权限与手机本机接受权限现在是两个独立集合，生效权限始终取交集；Host 在「设置 → Android 设备」修改权限、helper 在已配对卡片点击「管理本机权限」修改本机权限，都不需要重新配对，也不会更换 `deviceId`。helper 显示每项权限当前是“已生效 / Host 已批准本机未接受 / 等待 DSH 授权”，保存后重连常驻服务。
+- **`hello-ack.hostScopes` 可选字段**：Host 在会话确认中额外返回完整批准集合，helper 用于更新并展示 Host 授权状态；协议版本保持 1，旧 helper 忽略未知字段，旧 Host 不提供该字段时 helper 仍可管理本地权限。
+- **默认拒绝新权限**：App 升级只扩充本机支持列表，不会自动接受新 scope；Host 插件升级不修改已有设备的批准集合；必须两边分别明确启用后才会生效。
+
+### Changed
+
+- `PairedHost` 不再要求本机接受集合必须是 Host 批准集合的子集；Host 撤销某项权限时只缩小交集，不迫使手机删除本地接受记录，之后 Host 重新批准即可恢复。
+- helper 的 `RemoteSessionClient` 增加 Host 授权集合监听并在重连前验证 `scopes ⊆ hostScopes`；新增 `ACTION_REFRESH_SESSION` 用于保存本地权限后重连。
+
 ## [0.28.0] - 2026-12-29
 
 ### Added

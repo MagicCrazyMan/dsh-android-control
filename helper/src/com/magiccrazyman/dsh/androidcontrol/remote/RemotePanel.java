@@ -68,6 +68,8 @@ public final class RemotePanel {
     private final SharedPreferences uiPrefs;
     private final List<String> supportedLocalScopes = DeviceCapabilities.supportedLocalScopes();
     private final Map<String, CheckBox> scopeBoxes = new LinkedHashMap<>();
+    private final Map<String, CheckBox> pairedScopeBoxes = new LinkedHashMap<>();
+    private final Runnable storeListener;
     private final Shizuku.OnRequestPermissionResultListener shizukuListener =
             (requestCode, grantResult) -> {
                 if (requestCode == REQUEST_SHIZUKU) {
@@ -102,6 +104,10 @@ public final class RemotePanel {
     private final Button abandonButton;
     private final LinearLayout pairedSection;
     private final TextView pairedInfo;
+    private final TextView pairedScopeHint;
+    private final LinearLayout pairedScopeContainer;
+    private final Button pairedScopeSaveButton;
+    private final Button manageScopesButton;
     private final Button enableButton;
     private final Button pauseButton;
     private final Button unpairButton;
@@ -113,6 +119,8 @@ public final class RemotePanel {
     private String grantedKey = "";
     private String busy = "";
     private boolean polling;
+    private boolean editingScopes;
+    private String pairedScopeHostKey = "";
     private long lastPollAt;
     private boolean active;
     private boolean destroyed;
@@ -141,6 +149,11 @@ public final class RemotePanel {
             return thread;
         });
         this.uiPrefs = activity.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE);
+        this.storeListener = () -> post(() -> {
+            if (destroyed) return;
+            reloadStoreState();
+            updateUi();
+        });
         statusView = activity.findViewById(R.id.remote_status);
         detailView = activity.findViewById(R.id.remote_detail);
         nativeStatusView = activity.findViewById(R.id.native_status);
@@ -167,6 +180,10 @@ public final class RemotePanel {
         abandonButton = activity.findViewById(R.id.remote_abandon_button);
         pairedSection = activity.findViewById(R.id.remote_paired_section);
         pairedInfo = activity.findViewById(R.id.remote_paired_info);
+        pairedScopeHint = activity.findViewById(R.id.remote_paired_scope_hint);
+        pairedScopeContainer = activity.findViewById(R.id.remote_paired_scope_container);
+        pairedScopeSaveButton = activity.findViewById(R.id.remote_scope_save_button);
+        manageScopesButton = activity.findViewById(R.id.remote_manage_scopes_button);
         enableButton = activity.findViewById(R.id.remote_enable_button);
         pauseButton = activity.findViewById(R.id.remote_pause_button);
         unpairButton = activity.findViewById(R.id.remote_unpair_button);
@@ -190,6 +207,8 @@ public final class RemotePanel {
             updateUi();
         });
         unpairButton.setOnClickListener(view -> confirmUnpair());
+        manageScopesButton.setOnClickListener(view -> toggleScopeEditor());
+        pairedScopeSaveButton.setOnClickListener(view -> saveLocalScopes());
         try {
             Shizuku.addRequestPermissionResultListener(shizukuListener);
         } catch (Throwable ignored) {
@@ -201,6 +220,7 @@ public final class RemotePanel {
         active = true;
         reloadStoreState();
         loadOwnFingerprint();
+        DeviceStateMonitor.addListener(storeListener);
         DeviceStateMonitor.notifyChanged();
         handler.removeCallbacks(ticker);
         handler.post(ticker);
@@ -208,12 +228,14 @@ public final class RemotePanel {
 
     public void onPause() {
         active = false;
+        DeviceStateMonitor.removeListener(storeListener);
         handler.removeCallbacks(ticker);
     }
 
     public void onDestroy() {
         destroyed = true;
         active = false;
+        DeviceStateMonitor.removeListener(storeListener);
         handler.removeCallbacks(ticker);
         try {
             Shizuku.removeRequestPermissionResultListener(shizukuListener);
@@ -265,6 +287,12 @@ public final class RemotePanel {
     private void reloadStoreState() {
         PairedHost storedPaired = RemoteStore.loadPaired(activity);
         paired = storedPaired;
+        if (paired == null) {
+            editingScopes = false;
+            pairedScopeBoxes.clear();
+            if (pairedScopeContainer != null) pairedScopeContainer.removeAllViews();
+            pairedScopeHostKey = "";
+        }
         PendingPairing storedPending = RemoteStore.loadPending(activity);
         if (paired != null && storedPending != null) {
             RemoteStore.clearPending(activity);
@@ -538,6 +566,90 @@ public final class RemotePanel {
             if (box != null && box.isChecked()) selected.add(scope);
         }
         return selected;
+    }
+
+    private void toggleScopeEditor() {
+        if (paired == null || !busy.isEmpty()) return;
+        editingScopes = !editingScopes;
+        pairedScopeHostKey = "";
+        if (editingScopes) {
+            rebuildPairedScopeChoices();
+        } else {
+            pairedScopeBoxes.clear();
+            pairedScopeContainer.removeAllViews();
+        }
+        updateUi();
+    }
+
+    private void rebuildPairedScopeChoices() {
+        if (paired == null) return;
+        pairedScopeBoxes.clear();
+        pairedScopeContainer.removeAllViews();
+        String hostKey = String.join(",", paired.hostScopes);
+        String localKey = String.join(",", paired.localScopes);
+        pairedScopeHostKey = hostKey + "|" + localKey;
+        for (final String scope : supportedLocalScopes) {
+            boolean hostApproved = paired.hostScopes.contains(scope);
+            boolean accepted = paired.localScopes.contains(scope);
+            CheckBox box = new CheckBox(activity);
+            String state = hostApproved
+                    ? (accepted ? "已生效" : "Host 已批准，本机未接受")
+                    : (accepted ? "本机已接受，等待 DSH 授权" : "等待 DSH 授权");
+            box.setText(scopeLabel(scope) + " — " + scopeDescription(scope) + "\n状态：" + state);
+            box.setTextSize(13f);
+            box.setPadding(0, 0, 0, 0);
+            box.setChecked(accepted);
+            box.setEnabled(busy.isEmpty() && !polling);
+            pairedScopeBoxes.put(scope, box);
+            pairedScopeContainer.addView(box);
+        }
+    }
+
+    private List<String> selectedPairedLocalScopes() {
+        List<String> selected = new ArrayList<>();
+        for (String scope : supportedLocalScopes) {
+            CheckBox box = pairedScopeBoxes.get(scope);
+            if (box != null && box.isChecked()) selected.add(scope);
+        }
+        return selected;
+    }
+
+    private void saveLocalScopes() {
+        if (paired == null || !busy.isEmpty()) return;
+        final List<String> selected = selectedPairedLocalScopes();
+        if (selected.isEmpty()) {
+            setError("至少保留一项本机愿意接受的能力；要完全停用请暂停常驻连接或解除配对。");
+            updateUi();
+            return;
+        }
+        busy = "local-scopes";
+        lastError = "";
+        updateUi();
+        io.execute(() -> {
+            try {
+                PairedHost updated = RemoteStore.updateLocalScopes(activity, selected);
+                if (updated == null) throw new IllegalStateException("本机尚未完成配对");
+                post(() -> {
+                    busy = "";
+                    paired = updated;
+                    editingScopes = false;
+                    pairedScopeBoxes.clear();
+                    pairedScopeContainer.removeAllViews();
+                    pairedScopeHostKey = "";
+                    notice = RemoteDeviceService.isRunning()
+                            ? "本机权限已保存，正在用新的权限重连 DSH…"
+                            : "本机权限已保存；下次启动常驻服务时生效。";
+                    updateUi();
+                    if (RemoteDeviceService.isRunning()) RemoteDeviceService.refreshSession(activity);
+                });
+            } catch (Exception error) {
+                post(() -> {
+                    busy = "";
+                    setError(friendlyError(error));
+                    updateUi();
+                });
+            }
+        });
     }
 
     private void activatePending() {
@@ -858,6 +970,19 @@ public final class RemotePanel {
             }
             text.append("\n启用后需保持常驻通知；可在系统设置中允许后台运行/忽略电池优化以降低断连。Shizuku 可选：仅在启用并授权后解锁 scrcpy 视频/音频、剪贴板同步、键盘输入、强制停止、电源/亮度控制、非共享存储文件和 shell；不授权不影响原生能力。");
             pairedInfo.setText(text.toString());
+            boolean editing = editingScopes;
+            pairedScopeHint.setVisibility(editing ? View.VISIBLE : View.GONE);
+            pairedScopeContainer.setVisibility(editing ? View.VISIBLE : View.GONE);
+            pairedScopeSaveButton.setVisibility(editing ? View.VISIBLE : View.GONE);
+            manageScopesButton.setText(editing
+                    ? R.string.remote_manage_scopes_close : R.string.remote_manage_scopes);
+            manageScopesButton.setEnabled(canInteract);
+            if (editing) {
+                String currentKey = String.join(",", paired.hostScopes)
+                        + "|" + String.join(",", paired.localScopes);
+                if (!currentKey.equals(pairedScopeHostKey)) rebuildPairedScopeChoices();
+                for (CheckBox box : pairedScopeBoxes.values()) box.setEnabled(canInteract);
+            }
             enableButton.setEnabled(canInteract);
             pauseButton.setEnabled(canInteract && !RemoteRuntime.STOPPED.equals(runtime.phase));
             unpairButton.setEnabled(canInteract);

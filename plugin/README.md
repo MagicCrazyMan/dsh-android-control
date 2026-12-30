@@ -325,8 +325,9 @@ fix with `freshError` when one exists.
   foreground service type. It requires the separate `location` scope granted by the
   DSH owner, accepted on the phone during pairing, and Location permission granted to
   the helper app ("授权定位权限"). It does not need the `shell` scope or Shizuku and
-  never runs adb shell commands. Existing helpers/pairings must be updated and
-  re-paired to obtain the new scope; missing scope/permission yields a clear error.
+  never runs adb shell commands. Existing pairings can add `location` from DSH device
+  permissions and the helper's "管理本机权限" without re-pairing; missing
+  scope/permission yields a clear error.
 - **adb connection**: a bundled probe jar is pushed to `/data/local/tmp` and run via
   `app_process` as the shell user (which already holds location grants). ColorOS 14
   redacts coordinates in `dumpsys location`, so the probe reads LocationManager
@@ -349,8 +350,8 @@ and the user dismisses it normally.
   (`POST_NOTIFICATIONS` on Android 13+, plus app/channel notifications not disabled).
   The helper app shows notification permission status and an "授权通知权限" button. It
   uses the app's native notification backend, never Shizuku or adb shell. Existing
-  helpers/pairings must be updated and re-paired to obtain the new scope; missing
-  scope/permission yields a clear error.
+  pairings can add `notify` from DSH device permissions and the helper's "管理本机权限"
+  without re-pairing; missing scope/permission yields a clear error.
 - **adb connection**: `android_notify` is not supported and returns a clear error.
 - Notification title/body validation is enforced on both the Host and the helper; the
   body is sent only over the authenticated device channel and is not written to plugin
@@ -405,15 +406,21 @@ display. Pass `device: true` to use physical pixels, or an `element` id from
   owner (generation, renewal, key protection). Direct public binding lacks an
   edge proxy's DDoS protection, so bind only trusted LAN/Tailscale/VPN
   addresses.
-- **Location is on demand only**: APP mode needs the updated helper APK, a re-pairing
-  that accepts `location`, and the phone runtime Location permission; adb mode needs
-  Location enabled and `app_process`. Fresh fixes may time out indoors; no reverse
-  geocoding, background tracking, or coordinate logging.
-- **Notifications are APP-mode only**: requires the updated helper APK, a pairing that
-  accepts `notify`, and Android notification permission. Adb mode is unsupported; old
-  helpers or missing permission return an error. No scheduled delivery, cancel/list
-  history, or custom icon/action support; notifications stay in the shade until the
-  user dismisses them.
+- **Location is on demand only**: APP mode needs the updated helper APK, `location`
+  accepted on both sides (existing pairings can add it without re-pairing), and the
+  phone runtime Location permission; adb mode needs Location enabled and
+  `app_process`. Fresh fixes may time out indoors; no reverse geocoding, background
+  tracking, or coordinate logging.
+- **Notifications are APP-mode only**: requires the updated helper APK, `notify`
+  accepted on both sides (existing pairings can add it without re-pairing), and
+  Android notification permission. Adb mode is unsupported; old helpers or missing
+  permission return an error. No scheduled delivery, cancel/list history, or custom
+  icon/action support; notifications stay in the shade until the user dismisses them.
+- **Scope changes do not re-pair**: DSH stores the Host-approved set and the helper
+  stores the locally accepted set; the session uses their intersection. Each side can
+  change its own set, including adding scopes after an app/plugin update; new scopes
+  are never granted automatically. `hello-ack.hostScopes` carries the full Host grant
+  so the helper can show "Host approved / local not accepted" or "waiting for DSH grant".
 - **File transfer is file-only**: directories are browse/upload targets, not
   recursive transfers; no delete/rename/mkdir/resume; symbolic links and special
   files are rejected; only configured writable roots are reachable (no `/data/data`,

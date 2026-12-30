@@ -107,7 +107,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 3. DSH 只建立待批准请求；所有者核对手机公钥指纹后批准，并选择不超过邀请范围的能力。批准记录写入设备注册表后才生效。
 4. 手机用带签名的只读状态请求取得批准结果。本机用户再选择愿意接受的能力子集，保存配对记录并启动常驻服务。最终能力是 DSH 批准与本机接受的交集。
 5. 每次连接先申请挑战，再签名换取一次性票据。手机验证 DSH 主机用保存的主机私钥对本次 `sessionId` 和 `clientNonce` 的签名，随后才用票据建立 WSS。
-6. 建立 WSS 后，设备发送 `hello`（协议版本、App 版本、本机接受的 scope、能力名）；Host 回 `hello-ack`，其中 scope 是 Host 会话授权与本机接受范围的交集。双方都在各自边界再检查 scope。
+6. 建立 WSS 后，设备发送 `hello`（协议版本、App 版本、本机接受的 scope、能力名）；Host 回 `hello-ack`，其中 `scopes` 是 Host 授权与本机接受范围的交集，`hostScopes` 是 Host 当前批准的完整集合。双方都在各自边界再检查 scope。
 
 协议版本当前为 `1`；P-256 公钥为 X.509 SubjectPublicKeyInfo，签名为 SHA-256 ECDSA ASN.1 DER，二进制字段为无填充 base64url。
 
@@ -154,7 +154,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 
 ```json
 {"type":"hello","protocolVersion":1,"appVersion":"0.4.0","scopes":["observe","input"],"capabilities":["input.tap","ui.field","screen.capture"],"operationStates":{"input.tap":{"available":true,"backend":"native"},"input.key":{"available":false,"reason":"shizuku-not-authorized"}},"backendStates":{"shizuku":"not-authorized"}}
-{"type":"hello-ack","protocolVersion":1,"hostId":"...","sessionId":"...","deviceId":"...","scopes":["observe","input"],"heartbeatMs":20000,"serverTime":0,"features":["capability-update"]}
+{"type":"hello-ack","protocolVersion":1,"hostId":"...","sessionId":"...","deviceId":"...","scopes":["observe","input"],"hostScopes":["observe","input","location"],"heartbeatMs":20000,"serverTime":0,"features":["capability-update"]}
 {"type":"capability-update","capabilities":["input.tap","ui.field","screen.capture","input.key"],"operationStates":{"input.key":{"available":true,"backend":"shizuku"}},"backendStates":{"shizuku":"ready"}}
 {"type":"rpc","id":"...","method":"input.tap","params":{"x":100,"y":200},"timeoutMs":10000}
 {"type":"result","id":"...","ok":true,"result":{}}
@@ -166,7 +166,7 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 - 同一设备的新连接替换旧连接（close code 4001）。授权撤销或权限变化关闭连接（4003）。
 - Host 不缓存离线命令；离线时请求直接失败。RPC 有超时与结果大小限制，当前跨任务序列化执行。
 - 设备在每次操作上再次检查有效 scope、参数类型和截止时间。
-- `operationStates` 最多 96 项、`backendStates` 最多 16 项、名称与原因码有固定格式和长度上限；Host 校验失败时按协议错误关闭连接。只有 `hello-ack` 含 `features: ["capability-update"]` 时 helper 才发送 `capability-update`，更新整包替换能力快照且不改变 scope 或授权。旧 Host 不提供该 feature、也不读取 `operationStates`，继续使用 `capabilities`。
+- `operationStates` 最多 96 项、`backendStates` 最多 16 项、名称与原因码有固定格式和长度上限；Host 校验失败时按协议错误关闭连接。只有 `hello-ack` 含 `features: ["capability-update"]` 时 helper 才发送 `capability-update`，更新整包替换能力快照且不改变 scope 或授权。`hostScopes` 是可选兼容字段（旧 Host 不发送、旧 helper 忽略未知字段）：helper 用它更新本地显示的 Host 批准集合，并验证当前有效 `scopes` 是它的子集；不会因 Host 单方面增加而扩大会话权限。
 
 ### 有界二进制结果
 
@@ -187,6 +187,17 @@ Node 实现在 `plugin/lib/device-auth.js`，Java 实现在
 ## 当前 APP 操作与 scope
 
 APP 模式按**原生优先、Shizuku 可选**实现。scope 仍是 Host 与本机共同授予的授权上限，但不等于某项操作当前一定可用；本地无障碍/定位/文件访问权限、Android 版本和可选的 Shizuku 授权共同决定实际可用性。helper 在 `hello`（以及协商后的 `capability-update`）中上报：
+
+### 权限与配对分离
+
+配对（设备密钥、主机身份、`deviceId`）与 scope 授权是两套独立状态：
+
+- Host 侧保存 `HostGrantedScopes`（所有者在「Android 设备」中修改）；手机侧保存 `DeviceAcceptedScopes`（用户在 helper 中「管理本机权限」修改）。会话有效权限始终是两者交集。
+- 任一方修改自己的集合都不需要重新配对、不更换 `deviceId`，只关闭当前会话并在重连后重新计算交集；Host 修改设备 scope 仍按既有逻辑撤销当前票据和连接。
+- helper 的已配对卡片可以随时打开权限管理，列表显示全部本机支持的能力与当前状态（已生效 / Host 已批准本机未接受 / 等待 DSH 授权）；保存后重连常驻服务。
+- 默认拒绝新能力：App 升级只扩充“本机支持列表”，不会把新 scope 自动加入已配对的 `localScopes`；Host 插件升级也不会自动写入已有设备的授权集合，必须两边分别明确启用。
+- Host 的 `hello-ack.hostScopes` 完整集合让 helper 能显示 Host 新批准但本机尚未接受的权限；旧 Host 不提供该字段时 helper 仍可管理本地权限，但“Host 已批准”显示可能滞后到下一次重新配对/重连。
+- 设备身份与规则/任务绑定不因 scope 修改而变化；只有用户主动解除配对、撤销设备或密钥丢失时才产生新的 `deviceId`。
 
 - `capabilities`：当前实际可用的能力名（旧 Host 仍可读取）；
 - `operationStates`：每个能力/操作的状态，`{ available: true, backend: "native"|"shizuku" }` 或 `{ available: false, reason: "<原因码>" }`；
@@ -303,9 +314,9 @@ Android 11+ 且用户授予“所有文件访问”时，共享存储内且在 H
 本机接受时都包含 `files` scope；Host 会按根目录在 `/android/info.fileRoots` 中报告原生/
 Shizuku 可用性，供文件界面禁用当前不可用的根目录并提示原因。
 
-`location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 helper 将 `location.get` 上报为不可用（原因 `location-permission-required`）并在执行时拒绝；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要升级 helper APK 并重新配对（新邀请包含 `location`）后才能在手机侧接受；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
+`location` scope 与 `location.get` 能力独立于 Shizuku：即使 Shizuku 未运行，仅接受 `location` 的配对也能建立会话并回复定位查询。helper 在 Manifest 声明 `ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`、`FOREGROUND_SERVICE_LOCATION`，常驻服务前台类型为 `specialUse|location`；仅在 App 已获系统定位权限且本机接受 `location` 时启用 location 前台类型。Android 运行时权限由 App 内“授权定位权限”按钮请求（同时请求精确与粗略，用户可只给粗略）；App 内每次重建前台类型时同时刷新权限状态。未授予系统定位权限时 helper 将 `location.get` 上报为不可用（原因 `location-permission-required`）并在执行时拒绝；系统定位总开关关闭时返回 `locationEnabled:false`。定位结果不经过 shell 命令、不写日志；读取成功会显示一次性 Toast `DSH：读取设备位置`。旧版 helper 不认识 `location` scope 或没有 `location.get` 能力，需要先升级 helper APK；升级后可在 Host 设备权限与 helper「管理本机权限」中分别补授，不需要重新配对；Host 在缺少能力/scope 时给出升级或授权提示，不退回 shell。
 
-`notify` scope 与 `notify.post` 能力同样独立于 Shizuku：仅接受 `notify` 的配对也能建立会话并推送通知。helper 在 Manifest 声明 `POST_NOTIFICATIONS`，Android 13+ 在常驻服务启动流程中请求该运行时权限，并在 App 内提供“通知权限”状态和“授权通知权限”按钮（已请求且系统不再弹窗时跳转应用通知设置）；能力检查还要求应用通知开关开启且独立渠道 `dsh_agent_notifications` 未被关闭。未满足时 helper 将 `notify.post` 上报为不可用（原因 `notification-permission-required`）并在执行时拒绝。通知使用独立渠道「DSH 代理通知」（默认重要性、可展开 BigText、锁屏默认隐藏正文、点击打开 helper），标题默认 `DSH 通知`、最多 120 码点，正文必填、最多 2000 码点；Host 的 `lib/notifications.js` 与 helper 的 `AgentNotification` 双重校验相同规则。通知内容不经过 shell、不写日志、不写 `state.json`，也不会在服务停止/解除配对时自动清除（由用户清除）。旧版 helper 不认识 `notify` scope 或没有 `notify.post` 能力，需要升级 helper APK 并重新配对（新邀请包含 `notify`）后才能在手机侧接受；Host 在缺少能力/scope/权限时给出升级或授权提示，不退回 shell 或 Shizuku。
+`notify` scope 与 `notify.post` 能力同样独立于 Shizuku：仅接受 `notify` 的配对也能建立会话并推送通知。helper 在 Manifest 声明 `POST_NOTIFICATIONS`，Android 13+ 在常驻服务启动流程中请求该运行时权限，并在 App 内提供“通知权限”状态和“授权通知权限”按钮（已请求且系统不再弹窗时跳转应用通知设置）；能力检查还要求应用通知开关开启且独立渠道 `dsh_agent_notifications` 未被关闭。未满足时 helper 将 `notify.post` 上报为不可用（原因 `notification-permission-required`）并在执行时拒绝。通知使用独立渠道「DSH 代理通知」（默认重要性、可展开 BigText、锁屏默认隐藏正文、点击打开 helper），标题默认 `DSH 通知`、最多 120 码点，正文必填、最多 2000 码点；Host 的 `lib/notifications.js` 与 helper 的 `AgentNotification` 双重校验相同规则。通知内容不经过 shell、不写日志、不写 `state.json`，也不会在服务停止/解除配对时自动清除（由用户清除）。旧版 helper 不认识 `notify` scope 或没有 `notify.post` 能力，需要先升级 helper APK；升级后可在 Host 设备权限与 helper「管理本机权限」中分别补授，不需要重新配对；Host 在缺少能力/scope/权限时给出升级或授权提示，不退回 shell 或 Shizuku。
 
 Shizuku 是可选后端：仅在需要上述 Shizuku 专属能力时才由用户启动并授权，未安装/未运行/未授权时 helper 仍可连接并执行原生能力。Shizuku 通过官方 `UserService` 启动 shell 身份进程（UID 2000）。当前 Shizuku API 13.1.5 已移除旧的 `newProcess` 接口；UserService 是官方支持的替代。使用 root 身份启动的 Shizuku 会被 App 拒绝，不会借道获得 root。每个命令是短生命周期进程，有超时、输出上限与截断标记；App 销毁服务时解绑。
 

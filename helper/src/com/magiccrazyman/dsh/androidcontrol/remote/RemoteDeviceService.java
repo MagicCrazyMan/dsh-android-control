@@ -36,6 +36,8 @@ public final class RemoteDeviceService extends Service {
     public static final String ACTION_STOP = "com.magiccrazyman.dsh.androidcontrol.action.REMOTE_STOP";
     public static final String ACTION_REFRESH_FOREGROUND =
             "com.magiccrazyman.dsh.androidcontrol.action.REMOTE_REFRESH_FOREGROUND";
+    public static final String ACTION_REFRESH_SESSION =
+            "com.magiccrazyman.dsh.androidcontrol.action.REMOTE_REFRESH_SESSION";
     private static final String CHANNEL_ID = "dsh_remote";
     private static final int NOTIFICATION_ID = 17322;
 
@@ -78,6 +80,17 @@ public final class RemoteDeviceService extends Service {
             context.startService(intent);
         } catch (Exception ignored) {
             // The service is not running; there is nothing to pause.
+        }
+    }
+
+    /** Reconnect with the current local scopes; never starts a stopped service. */
+    public static void refreshSession(Context context) {
+        if (!running) return;
+        Intent intent = new Intent(context, RemoteDeviceService.class).setAction(ACTION_REFRESH_SESSION);
+        try {
+            context.startService(intent);
+        } catch (RuntimeException ignored) {
+            // The service may have stopped between the check and the call.
         }
     }
 
@@ -133,6 +146,11 @@ public final class RemoteDeviceService extends Service {
             if (session == null && operations == null) startSession();
             return START_STICKY;
         }
+        if (ACTION_REFRESH_SESSION.equals(action)) {
+            goForeground();
+            startSession();
+            return START_STICKY;
+        }
         goForeground();
         if (ACTION_STOP.equals(action)) {
             stopSession();
@@ -178,6 +196,13 @@ public final class RemoteDeviceService extends Service {
                 (phase, detail, scopes) -> {
                     RemoteRuntime.publish(phase, detail, scopes);
                     updateNotification();
+                }, hostScopes -> {
+                    try {
+                        PairedHost updated = RemoteStore.updateHostScopes(this, hostScopes);
+                        if (updated != null) DeviceStateMonitor.notifyChanged();
+                    } catch (Exception ignored) {
+                        // Keep the existing local record if persistence fails.
+                    }
                 }, appVersion());
         session.start();
     }

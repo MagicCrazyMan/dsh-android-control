@@ -208,6 +208,8 @@ adb install -r path/to/dsh-android-control-helper.apk
    身份执行命令，风险最高）。Shizuku 授权是手机本地的可选后端权限，只在已批准的 scope
    内解锁需要它的功能，不会扩大 scope；实际可用性由手机当前权限/服务状态决定。只授予你信任的能力；不需要 Shell 时不要勾选。
 
+权限与配对已分离：DSH 侧在「设置 → Android 设备」中修改 Host 批准的 scope，手机侧在 helper 的已配对卡片中点击「管理本机权限」修改本机接受的 scope；两边可以各自修改、无需重新配对，实际会话权限始终是两者交集。App 升级新增的 scope 默认不在本机接受列表中，Host 插件升级也不会自动修改已有设备的批准列表，必须两边分别明确启用。只有解除配对、撤销设备或设备密钥丢失才需要重新配对；权限调整不会更换 `deviceId`。
+
 ### 安全风险与隐私（必读）
 
 > **绝对不要连接不信任或来源不明的 DSH 服务。** 不要输入来历不明的 DSH 地址、配对码或
@@ -272,7 +274,7 @@ adb install -r path/to/dsh-android-control-helper.apk
 
 `android_location` 返回手机位置（`latitude`/`longitude` 为 WGS84 十进制度、`accuracyMeters`、`ageMs`、`fixTime`、`provider`、`source`、`mock`）。默认优先返回最近的缓存位置；没有缓存或传 `fresh: true` 时尝试获取新定位，`timeoutMs` 默认 10000（1000–30000）。
 
-- **APP 模式（不走 adb shell）**：使用 helper App 自身的 Android 定位权限（`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`）与常驻服务的 `location` 前台服务类型，不经过 Shizuku，也不需要 `shell` scope。需要 DSH 所有者授予 `location` scope、手机配对时勾选“定位”，并在 helper App 中点击“授权定位权限”。旧版 helper 与既有配对需更新 helper APK 并重新配对后才能获得该能力；未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
+- **APP 模式（不走 adb shell）**：使用 helper App 自身的 Android 定位权限（`ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`）与常驻服务的 `location` 前台服务类型，不经过 Shizuku，也不需要 `shell` scope。需要 DSH 所有者授予 `location` scope、手机本机接受“定位”，并在 helper App 中点击“授权定位权限”。既有配对升级 helper/Host 后，可在两边权限设置中补授 `location`，无需重新配对；旧版 helper 需先升级。未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
 - **adb 模式**：随包的小探针 jar 通过 `app_process` 以 shell 身份读取 `LocationManager`，不安装 APK，也不修改系统定位开关。ColorOS 14 的 `dumpsys location` 会把坐标脱敏为 `xx.xx****`，因此不使用它作为位置来源。
 - 两者都要求手机系统定位已开启。`fresh` 可能短暂激活 GPS/网络定位；室内/信号差时可能超时，此时会返回缓存并附 `freshError`，否则返回可操作错误。坐标为 WGS84，不做逆地理编码；`mock: true` 表示位置被模拟。skill 要求仅在任务确实需要手机位置时调用，不轮询、不修改系统设置，也不在日志或状态文件保存坐标。
 
@@ -280,7 +282,7 @@ adb install -r path/to/dsh-android-control-helper.apk
 
 `android_notify` 在 APP 连接模式下向手机通知栏推送一条通知。`text` 必填（非空，最多 2000 字符），`title` 可选（默认 `DSH 通知`，最多 120 字符）；通知使用独立渠道「DSH 代理通知」，支持展开长正文，点击打开 helper App，用户可在通知栏手动清除。通知正文不写入插件日志或 `state.json`。
 
-- **APP 模式**：需要 DSH 所有者授予 `notify` scope、手机配对时勾选「通知」，并在 helper App 中允许系统通知权限（Android 13+ 为 `POST_NOTIFICATIONS`；App 内提供「授权通知权限」状态与按钮，应用或渠道通知被关闭时也会提示）。`notify.post` 由 helper 原生通知实现，不经过 Shizuku，也不需要 `shell` scope。旧版 helper 与既有配对需更新 helper APK 并重新配对后才能获得该能力；未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
+- **APP 模式**：需要 DSH 所有者授予 `notify` scope、手机本机接受「通知」，并在 helper App 中允许系统通知权限（Android 13+ 为 `POST_NOTIFICATIONS`；App 内提供「授权通知权限」状态与按钮，应用或渠道通知被关闭时也会提示）。`notify.post` 由 helper 原生通知实现，不经过 Shizuku，也不需要 `shell` scope。既有配对升级 helper/Host 后，可在两边权限设置中补授 `notify`，无需重新配对；旧版 helper 需先升级。未授予 scope/权限或旧 helper 会明确报错，不会退回 shell。
 - **adb 模式**：不支持 `android_notify`，会返回明确错误。
 
 ## 实时画面面板
@@ -731,7 +733,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
   被禁用，其他会重建流的操作会自动结束并导出录制。页面隐藏、切后台或关闭页面时的持续
   录制不受保证（隐藏会自动收尾）；长录制受浏览器 Blob 内存上限约束，不做分段落盘、
   暂停/续录，也不支持图片流模式录制。
-- **定位仅按需查询**：APP 模式需要更新后的 helper APK、接受 `location` scope 的重新配对以及手机定位权限（精确或粗略）；adb 模式需要系统定位开启且 `app_process` 可用。室内 fresh 定位可能超时，不支持逆地理编码、后台连续定位或坐标落盘日志。
+- **定位仅按需查询**：APP 模式需要更新后的 helper APK、DSH 与本机两边接受 `location` scope 以及手机定位权限（精确或粗略；已有配对可在权限设置中直接补授，无需重新配对）；adb 模式需要系统定位开启且 `app_process` 可用。室内 fresh 定位可能超时，不支持逆地理编码、后台连续定位或坐标落盘日志。
 - **通知仅支持 APP 模式**：需要更新后的 helper APK、包含 `notify` 的配对以及手机通知权限；旧 helper、未授权 scope 或未允许通知时明确报错，不回退 adb 或 Shizuku。通知会保留在通知栏直到用户清除，不支持定时发送、撤回/列出历史通知或自定义图标/按钮。
 - **文件传输仅支持普通文件**：不支持上传/下载整个目录、断点续传、删除、重命名或新建
   目录；目标父目录必须已存在。只能访问 shell 用户可读写的 `fileRoots`，不支持
@@ -760,7 +762,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 | 截图很慢 / 点不动 | `android_status` 看前台应用；必要时 `android_ui` 用元素 id 点击 |
 | 中文输入无反应 | `android_status` 看 `adbKeyboardInstalled`；先 tap 输入框使其获得焦点 |
 | 定位失败 / 无结果 | 先确认手机系统定位开启；APP 模式检查 `location` scope、helper App 的“授权定位权限”和旧版 helper/配对升级；adb 模式检查当前设备与 `app_process` 可用 |
-| 通知推送失败 | 仅 APP 模式支持：确认选中了已配对的 APP 设备、DSH 与本机均授予 `notify` scope，并在 helper App 中允许通知（点“授权通知权限”或系统设置）；旧版 helper/配对需升级并重新配对 |
+| 通知推送失败 | 仅 APP 模式支持：确认选中了已配对的 APP 设备、DSH 与本机均授予 `notify` scope（已有配对可在两边权限设置中补授），并在 helper App 中允许通知（点“授权通知权限”或系统设置）；旧版 helper 需升级 |
 | 重启后第一张截图是充电动画 / USB 弹窗 | 插件会自动滑动/BACK 清除；仍出现则再截一次 |
 | 视频流失败（画面提示「视频流失败」，不会自动切换图片流） | 检查 `android_shell` 里能否运行 `app_process`，或点「刷新」重试、手动切换到「图片流」使用 MJPEG |
 | 视频流帧率一直是 0 | 打开浏览器控制台看 `VideoDecoder` 报错；确认 URL 是 `127.0.0.1`（安全上下文） |
