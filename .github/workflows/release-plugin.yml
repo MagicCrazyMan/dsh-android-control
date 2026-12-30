@@ -104,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run check:client
-          for test in validate buffer-test files-test app-files-test app-capabilities-test device-pairing-test device-channel-test app-device-routing-test location-test notify-test device-protocol-interop-test channel-test panel-ws-test client-loader-test client-modules-test; do
+          for test in validate buffer-test files-test app-files-test app-capabilities-test device-pairing-test device-channel-test app-device-routing-test location-test notify-test app-notifications-test device-protocol-interop-test channel-test panel-ws-test client-loader-test client-modules-test; do
             echo "== ${test} =="
             node "tools/${test}.mjs"
           done

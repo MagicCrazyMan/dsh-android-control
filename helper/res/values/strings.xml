@@ -13,7 +13,7 @@
     <string name="coloros_warning">ColorOS 在低电量、省电模式或后台清理时，可能自动停止无障碍应用，导致本助手停止工作、面板读取输入框失败。\n\n建议：点击“电池优化设置”将本应用设为“不优化”，并在应用信息中允许自启动/后台运行。DSH 面板读取输入框失败时，请回到本页面确认无障碍服务仍为“已开启并连接”，必要时重新开关或重新打开本应用。</string>
     <string name="about_title">这个应用做什么</string>
     <string name="about_body">本应用有两种用途：\n\n1. 无障碍字段助手：响应经 adb forward 到达的本机 DSH 面板请求，只读取当前焦点输入框的文本、光标/选区和字段身份；密码框只返回 masked 标记。\n\n2. 配对式 APP 连接：在 DSH 所有者批准、且你本机明确接受后，主动连接已配对的 DSH 主机。定位、无障碍观察与文本编辑、应用列表/启动、单指手势、音量、原生截图、通知推送/读取和共享存储文件等原生能力不需要 Shizuku 或 adb；只有在需要 scrcpy 视频/音频、剪贴板同步、键盘输入、强制停止、电源/亮度控制、非共享存储文件或 shell 时，才需要在手机上额外授权 Shizuku（ADB shell 身份，非 root）。APP 连接不依赖 adb，不需要开放手机入站端口。\n\n通知推送（notify）与通知读取（notifications）是两个独立权限：推送只向通知栏发送本应用创建的通知；读取需要在系统设置开启通知使用权，可读取当前通知栏和其他应用在连接期间产生的新通知。读取到的通知内容不会保存到本机文件或日志。\n\n本应用不保存输入内容或屏幕内容；配对记录经 Android Keystore 加密，可在页面内随时解除配对。</string>
-    <string name="footer">可选组件 · v0.5.0</string>
+    <string name="footer">可选组件 · v0.6.0</string>
     <string name="a11y_description">仅供 DeepSeek Harness 安卓远程控制使用：响应本机或已配对主机的请求，读取当前焦点输入框、界面树和前台应用，按需截取屏幕，执行单指手势、系统导航动作和焦点输入框文本替换；不持续抓屏、不记录按键。</string>
     <string name="remote_title">APP 远程连接</string>
     <string name="remote_intro">在 DSH 中生成一次性邀请并批准后，手机可主动连接 DSH，不需要 adb 或 Shizuku。配对只建立通道；本机会再次选择接受的能力，并可随时暂停或解除。Shizuku 仅作为可选增强，用于授权使用其专属功能。</string>
