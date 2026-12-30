@@ -299,7 +299,8 @@ adb install -r path/to/dsh-android-control-helper.apk
 - **list**：返回 Host 内存中最近收到的通知（最多 100 条/15 分钟，不落盘）；断线期间的通知不补发。
 - **来源设备**：工具结果带 `serial`（`app:<deviceId>`）与 `deviceInfo`（配对名称、型号、厂商、Android 版本、helper 版本、在线状态）；自动化观察的 `device` 字段包含对应的设备 id/名称/型号/厂商/系统与 helper 版本，因此 DSH 可以区分是哪个设备传来的通知。
 - 图标与图片：通知会带 `images` 字段列出可用类型（`smallIcon` / `largeIcon` / `picture`）。默认 `includeImages: true` 会把通知图片、大图标、小图标按优先级缩成有界缩略图并作为图像附件返回给模型（`imageLimit` 默认 4，范围 1–8；小图标仅在前两类不足时补充）；设为 `false` 可只返回元数据。图片只在通知仍处于当前通知栏时可取；模型不接受图像或附件服务不可用时只返回元数据与警告。**附件会保存到 DSH 的附件存储并进入会话**，与截图附件行为一致。自定义 `RemoteViews` 内的图片、MessagingStyle 消息中的内嵌图片等未通过标准 extras 暴露的内容仍无法提取。
-- 通知内容只通过已认证的设备通道传输，默认只在 Host 内存和投递到自动化会话时出现；不写日志、`state.json` 或规则文件。Android 15 起系统可能隐藏疑似 OTP 的正文并标记 `contentMayBeRedacted`；使用自定义 `RemoteViews` 的通知可能没有可读标题/正文。
+- 通知内容只通过已认证的设备通道传输，默认只在 Host 内存和投递到自动化会话时出现；不写日志、`state.json` 或规则文件。Android 15 起系统可能隐藏被标记为敏感的通知正文并标记 `contentMayBeRedacted`，可通过 helper 的敏感通知读取授权显式解除；使用自定义 `RemoteViews` 的通知可能没有可读标题/正文。
+- **敏感通知正文授权（Android 15+）**：系统默认会对未被信任的通知监听器脱敏敏感通知正文。helper App 在 Android 15+ 显示“敏感通知读取”状态；Shizuku 可用时提供“允许读取敏感通知”按钮，授权前展示风险警告并二次确认，经 Shizuku 写入当前 helper 包的 AppOps 后自动重连通知监听。该授权不新增 DSH scope，仅影响当前 helper 包，可随时撤销；开启后敏感正文可能经已授权的通知读取发送给 DSH，并进入自动化会话记录。Android 15 以下或 Shizuku 不可用时不显示该按钮。
 
 `android_notification_watch` 用规则把匹配通知投递到已有 Schedule 任务：
 

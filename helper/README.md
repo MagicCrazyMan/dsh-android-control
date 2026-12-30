@@ -11,7 +11,7 @@
 - 正式版与 debug 版共用同一源码；正式发布必须使用仓库之外的长期签名密钥，不要使用 debug 签名分发
 - 随 npm 插件分发的 APK：发布时由 GitHub Actions 注入 `plugin/assets/dsh-android-control-helper.apk`；
   该文件和各版本 APK 不提交到 git，签名 APK 与 `helper-manifest.json` 归档在 GitHub Release 的 `helper-v<版本>` 中
-- 最低 Android 8.0（API 26），目标 Android 14（API 34）
+- 最低 Android 8.0（API 26），目标 Android 15（API 35）
 - 不需要 root；不申请悬浮窗、不抓屏、不监听按键、不保存输入内容；仅在用户授予定位权限并接受 `location` 能力时按需读取位置，不后台持续定位、不保存或上传位置
 
 > 包名迁移：早期内部试用包使用 `com.magiccrazyman.dsh.fieldhelper`（debug 变体
@@ -99,7 +99,8 @@ DSH Host ──adb forward tcp:0 tcp:17321──▶ 手机 127.0.0.1:17321
 - 可在系统无障碍设置中随时关闭。
 - `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`（可选）：仅用于 `location` scope 的按需定位。App 内“授权定位权限”按钮同时请求精确与粗略权限，用户可只授予粗略位置；不申请 `ACCESS_BACKGROUND_LOCATION`。常驻服务声明 `specialUse|location` 前台服务类型（`FOREGROUND_SERVICE_LOCATION`），仅在已授予定位权限且本机接受 `location` 时使用 location 类型；撤销权限后定位请求返回明确错误。
 - `POST_NOTIFICATIONS`（Android 13+ 运行时权限，可选）：用于启用常驻服务通知以及 `notify` scope（“推送通知”）的 Agent 通知推送。App 内显示“推送通知权限”状态与“授权推送通知权限”按钮；未授予、应用通知被关闭或「DSH 代理通知」渠道被关闭时，`notify.post` 上报不可用（原因 `notification-permission-required`）并拒绝执行。Agent 通知使用独立的 `dsh_agent_notifications` 渠道（默认重要性、可展开 BigText、锁屏默认隐藏正文、可点击打开 App），不使用 Toast，也不写入日志或存储。
-- 通知使用权（系统设置，非运行时权限；可选，仅 `notifications` scope 使用）：声明 `AppNotificationListenerService`（`BIND_NOTIFICATION_LISTENER_SERVICE`），由用户在系统“通知使用权”页面手动开启；App 内显示状态与“打开通知使用权设置”按钮。开启后，`notifications.read` 可读取当前活跃通知，连接期间新通知通过 `notifications.posted` 事件发给已配对 DSH。未开启/服务未连接时 `notifications.read` 上报不可用（原因 `notification-access-required`）。`notify` 与 `notifications` 是两个独立 scope，互不影响；读取到的通知内容不写入磁盘或日志，Android 15 起系统可能隐藏疑似 OTP 的正文（标记 `contentMayBeRedacted`）。按需通过 `notifications.image` 二进制 RPC 返回小图标、大图标和标准大图的有界缩略图（仅当前仍活跃的通知）；自定义 RemoteViews 与 MessagingStyle 内嵌图片不在标准 extras 中，无法提取。
+- 通知使用权（系统设置，非运行时权限；可选，仅 `notifications` scope 使用）：声明 `AppNotificationListenerService`（`BIND_NOTIFICATION_LISTENER_SERVICE`），由用户在系统“通知使用权”页面手动开启；App 内显示状态与“打开通知使用权设置”按钮。开启后，`notifications.read` 可读取当前活跃通知，连接期间新通知通过 `notifications.posted` 事件发给已配对 DSH。未开启/服务未连接时 `notifications.read` 上报不可用（原因 `notification-access-required`）。`notify` 与 `notifications` 是两个独立 scope，互不影响；读取到的通知内容不写入磁盘或日志，Android 15 起系统可能隐藏被标记为敏感的通知正文（标记 `contentMayBeRedacted`），可由下一条的授权显式解除。按需通过 `notifications.image` 二进制 RPC 返回小图标、大图标和标准大图的有界缩略图（仅当前仍活跃的通知）；自定义 RemoteViews 与 MessagingStyle 内嵌图片不在标准 extras 中，无法提取。
+- 敏感通知正文授权（Android 15+，可选，需要 Shizuku）：系统默认只向受信任的通知监听器提供被标记为敏感的通知正文。helper 在 Android 15+ 显示“敏感通知读取”状态；Shizuku 已授权（ADB shell 身份）时显示“允许读取敏感通知”按钮，没有 Shizuku 时不显示按钮，Android 15 以下不显示该状态和按钮。点击按钮后先展示风险警告，再进行第二次确认，确认后由 Shizuku 执行系统 AppOps `RECEIVE_SENSITIVE_NOTIFICATIONS=allow` 并重连通知监听；已允许时显示“撤销敏感通知读取”。该授权仅对当前 helper 包生效，不新增 DSH scope，但会让 helper 读取所有被系统标记为敏感的通知正文（银行交易、验证码等）；如果你已在 DSH 中授权通知读取或配置自动化，这些正文会发送给 DSH 并可能记录在自动化会话中。App 不申请 `RECEIVE_SENSITIVE_NOTIFICATIONS` 权限（保护级别为 `signature|role`，普通应用无法获得）；授权可在 App 内撤销（恢复 AppOps 默认），重装应用、更换设备或某些系统更新后可能需要重新授权。
 - `QUERY_ALL_PACKAGES`：用于原生列出已安装应用（与 adb `pm list packages` 语义一致）。
 - `MODIFY_AUDIO_SETTINGS`：用于原生调整媒体音量。
 - `MANAGE_EXTERNAL_STORAGE`（Android 11+ 特殊访问权限，可选）：仅在用户于 App 内点击

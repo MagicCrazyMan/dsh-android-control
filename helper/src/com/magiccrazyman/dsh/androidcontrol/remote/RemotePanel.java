@@ -90,6 +90,8 @@ public final class RemotePanel {
     private final Button notificationAuthButton;
     private final TextView notificationAccessStatusView;
     private final Button notificationAccessButton;
+    private final TextView sensitiveNotificationStatusView;
+    private final Button sensitiveNotificationButton;
     private final Button filesAccessButton;
     private final LinearLayout pairingSection;
     private final EditText originInput;
@@ -168,6 +170,8 @@ public final class RemotePanel {
         notificationAuthButton = activity.findViewById(R.id.notification_auth_button);
         notificationAccessStatusView = activity.findViewById(R.id.notification_access_status);
         notificationAccessButton = activity.findViewById(R.id.notification_access_button);
+        sensitiveNotificationStatusView = activity.findViewById(R.id.sensitive_notification_status);
+        sensitiveNotificationButton = activity.findViewById(R.id.sensitive_notification_button);
         filesAccessButton = activity.findViewById(R.id.files_access_button);
         pairingSection = activity.findViewById(R.id.remote_pairing_section);
         originInput = activity.findViewById(R.id.remote_origin);
@@ -201,6 +205,7 @@ public final class RemotePanel {
         locationAuthButton.setOnClickListener(view -> requestLocationPermission());
         notificationAuthButton.setOnClickListener(view -> requestNotificationPermission());
         notificationAccessButton.setOnClickListener(view -> openNotificationAccessSettings());
+        sensitiveNotificationButton.setOnClickListener(view -> onSensitiveNotificationButton());
         filesAccessButton.setOnClickListener(view -> openAllFilesAccessSettings());
         pollButton.setOnClickListener(view -> pollPending(true));
         cancelPendingButton.setOnClickListener(view -> cancelLocalPending());
@@ -997,6 +1002,7 @@ public final class RemotePanel {
         updateLocationUi(canInteract);
         updateNotificationUi(canInteract);
         updateNotificationAccessUi(canInteract);
+        updateSensitiveNotificationUi(canInteract);
         updateNativeUi();
         updateFilesAccessButton();
     }
@@ -1085,6 +1091,149 @@ public final class RemotePanel {
                 ? (ready ? "通知使用权：已开启并连接" : "通知使用权：已开启，等待监听服务连接")
                 : "通知使用权：未开启；“读取通知”能力需要在系统设置中开启通知使用权。");
         notificationAccessButton.setEnabled(canInteract);
+    }
+
+    private void updateSensitiveNotificationUi(boolean canInteract) {
+        if (destroyed) return;
+        if (!SensitiveNotificationAccess.isSupported()) {
+            sensitiveNotificationStatusView.setVisibility(View.GONE);
+            sensitiveNotificationButton.setVisibility(View.GONE);
+            return;
+        }
+        boolean allowed = SensitiveNotificationAccess.isAllowed(activity);
+        boolean access = AppNotificationListenerService.isAccessGranted(activity);
+        boolean shizuku = ShizukuShell.canUse();
+        String status;
+        if (allowed) {
+            status = "敏感通知读取：已允许；助手可读取系统标记为敏感的通知正文（如银行交易、验证码）。";
+        } else if (shizuku) {
+            status = "敏感通知读取：未允许；Android 会隐藏银行交易、验证码等敏感通知正文，可授权后读取。";
+        } else {
+            status = "敏感通知读取：未允许；授权需要先启用并授权 Shizuku（ADB shell 身份）。";
+        }
+        if (!access) {
+            status += allowed ? " 通知使用权尚未开启，暂不生效。" : " 还需开启通知使用权。";
+        }
+        sensitiveNotificationStatusView.setText(status);
+        sensitiveNotificationStatusView.setVisibility(View.VISIBLE);
+        sensitiveNotificationButton.setVisibility(shizuku ? View.VISIBLE : View.GONE);
+        if (shizuku) {
+            sensitiveNotificationButton.setText(allowed
+                    ? R.string.remote_sensitive_notification_revoke
+                    : R.string.remote_sensitive_notification_grant);
+            sensitiveNotificationButton.setEnabled(canInteract);
+        }
+    }
+
+    private void onSensitiveNotificationButton() {
+        if (!busy.isEmpty() || destroyed) return;
+        if (!SensitiveNotificationAccess.isSupported()) return;
+        if (!ShizukuShell.canUse()) {
+            setError("敏感通知授权需要已启用并授权的 Shizuku（ADB shell 身份）。");
+            updateUi();
+            return;
+        }
+        if (SensitiveNotificationAccess.isAllowed(activity)) {
+            confirmRevokeSensitiveNotifications();
+        } else {
+            confirmGrantSensitiveNotifications();
+        }
+    }
+
+    private void confirmGrantSensitiveNotifications() {
+        if (!busy.isEmpty() || !ShizukuShell.canUse()) return;
+        new AlertDialog.Builder(activity)
+                .setTitle("允许读取敏感通知？")
+                .setMessage("开启后，本助手将不受 Android 对敏感通知的脱敏限制，可读取被系统标记为敏感的通知正文，例如银行交易提醒、验证码和私密消息。\n\n"
+                        + "如果你已在 DSH 中开启通知读取或通知触发自动化，这些完整正文会发送给 DSH，并可能记录在自动化会话中。"
+                        + "授权仅对当前 DSH 助手包生效，通过 Shizuku（ADB shell 身份）写入系统 AppOps，直到你撤销、卸载/重装应用或系统重置。\n\n"
+                        + "请只在你信任当前 DSH 主机和授权范围时继续。")
+                .setPositiveButton("我了解风险，继续", (ignored, which) -> confirmGrantSensitiveNotificationsFinal())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmGrantSensitiveNotificationsFinal() {
+        if (!busy.isEmpty() || !ShizukuShell.canUse()) return;
+        new AlertDialog.Builder(activity)
+                .setTitle("再次确认")
+                .setMessage("此操作将授予「DSH Android 助手」读取本机所有被 Android 标记为敏感的通知正文的能力（包括验证码）。\n\n"
+                        + "再次确认要授权吗？")
+                .setPositiveButton("确认授权", (ignored, which) -> applySensitiveNotificationAccess(true))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmRevokeSensitiveNotifications() {
+        if (!busy.isEmpty() || !ShizukuShell.canUse()) return;
+        new AlertDialog.Builder(activity)
+                .setTitle("撤销敏感通知读取？")
+                .setMessage("撤销后，Android 会重新隐藏银行交易、验证码等敏感通知正文；助手的通知监听会重新连接。你可以之后再次授权。")
+                .setPositiveButton("撤销", (ignored, which) -> applySensitiveNotificationAccess(false))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void applySensitiveNotificationAccess(boolean allow) {
+        if (!busy.isEmpty()) return;
+        busy = "sensitive-notification";
+        lastError = "";
+        notice = allow ? "正在通过 Shizuku 授权敏感通知读取…" : "正在通过 Shizuku 撤销敏感通知读取…";
+        updateUi();
+        io.execute(() -> {
+            String successMessage = "";
+            String failure = "";
+            try {
+                ShizukuShell.Result result = ShizukuShell.exec(
+                        activity, SensitiveNotificationAccess.appOpsCommand(activity.getPackageName(), allow));
+                if (result.code != 0) {
+                    String detail = result.output == null ? "" : result.output.trim();
+                    if (detail.length() > 200) detail = detail.substring(0, 200);
+                    failure = result.timedOut
+                            ? (allow ? "授权失败：Shizuku 命令超时。" : "撤销失败：Shizuku 命令超时。")
+                            : (allow ? "授权失败" : "撤销失败")
+                                    + "（Shizuku 命令退出码 " + result.code + "）"
+                                    + (detail.isEmpty() ? "" : "：" + detail);
+                } else if (SensitiveNotificationAccess.isAllowed(activity) != allow) {
+                    failure = allow
+                            ? "命令已执行，但系统未允许读取敏感通知；当前 Android 或 ROM 可能不支持该开关。"
+                            : "命令已执行，但敏感通知读取仍处于允许状态；请检查系统设置。";
+                } else if (!AppNotificationListenerService.isAccessGranted(activity)) {
+                    successMessage = allow
+                            ? "已允许读取敏感通知；开启通知使用权后生效。"
+                            : "已撤销敏感通知读取。";
+                } else {
+                    String reconnectError = SensitiveNotificationAccess.reconnectListener(activity);
+                    if (reconnectError.isEmpty()) {
+                        successMessage = allow
+                                ? "已允许读取敏感通知；通知监听正在重新连接。"
+                                : "已撤销敏感通知读取；通知监听正在重新连接。";
+                    } else {
+                        failure = reconnectError;
+                    }
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                failure = "操作被中断，请重试。";
+            } catch (Throwable error) {
+                String detail = error.getMessage();
+                failure = (allow ? "授权失败" : "撤销失败")
+                        + (detail == null || detail.isEmpty() ? "" : "：" + detail);
+            }
+            final String success = successMessage;
+            final String errorText = failure;
+            post(() -> {
+                busy = "";
+                if (!errorText.isEmpty()) {
+                    notice = "";
+                    setError(errorText);
+                } else {
+                    lastError = "";
+                    notice = success;
+                }
+                updateUi();
+            });
+        });
     }
 
     private String notificationAccessSummary() {

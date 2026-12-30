@@ -387,7 +387,10 @@ the status and an "打开通知使用权设置" button. There is no Shizuku or a
   `${DSH_HOME}/android-control/app-notification-rules.json` (0600) with only matching
   conditions, device id and task id; notification text is never persisted. Only new
   events received while connected trigger rules; pre-existing notifications are not
-  replayed. Android 15 may redact OTP text and marks it `contentMayBeRedacted`.
+  replayed. Android 15 may redact OTP text and marks it `contentMayBeRedacted`. The
+  Android helper app offers an optional Shizuku-gated AppOps grant (Android 15+, with a
+  warning and two-step confirmation) that lets that helper package read sensitive
+  notification content; it is not a DSH scope and does not change Host permissions.
 - The Settings → Android devices page shows a "通知规则" section with each rule's
   name/description, source device, package/keyword/interval conditions, target Schedule
   task and prompt, last match/delivery error and delivery count. It supports pause/

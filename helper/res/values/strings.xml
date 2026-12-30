@@ -25,6 +25,9 @@
     <string name="remote_notification_auth">授权推送通知权限</string>
     <string name="remote_notification_access_status">通知使用权：检查中…</string>
     <string name="remote_notification_access_auth">打开通知使用权设置</string>
+    <string name="remote_sensitive_notification_status">敏感通知读取：检查中…</string>
+    <string name="remote_sensitive_notification_grant">允许读取敏感通知</string>
+    <string name="remote_sensitive_notification_revoke">撤销敏感通知读取</string>
     <string name="remote_files_access">授予所有文件访问权限（共享存储）</string>
     <string name="remote_origin_hint">https://dsh.example.com</string>
     <string name="remote_tls_pin_hint">服务器证书公钥指纹（可选，64 位十六进制 SHA-256）</string>
