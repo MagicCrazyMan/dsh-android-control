@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
@@ -24,8 +25,10 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class AppNotificationListenerService extends NotificationListenerService {
     private static final String ENABLED_LISTENERS = "enabled_notification_listeners";
+    private static final long REBIND_MIN_INTERVAL_MS = 15_000L;
     private static final Map<String, String> APP_LABELS = new ConcurrentHashMap<>();
     private static volatile AppNotificationListenerService instance;
+    private static volatile long lastRebindRequestAt = 0L;
 
     static boolean isReady(Context context) {
         return instance != null && isAccessGranted(context);
@@ -42,6 +45,31 @@ public final class AppNotificationListenerService extends NotificationListenerSe
             if (entry.equals(full) || entry.equals(shortName)) return true;
         }
         return false;
+    }
+
+    /**
+     * The system can keep a listener enabled in settings while its binding is
+     * lost (for example after the process was stopped or the package was
+     * updated). Ask the framework to rebind when access is granted but the
+     * service is not connected, throttled so periodic capability refreshes
+     * cannot hammer the system.
+     */
+    public static boolean requestReconnectIfNeeded(Context context) {
+        if (context == null || !isAccessGranted(context) || isReady(context)) return false;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (AppNotificationListenerService.class) {
+            if (lastRebindRequestAt != 0L && now - lastRebindRequestAt < REBIND_MIN_INTERVAL_MS) {
+                return false;
+            }
+            lastRebindRequestAt = now;
+        }
+        try {
+            NotificationListenerService.requestRebind(new ComponentName(
+                    context.getApplicationContext(), AppNotificationListenerService.class));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static StatusBarNotification[] activeNotifications() {
@@ -83,6 +111,7 @@ public final class AppNotificationListenerService extends NotificationListenerSe
     public void onListenerConnected() {
         super.onListenerConnected();
         instance = this;
+        lastRebindRequestAt = 0L;
         DeviceStateMonitor.notifyChanged();
     }
 

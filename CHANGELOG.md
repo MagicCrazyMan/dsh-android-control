@@ -2,6 +2,10 @@
 
 ## [未发布]
 
+### Fixed
+
+- **helper 通知监听自愈**：当系统通知使用权已开启但 `AppNotificationListenerService` 未连接（例如应用被停止、更新后或系统未重新绑定）时，helper 会在常驻服务启动、10 秒能力刷新周期、打开 helper 页面及点击“刷新状态”时主动调用 `NotificationListenerService.requestRebind`（15 秒节流），无需用户手动关闭再开启通知使用权；监听恢复后下一次能力刷新会把 `notifications.read` 重新上报给 Host。需升级 helper APK 生效。
+
 ## [0.30.0] - 2026-12-31
 
 ### Added

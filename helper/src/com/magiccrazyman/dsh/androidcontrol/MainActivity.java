@@ -12,6 +12,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
+import com.magiccrazyman.dsh.androidcontrol.remote.AppNotificationListenerService;
 import com.magiccrazyman.dsh.androidcontrol.remote.RemotePanel;
 
 /**
@@ -65,6 +66,7 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
             } catch (Exception ignored) {
             }
         } else if (id == R.id.refresh_button) {
+            AppNotificationListenerService.requestReconnectIfNeeded(this);
             updateStatus();
         }
     }
@@ -72,6 +74,7 @@ public class MainActivity extends Activity implements View.OnClickListener, Runn
     @Override
     protected void onResume() {
         super.onResume();
+        AppNotificationListenerService.requestReconnectIfNeeded(this);
         handler.removeCallbacks(this);
         handler.post(this);
         if (remotePanel != null) remotePanel.onResume();

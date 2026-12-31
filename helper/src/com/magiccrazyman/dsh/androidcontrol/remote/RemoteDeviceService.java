@@ -49,6 +49,7 @@ public final class RemoteDeviceService extends Service {
         @Override
         public void run() {
             if (!running) return;
+            AppNotificationListenerService.requestReconnectIfNeeded(RemoteDeviceService.this);
             RemoteSessionClient current = session;
             if (current != null) current.notifyCapabilityChanged();
             capabilityHandler.postDelayed(this, 10_000L);
@@ -121,6 +122,7 @@ public final class RemoteDeviceService extends Service {
         // current service session re-announces any stream it starts.
         DeviceActivityNotifier.clearStale(this);
         DeviceStateMonitor.addListener(stateListener);
+        AppNotificationListenerService.requestReconnectIfNeeded(this);
         try {
             Shizuku.addBinderReceivedListener(binderReceivedListener);
             Shizuku.addBinderDeadListener(binderDeadListener);
@@ -165,6 +167,7 @@ public final class RemoteDeviceService extends Service {
 
     private void startSession() {
         stopSession();
+        AppNotificationListenerService.requestReconnectIfNeeded(this);
         PairedHost paired = RemoteStore.loadPaired(this);
         if (paired == null) {
             RemoteRuntime.publish(RemoteRuntime.STOPPED, "尚未完成配对，无法启动常驻服务", Collections.emptyList());
