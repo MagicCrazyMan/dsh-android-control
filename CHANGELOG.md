@@ -4,6 +4,7 @@
 
 ### Added
 
+- **配套 helper APK 0.8.0**：包含 App 模式视频流/图片流观察提醒的 Android 16+ Live Updates / ColorOS 流体云支持、状态栏胶囊与正文观察计时、应用图标及统一 Standard 通知改版；需升级 helper APK 使用新的流体云提醒与「流体云实时活动」设置入口，升级后沿用现有配对。
 - **helper 流体云观察提醒（Android 16+ Live Updates）**：APP 模式使用视频流或图片流观察时（含 `android_stream` 视频帧缓冲及基于该缓冲的 `android_screenshot`），helper 将观察提醒请求提升为 Android Live Updates；在 ColorOS 16/17 且用户为本应用开启「流体云显示实时活动」后，以流体云状态栏胶囊、通知中心与锁屏卡片展示，最后一路观察结束后自动消失。helper 页面新增「流体云实时活动」状态与「打开实时活动设置」入口；Android 15 及以下或未开启时保持普通常驻通知。构建改用 Android SDK Platform 36 并声明 `POST_PROMOTED_NOTIFICATIONS`；需升级 helper APK。
 
 ### Changed
