@@ -803,7 +803,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 
 ## 版本
 
-当前 `0.30.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前 `0.31.0`，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 安全
 
