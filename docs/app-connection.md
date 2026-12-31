@@ -231,7 +231,7 @@ APP 模式按**原生优先、Shizuku 可选**实现。scope 仍是 Host 与本�
 | `observe` | `apps.list` | 原生 `PackageManager`（声明 `QUERY_ALL_PACKAGES`） |
 | `observe` | `apps.current` | 无障碍当前活动窗口；原生不可用且已授权 Shizuku 时回退 shell |
 | `observe` | `screen.capture` | 原生无障碍截图（Android 11+，能力名 `screen.capture`）；不可用且 Shizuku 已授权时回退 `screencap`；返回有界 PNG 二进制结果 |
-| `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`，helper 显示/关闭图片流常驻通知 |
+| `observe` | `screen.mirror` | Host 在 MJPEG 图片流开始/结束时发送 `{active:true|false}`，helper 显示/关闭图片流观察提醒（与视频流合并为一条通知） |
 | `observe` | `ui.tree` | 无障碍当前活动窗口紧凑界面树；需要启用无障碍服务，密码框文本不返回 |
 | `observe` | `ui.field` | 无障碍焦点可编辑字段（文本、hint、选区、包名、类名、resourceId、windowId、fieldKey）；密码框只返回 `masked:true` 和空文本 |
 | `observe` | `device.size` | 原生当前显示尺寸（与截图/手势一致），供面板归一化坐标与图片流使用 |
@@ -267,11 +267,18 @@ helper 会在 APP 模式下向手机用户提示 DSH 正在触发的行为，adb
   `shell.exec`、`files.list`/`files.read`/`files.writeChunk`、`screen.wake`/`screen.sleep`/
   `screen.unlock`/`screen.stayAwake`/`screen.brightness`/`screen.headless`/`screen.restore`）
   显示短暂 Toast；`ui.tree` 后紧跟的 `apps.current` 不重复提示。
-- 持续性流显示通知中心常驻通知：`scrcpy.start` 到 `scrcpy.stop`（含面板视频流与
-  `android_stream` 无头缓冲流）显示「DSH 视频流进行中」，附编码/分辨率/帧率/音频信息；
-  图片流由 Host 在 MJPEG 订阅建立与结束时调用 `screen.mirror` 显示/清除「DSH 图片流进行中」。
-  服务暂停、解除配对或会话清理时清除所有流提醒。旧版 Host 未发送 `screen.mirror` 时，
-  helper 会把 1 秒内连续 3 次及以上的 `screen.capture` 推断为图片流，并在 3 秒无截图后自动清除。
+- 持续性流合并为一条常驻观察通知：`scrcpy.start` 到 `scrcpy.stop`（含面板视频流、
+  `android_stream` 无头缓冲流及基于该缓冲的 `android_screenshot`）与图片流由 Host 在 MJPEG
+  订阅建立与结束时调用 `screen.mirror` 控制。观察期间状态栏胶囊显示应用图标与观察计时器
+  （计时从首路观察开始，全部结束后重置；Android 16+）。所有 Android 版本统一使用
+  Standard 通知（仅使用 smallIcon 作为图标，不设置 largeIcon）：仅视频流显示「DSH 视频流进行中」（附编码/分辨率/帧率/
+  音频信息），仅图片流显示「DSH 图片流进行中」，两者同时显示「DSH 正在观察屏幕」；正文不再包含
+  「停止后自动消失」文案，末尾追加观察计时（MM:SS，如 `H.264 · 1080p · 15fps · 00:12`）。
+  ColorOS 17 实测胶囊文字颜色由系统决定，`setColor` 不作用于胶囊，胶囊计时器为系统默认白色。
+  服务暂停、解除配对或会话清理时清除观察通知。旧版 Host 未发送 `screen.mirror` 时，helper 会把
+  1 秒内连续 3 次及以上的 `screen.capture` 推断为图片流，并在 3 秒无截图后清除图片流部分。
+  Android 16+ 上通知会请求提升为 Live Updates；在 ColorOS 16/17 且用户为本应用开启
+  「流体云显示实时活动」时显示为流体云（状态栏胶囊、通知中心与锁屏卡片），否则回退普通常驻通知。
 - Agent 通知（`notify.post`）使用另一条独立渠道「DSH 代理通知」，按 Agent 指定的标题/正文
   显示普通可清除通知（不额外发 Toast，也不属于常驻流提醒）；会保留在通知栏直到用户清除。
 - 回控与内部查询保持静默：`input.tap`/`input.swipe`/`input.key`/`input.text`、
@@ -282,7 +289,9 @@ helper 会在 APP 模式下向手机用户提示 DSH 正在触发的行为，adb
 常驻通知使用 helper 的 `dsh_activity` 低重要性通知渠道（Agent 通知则使用独立的
 `dsh_agent_notifications` 默认重要性渠道），都需要 `POST_NOTIFICATIONS` 权限
 （Android 13+ 在启用常驻服务或 App 内“授权推送通知权限”时请求）；未授予权限时 Toast 仍可显示，
-常驻通知与 Agent 通知不可用。
+常驻通知与 Agent 通知不可用。Android 16+ 上观察通知还会请求提升为 Live Updates
+（`POST_PROMOTED_NOTIFICATIONS` 普通权限，安装即授予），需用户在系统设置中为本应用开启实时活动/
+流体云开关；未开启或系统不支持时保持普通常驻通知。helper 页面显示该状态并提供打开设置入口。
 
 面板在 APP 设备上优先使用 scrcpy 视频流：`/android/info` 返回 `transport:"app"`，
 并在设备上报 `scrcpy.h264` 且当前会话同时具备 `observe`、`input` scope 时返回
@@ -395,9 +404,29 @@ Android 11+ 优先由无障碍 `takeScreenshot` 生成 PNG；原生不可用或�
   `/sdcard/Download`（127 项），面板 `/android/files/list` 同样返回 `transport:"app"`。
   `android_push_file`/`android_pull_file` 完成 500 KiB、6 MiB、空文件的往返并校验 SHA-256/MD5
   一致；重复上传不覆盖时被拒绝，`overwrite:true` 覆盖后内容正确；手机端无残留 `.dsh-part-*`。
-- 手机端操作提示已在 KB2000（Android 14 / ColorOS）的 debug 包上验证：一次性操作 Toast
-  正常显示；视频流常驻通知（`dsh_activity` 渠道、`H.264 · 1080p · 15fps · 含音频，停止后
-  自动消失`）与图片流常驻通知可分别在开始/停止时添加与清除。
+- 手机端操作提示已在 KB2000（Android 14 / ColorOS，helper 0.7.0-dev debug 包）验证：一次性操作
+  Toast 正常显示；Android 14 不显示「流体云实时活动」状态行。APP 模式下 `android_stream`
+  视频流通知（`dsh_activity` 渠道，id 17334）标题「DSH 视频流进行中」、正文
+  「H.264 · 1080p · 15fps」（不含「停止后自动消失」），并携带
+  `android.requestPromotedOngoing=true` 与 `android.shortCriticalText` 计时文本（实测由 `00:02`
+  更新为 `00:03`），且 `showChronometer=false`、`showWhen=false`；流停止后实时 `NotificationRecord`
+  清零。Android 14 不提升，仅显示普通常驻通知。
+- 流体云观察提醒已在 PJZ110（Android 17 / ColorOS 17，helper 0.7.0-dev debug 包；正式 0.7.0 包保留）验证：
+  在 OPPO 通知设置中开启本应用「流体云显示实时活动」后，`android_stream` 视频流显示状态栏胶囊
+  「视频流」、通知中心卡片「DSH 视频流进行中」及 `dumpsys notification` 的 `PROMOTED_ONGOING` 标志；
+  流期间 `android_screenshot` 走视频缓冲截图。宿主 `/android/live.mjpg` 显式 MJPEG 图片流显示胶囊
+  「图片流」，视频流与图片流同时活跃时显示胶囊「观察中」；关闭流/连接后实时 `NotificationRecord` 清零。
+  未开启开关时 helper 页面显示「未开启；观察时仅显示普通常驻通知」，开启后显示「已开启」，
+  无通知权限时提示需先允许通知。测试后已撤销 debug 配对、卸载 debug 包、恢复无障碍设置并清理临时 APK。
+- 后续重新安装 dev 包并将观察通知小图标改为应用图标 `ic_logo` 后，PJZ110 上流体云胶囊显示该角色图标；
+  随后的展示改版见下。
+- 流体云展示改版（统一 Standard）在 PJZ110（Android 17 / ColorOS 17，helper 0.7.0-dev debug 包）验证：
+  状态栏胶囊显示应用图标 + 观察计时器（helper 每秒更新 `shortCriticalText`，实测 `00:02`）；
+  Standard 卡片显示标题与正文（实测「DSH 视频流进行中」+「H.264 · 1080p · 15fps · 00:03」，
+  不含结束文案，末尾追加观察计时），通知保持 `PROMOTED_ONGOING`；后续移除 largeIcon 后卡片仅显示
+  smallIcon（应用图标），不再显示 largeIcon；
+  停止后清除。ColorOS 17 胶囊计时器文字为系统默认白色，
+  `setColor` 不改变胶囊文字。MetricStyle 版本因展开卡片/标签不符合预期已移除，所有 Android 版本统一 Standard。
 - APP 模式通知推送已在 KB2000（Android 14 / ColorOS，helper 0.4.0-dev debug 包）验证：
   撤销通知权限后 App 显示“未授予”与“授权推送通知权限”按钮，点击触发系统权限弹窗，允许后
   变为“已授权”且按钮隐藏；使用隔离测试 Host 仅授予 `notify` scope 配对并完成

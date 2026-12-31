@@ -2,6 +2,16 @@
 
 ## [未发布]
 
+### Added
+
+- **helper 流体云观察提醒（Android 16+ Live Updates）**：APP 模式使用视频流或图片流观察时（含 `android_stream` 视频帧缓冲及基于该缓冲的 `android_screenshot`），helper 将观察提醒请求提升为 Android Live Updates；在 ColorOS 16/17 且用户为本应用开启「流体云显示实时活动」后，以流体云状态栏胶囊、通知中心与锁屏卡片展示，最后一路观察结束后自动消失。helper 页面新增「流体云实时活动」状态与「打开实时活动设置」入口；Android 15 及以下或未开启时保持普通常驻通知。构建改用 Android SDK Platform 36 并声明 `POST_PROMOTED_NOTIFICATIONS`；需升级 helper APK。
+
+### Changed
+
+- **helper 观察提醒合并**：视频流与图片流常驻通知合并为一条聚合观察通知（仅视频/仅图片沿用原本文案，两者同时显示「DSH 正在观察屏幕」），多路视频流仍合并计数；从旧版 helper 升级时会清理遗留的两条旧通知。
+- **helper 观察通知图标**：APP 模式视频流/图片流观察通知的小图标由通用远程图标改为应用图标（`ic_logo`）；ColorOS 流体云胶囊与通知中心卡片同步显示该图标。
+- **helper 流体云展示改版**：观察期间状态栏胶囊改为显示应用图标 + 观察计时器；所有 Android 版本统一使用 Standard 通知（仅使用 smallIcon 作为图标，不设置 largeIcon），正文移除「停止后自动消失」文案，并在末尾追加观察计时（如 `H.264 · 1080p · 15fps · 00:12`）；通知通过每秒更新 `setShortCriticalText` 在胶囊显示观察计时器（避免系统 chronometer 占用 ColorOS 卡片正文），并设置通知强调色（`setColor`）。ColorOS 17 实测胶囊文字颜色由系统决定，`setColor` 不改变胶囊文字，胶囊计时器为系统默认白色。
+
 ### Fixed
 
 - **helper 通知监听自愈**：当系统通知使用权已开启但 `AppNotificationListenerService` 未连接（例如应用被停止、更新后或系统未重新绑定）时，helper 会在常驻服务启动、10 秒能力刷新周期、打开 helper 页面及点击“刷新状态”时主动调用 `NotificationListenerService.requestRebind`（15 秒节流），无需用户手动关闭再开启通知使用权；监听恢复后下一次能力刷新会把 `notifications.read` 重新上报给 Host。需升级 helper APK 生效。

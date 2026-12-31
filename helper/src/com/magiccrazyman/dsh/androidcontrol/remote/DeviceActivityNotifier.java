@@ -17,8 +17,7 @@ import android.widget.Toast;
 import com.magiccrazyman.dsh.androidcontrol.MainActivity;
 import com.magiccrazyman.dsh.androidcontrol.R;
 
-import java.util.LinkedHashMap;
-import java.util.Map;
+import androidx.core.app.NotificationCompat;
 
 /**
  * Phone-side feedback for operations triggered through the paired DSH
@@ -27,8 +26,10 @@ import java.util.Map;
  * <ul>
  *   <li>One-shot actions (screenshot, UI tree, app launch, shell, file
  *       access, screen settings) show a short Toast.</li>
- *   <li>Continuous video/image streams stay visible as ongoing notifications
- *       in the notification center until the stream is stopped.</li>
+ *   <li>Continuous video/image observation is merged into one ongoing
+ *       notification. On Android 16+ it requests promotion so ColorOS can
+ *       render it as a Live Update / 流体云; older systems keep the normal
+ *       ongoing notification until the last stream ends.</li>
  *   <li>Frequent remote-control operations (tap/swipe/key/text and the scrcpy
  *       control stream) call nothing here, so they stay silent.</li>
  * </ul>
@@ -37,45 +38,43 @@ import java.util.Map;
  */
 public final class DeviceActivityNotifier {
     static final String CHANNEL_ID = "dsh_activity";
+    /** Unified observation reminder; also promoted to a Live Update on Android 16+. */
+    static final int NOTIFICATION_ID_OBSERVATION = 17334;
+    /** Legacy per-stream ids kept so upgrades can clear notifications left by older helper versions. */
     static final int NOTIFICATION_ID_IMAGE_STREAM = 17331;
     static final int NOTIFICATION_ID_VIDEO_STREAM = 17332;
-    /** Consecutive captures within this window without an explicit mirror signal are treated as an image stream. */
-    private static final long CAPTURE_STREAM_GAP_MS = 1_000L;
-    /** Number of consecutive rapid captures needed before assuming an image stream. */
-    private static final int CAPTURE_STREAM_THRESHOLD = 3;
-    /** Inferred image-stream notifications disappear after this much capture silence. */
-    private static final long CAPTURE_STREAM_IDLE_MS = 3_000L;
     /** Suppress identical back-to-back toasts (for example, rapid screenshot calls). */
     private static final long DUPLICATE_TOAST_WINDOW_MS = 1_500L;
+    /** Recording-style red accent for the observation notification and live-update chip. */
+    private static final int OBSERVATION_COLOR = 0xFFFF3B30;
 
     private final Context context;
     private final NotificationManager notificationManager;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Object lock = new Object();
-    private final Map<String, String> videoStreamDetails = new LinkedHashMap<>();
+    private final DeviceStreamState streams = new DeviceStreamState();
 
-    private boolean explicitImageStream;
-    private boolean inferredImageStream;
-    private long lastCaptureAt;
-    private int rapidCaptureCount;
     private String lastToast = "";
     private long lastToastAt;
 
     private final Runnable clearInferredImageStream = new Runnable() {
         @Override
         public void run() {
-            boolean clear = false;
+            boolean cleared;
             synchronized (lock) {
-                if (explicitImageStream || !inferredImageStream) return;
-                if (SystemClock.elapsedRealtime() - lastCaptureAt >= CAPTURE_STREAM_IDLE_MS) {
-                    inferredImageStream = false;
-                    rapidCaptureCount = 0;
-                    clear = true;
-                } else {
-                    scheduleInferredClearLocked();
-                }
+                if (!streams.hasInferredImage()) return;
+                cleared = streams.clearInferredIfIdle(
+                        SystemClock.elapsedRealtime(), DeviceStreamState.CAPTURE_STREAM_IDLE_MS);
+                if (!cleared) scheduleInferredClearLocked();
             }
-            if (clear) cancelNotification(NOTIFICATION_ID_IMAGE_STREAM);
+            if (cleared) renderObservation();
+        }
+    };
+
+    private final Runnable observationTimerTick = new Runnable() {
+        @Override
+        public void run() {
+            renderObservation();
         }
     };
 
@@ -112,76 +111,56 @@ public final class DeviceActivityNotifier {
      * and an isolated capture shows the screenshot Toast.
      */
     public void onScreenCapture() {
-        boolean showImageNotification = false;
-        boolean showToast = false;
+        DeviceStreamState.CaptureOutcome outcome;
         synchronized (lock) {
-            if (explicitImageStream) return;
-            long now = SystemClock.elapsedRealtime();
-            boolean burst = lastCaptureAt > 0 && now - lastCaptureAt <= CAPTURE_STREAM_GAP_MS;
-            lastCaptureAt = now;
-            rapidCaptureCount = burst ? rapidCaptureCount + 1 : 1;
-            if (inferredImageStream) {
+            outcome = streams.onScreenCapture(SystemClock.elapsedRealtime());
+            if (outcome == DeviceStreamState.CaptureOutcome.KEPT_INFERRED
+                    || outcome == DeviceStreamState.CaptureOutcome.INFERRED_ACTIVATED) {
                 scheduleInferredClearLocked();
-                return;
-            }
-            if (burst && rapidCaptureCount >= CAPTURE_STREAM_THRESHOLD) {
-                inferredImageStream = true;
-                showImageNotification = true;
-                scheduleInferredClearLocked();
-            } else {
-                showToast = true;
             }
         }
-        if (showImageNotification) showImageStream();
-        if (showToast) toast(DeviceNoticeFormatter.screenshot());
+        if (outcome == DeviceStreamState.CaptureOutcome.INFERRED_ACTIVATED) {
+            renderObservation();
+        } else if (outcome == DeviceStreamState.CaptureOutcome.TOAST) {
+            toast(DeviceNoticeFormatter.screenshot());
+        }
     }
 
     /** Explicit image-stream lifecycle from the Host's screen.mirror RPC. */
     public void setImageStream(boolean active) {
         synchronized (lock) {
-            explicitImageStream = active;
-            inferredImageStream = false;
-            lastCaptureAt = 0L;
-            rapidCaptureCount = 0;
+            streams.setExplicitImage(active);
             mainHandler.removeCallbacks(clearInferredImageStream);
         }
-        if (active) showImageStream();
-        else cancelNotification(NOTIFICATION_ID_IMAGE_STREAM);
+        renderObservation();
     }
 
-    /** Show/refresh the ongoing video-stream notification for one scrcpy session. */
+    /** Show/refresh the ongoing observation notification for one scrcpy session. */
     public void videoStreamStarted(String scid, String detail) {
-        if (scid == null || scid.isEmpty()) return;
+        boolean changed;
         synchronized (lock) {
-            videoStreamDetails.put(scid, detail == null ? "" : detail);
+            changed = streams.videoStarted(scid, detail);
         }
-        showVideoStream();
+        if (changed) renderObservation();
     }
 
-    /** Remove one scrcpy session; the notification disappears with the last one. */
+    /** Remove one scrcpy session; the notification disappears with the last active stream. */
     public void videoStreamStopped(String scid) {
-        if (scid == null || scid.isEmpty()) return;
-        boolean empty;
+        boolean changed;
         synchronized (lock) {
-            videoStreamDetails.remove(scid);
-            empty = videoStreamDetails.isEmpty();
+            changed = streams.videoStopped(scid);
         }
-        if (empty) cancelNotification(NOTIFICATION_ID_VIDEO_STREAM);
-        else showVideoStream();
+        if (changed) renderObservation();
     }
 
     /** Clear every transient stream notification (service stop/unpair/exit). */
     public void clearStreams() {
         synchronized (lock) {
-            videoStreamDetails.clear();
-            explicitImageStream = false;
-            inferredImageStream = false;
-            lastCaptureAt = 0L;
-            rapidCaptureCount = 0;
+            streams.reset();
             mainHandler.removeCallbacks(clearInferredImageStream);
+            mainHandler.removeCallbacks(observationTimerTick);
         }
-        cancelNotification(NOTIFICATION_ID_VIDEO_STREAM);
-        cancelNotification(NOTIFICATION_ID_IMAGE_STREAM);
+        cancelAllStreamNotifications();
     }
 
     /** Cancel stream reminders left behind by a previous process (safe before service start). */
@@ -192,6 +171,7 @@ public final class DeviceActivityNotifier {
         try {
             manager.cancel(NOTIFICATION_ID_VIDEO_STREAM);
             manager.cancel(NOTIFICATION_ID_IMAGE_STREAM);
+            manager.cancel(NOTIFICATION_ID_OBSERVATION);
         } catch (RuntimeException ignored) {
             // Best effort cleanup only.
         }
@@ -199,60 +179,75 @@ public final class DeviceActivityNotifier {
 
     private void scheduleInferredClearLocked() {
         mainHandler.removeCallbacks(clearInferredImageStream);
-        mainHandler.postDelayed(clearInferredImageStream, CAPTURE_STREAM_IDLE_MS);
+        mainHandler.postDelayed(clearInferredImageStream, DeviceStreamState.CAPTURE_STREAM_IDLE_MS);
     }
 
-    private void showImageStream() {
-        postNotification(
-                NOTIFICATION_ID_IMAGE_STREAM,
-                DeviceNoticeFormatter.imageStreamTitle(),
-                DeviceNoticeFormatter.imageStreamText());
-    }
-
-    private void showVideoStream() {
-        String detail = "";
-        int count;
-        synchronized (lock) {
-            if (videoStreamDetails.isEmpty()) return;
-            count = videoStreamDetails.size();
-            for (String value : videoStreamDetails.values()) detail = value == null ? "" : value;
-        }
-        String summary = detail;
-        if (count > 1) {
-            summary = summary.isEmpty() ? "共 " + count + " 路视频流" : summary + " · 共 " + count + " 路";
-        }
-        postNotification(
-                NOTIFICATION_ID_VIDEO_STREAM,
-                DeviceNoticeFormatter.videoStreamTitle(),
-                DeviceNoticeFormatter.videoStreamText(summary));
-    }
-
-    private void postNotification(int id, String title, String text) {
+    /**
+     * Render the single merged observation notification from the current state.
+     * The state snapshot and notification post are serialized under the same
+     * lock so a late render can never overwrite a newer state.
+     */
+    private void renderObservation() {
         if (notificationManager == null) return;
-        if (Build.VERSION.SDK_INT >= 33
-                && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
+        synchronized (lock) {
+            streams.syncSession(System.currentTimeMillis());
+            DeviceStreamState.Snapshot snapshot = streams.snapshot();
+            if (!snapshot.videoActive && !snapshot.imageActive) {
+                mainHandler.removeCallbacks(observationTimerTick);
+                cancelNotification(NOTIFICATION_ID_OBSERVATION);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 33
+                    && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                mainHandler.removeCallbacks(observationTimerTick);
+                return;
+            }
+            try {
+                Intent open = new Intent(context, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent openIntent = PendingIntent.getActivity(
+                        context, 3, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+                long elapsedMs = Math.max(0L, System.currentTimeMillis() - snapshot.startedAtWallMs);
+                Notification notification = buildStandardObservation(snapshot, openIntent, elapsedMs);
+                notificationManager.notify(NOTIFICATION_ID_OBSERVATION, notification);
+                mainHandler.removeCallbacks(observationTimerTick);
+                mainHandler.postDelayed(observationTimerTick, 1000L - (elapsedMs % 1000L));
+            } catch (RuntimeException ignored) {
+                // Permission/ROM policy can reject the notification; the RPC still succeeds.
+            }
         }
+    }
+
+    private Notification buildStandardObservation(DeviceStreamState.Snapshot snapshot, PendingIntent openIntent, long elapsedMs) {
+        String title = DeviceNoticeFormatter.observationTitle(snapshot.videoActive, snapshot.imageActive);
+        String summary = DeviceNoticeFormatter.videoStreamSummary(snapshot.videoDetail, snapshot.videoCount);
+        String text = DeviceNoticeFormatter.observationBody(
+                snapshot.videoActive, summary, snapshot.imageActive, elapsedMs);
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_logo)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openIntent)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .setColor(OBSERVATION_COLOR)
+                .setShowWhen(false)
+                .setShortCriticalText(DeviceNoticeFormatter.elapsedTimer(elapsedMs));
         try {
-            Intent open = new Intent(context, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            PendingIntent openIntent = PendingIntent.getActivity(
-                    context, 3, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification.Builder builder = new Notification.Builder(context, CHANNEL_ID)
-                    .setSmallIcon(R.drawable.ic_stat_remote)
-                    .setContentTitle(title)
-                    .setContentText(text)
-                    .setContentIntent(openIntent)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .setCategory(Notification.CATEGORY_SERVICE)
-                    .setVisibility(Notification.VISIBILITY_PUBLIC)
-                    .setShowWhen(false);
-            notificationManager.notify(id, builder.build());
-        } catch (RuntimeException ignored) {
-            // Permission/ROM policy can reject the notification; the RPC still succeeds.
+            builder.setRequestPromotedOngoing(true);
+        } catch (LinkageError | RuntimeException ignored) {
+            // Base Android 16/ROMs without the promotion pipeline keep the normal notification.
         }
+        return builder.build();
+    }
+
+    private void cancelAllStreamNotifications() {
+        cancelNotification(NOTIFICATION_ID_OBSERVATION);
+        cancelNotification(NOTIFICATION_ID_IMAGE_STREAM);
+        cancelNotification(NOTIFICATION_ID_VIDEO_STREAM);
     }
 
     private void cancelNotification(int id) {
@@ -269,7 +264,7 @@ public final class DeviceActivityNotifier {
         if (notificationManager.getNotificationChannel(CHANNEL_ID) != null) return;
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID, "DSH 操作与流提醒", NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("一次性操作的简短提示，以及视频流、图片流进行中的常驻提醒");
+        channel.setDescription("视频流、图片流进行中的常驻观察提醒");
         channel.setShowBadge(false);
         channel.enableVibration(false);
         channel.setSound(null, null);

@@ -88,6 +88,8 @@ public final class RemotePanel {
     private final Button locationAuthButton;
     private final TextView notificationStatusView;
     private final Button notificationAuthButton;
+    private final TextView liveUpdateStatusView;
+    private final Button liveUpdateAuthButton;
     private final TextView notificationAccessStatusView;
     private final Button notificationAccessButton;
     private final TextView sensitiveNotificationStatusView;
@@ -168,6 +170,8 @@ public final class RemotePanel {
         locationAuthButton = activity.findViewById(R.id.location_auth_button);
         notificationStatusView = activity.findViewById(R.id.notification_status);
         notificationAuthButton = activity.findViewById(R.id.notification_auth_button);
+        liveUpdateStatusView = activity.findViewById(R.id.live_update_status);
+        liveUpdateAuthButton = activity.findViewById(R.id.live_update_auth_button);
         notificationAccessStatusView = activity.findViewById(R.id.notification_access_status);
         notificationAccessButton = activity.findViewById(R.id.notification_access_button);
         sensitiveNotificationStatusView = activity.findViewById(R.id.sensitive_notification_status);
@@ -204,6 +208,7 @@ public final class RemotePanel {
         shizukuAuthButton.setOnClickListener(view -> requestShizukuPermission());
         locationAuthButton.setOnClickListener(view -> requestLocationPermission());
         notificationAuthButton.setOnClickListener(view -> requestNotificationPermission());
+        liveUpdateAuthButton.setOnClickListener(view -> openLiveUpdateSettings());
         notificationAccessButton.setOnClickListener(view -> openNotificationAccessSettings());
         sensitiveNotificationButton.setOnClickListener(view -> onSensitiveNotificationButton());
         filesAccessButton.setOnClickListener(view -> openAllFilesAccessSettings());
@@ -1001,6 +1006,7 @@ public final class RemotePanel {
         }
         updateLocationUi(canInteract);
         updateNotificationUi(canInteract);
+        updateLiveUpdateUi(canInteract);
         updateNotificationAccessUi(canInteract);
         updateSensitiveNotificationUi(canInteract);
         updateNativeUi();
@@ -1081,6 +1087,37 @@ public final class RemotePanel {
                 : "推送通知权限：未授予；“推送通知”能力需要允许推送通知权限。");
         notificationAuthButton.setVisibility(allowed ? View.GONE : View.VISIBLE);
         notificationAuthButton.setEnabled(canInteract);
+    }
+
+    private void updateLiveUpdateUi(boolean canInteract) {
+        if (destroyed) return;
+        LiveUpdateSupport.Availability availability = LiveUpdateSupport.availability(activity);
+        if (availability == LiveUpdateSupport.Availability.UNSUPPORTED) {
+            liveUpdateStatusView.setVisibility(View.GONE);
+            liveUpdateAuthButton.setVisibility(View.GONE);
+            return;
+        }
+        boolean notifications = NotificationOperations.hasPermission(activity);
+        String status;
+        if (!notifications) {
+            status = "流体云实时活动：需先允许通知；未允许通知时无法显示流体云或常驻观察提醒。";
+        } else if (availability == LiveUpdateSupport.Availability.ENABLED) {
+            status = "流体云实时活动：已开启；视频流、图片流观察会显示为流体云/实时活动。";
+        } else {
+            status = "流体云实时活动：未开启；观察时仅显示普通常驻通知，可在系统设置中允许实时活动。";
+        }
+        liveUpdateStatusView.setText(status);
+        liveUpdateStatusView.setVisibility(View.VISIBLE);
+        liveUpdateAuthButton.setVisibility(notifications ? View.VISIBLE : View.GONE);
+        liveUpdateAuthButton.setEnabled(canInteract);
+    }
+
+    private void openLiveUpdateSettings() {
+        if (destroyed) return;
+        if (!LiveUpdateSupport.openSettings(activity)) {
+            setError("无法打开实时活动设置，请在系统应用通知设置中手动允许。");
+            updateUi();
+        }
     }
 
     private void updateNotificationAccessUi(boolean canInteract) {

@@ -23,6 +23,8 @@
     <string name="remote_location_auth">授权定位权限</string>
     <string name="remote_notification_status">推送通知权限：检查中…</string>
     <string name="remote_notification_auth">授权推送通知权限</string>
+    <string name="remote_live_update_status">流体云实时活动：检查中…</string>
+    <string name="remote_live_update_auth">打开实时活动设置</string>
     <string name="remote_notification_access_status">通知使用权：检查中…</string>
     <string name="remote_notification_access_auth">打开通知使用权设置</string>
     <string name="remote_sensitive_notification_status">敏感通知读取：检查中…</string>

@@ -87,7 +87,7 @@ final class DeviceNoticeFormatter {
     }
 
     static String imageStreamText() {
-        return "正在持续获取屏幕画面，关闭图片流后自动消失";
+        return "正在持续获取屏幕画面";
     }
 
     static String videoStreamTitle() {
@@ -106,8 +106,53 @@ final class DeviceNoticeFormatter {
 
     static String videoStreamText(String detail) {
         String value = shorten(detail, 80);
-        if (value.isEmpty()) return "正在传输实时画面，停止后自动消失";
-        return value + "，停止后自动消失";
+        if (value.isEmpty()) return "正在传输实时画面";
+        return value;
+    }
+
+    static String videoStreamSummary(String detail, int count) {
+        String summary = detail == null ? "" : detail.trim();
+        if (count > 1) {
+            return summary.isEmpty() ? "共 " + count + " 路视频流" : summary + " · 共 " + count + " 路";
+        }
+        return summary;
+    }
+
+    static String observationTitle(boolean video, boolean image) {
+        if (video && image) return "DSH 正在观察屏幕";
+        if (video) return videoStreamTitle();
+        if (image) return imageStreamTitle();
+        return "";
+    }
+
+    static String observationText(boolean video, String videoSummary, boolean image) {
+        String summary = videoSummary == null ? "" : videoSummary.trim();
+        if (video && image) {
+            String prefix = summary.isEmpty() ? "视频流" : "视频流 " + shorten(summary, 80);
+            return prefix + " · 图片流进行中";
+        }
+        if (video) return videoStreamText(summary);
+        if (image) return imageStreamText();
+        return "";
+    }
+
+    static String elapsedTimer(long elapsedMs) {
+        long seconds = Math.max(0L, elapsedMs) / 1000L;
+        long hours = seconds / 3600L;
+        long minutes = (seconds % 3600L) / 60L;
+        long secs = seconds % 60L;
+        if (hours > 0L) return hours + ":" + twoDigits(minutes) + ":" + twoDigits(secs);
+        return twoDigits(minutes) + ":" + twoDigits(secs);
+    }
+
+    static String observationBody(boolean video, String videoSummary, boolean image, long elapsedMs) {
+        String base = observationText(video, videoSummary, image);
+        if (base.isEmpty()) return "";
+        return base + " · " + elapsedTimer(elapsedMs);
+    }
+
+    private static String twoDigits(long value) {
+        return value < 10L ? "0" + value : String.valueOf(value);
     }
 
     static String basename(String path) {
