@@ -699,6 +699,11 @@ export class DeviceConnectionHub {
       connection.capabilityVersion = capabilityVersion
       ready = true
       connection.ready = true
+      try {
+        pairing.recordConnectedAppVersion(session.deviceId, appVersion)
+      } catch (error) {
+        logger?.warn?.(`[android-control] could not refresh device app version: ${error?.message ?? error}`)
+      }
       if (helloTimeout !== null) {
         clearTimeout(helloTimeout)
         helloTimeout = null

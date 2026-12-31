@@ -367,7 +367,7 @@ async function connectPaired(host, device, options = {}) {
   client.sendJson({
     type: 'hello',
     protocolVersion: DEVICE_PROTOCOL_VERSION,
-    appVersion: '0.1.0',
+    appVersion: options.appVersion ?? '0.1.0',
     scopes: options.scopes ?? ['input', 'observe'],
     capabilities: ['screen.capture', 'screen.stayAwake', 'input.touch'],
   })
@@ -499,6 +499,33 @@ await check('HTTP routes enforce owner-only management and provide the device ha
     assert.deepEqual(devicesOnline.body.devices[0].connection.scopes, ['observe', 'input'])
   } finally {
     for (const client of sockets) client.destroy()
+    await host.close()
+  }
+})
+
+await check('Hello refreshes the paired device app version and persists it', async () => {
+  const host = await startHost('app-version')
+  const device = makeDevice()
+  let client
+  try {
+    await preparePairing(host, device)
+    assert.equal(host.pairing.listDevices()[0].appVersion, '0.1.0')
+    const first = await connectPaired(host, device, { appVersion: '0.7.0' })
+    client = first.client
+    assert.equal(host.hub.describe(device.deviceId).appVersion, '0.7.0')
+    assert.equal(host.pairing.listDevices()[0].appVersion, '0.7.0')
+    const devices = await api(host, 'GET', APP_OWNER_PATHS.devices, { owner: true })
+    assert.equal(devices.body.devices[0].appVersion, '0.7.0')
+    assert.equal(devices.body.devices[0].connection.appVersion, '0.7.0')
+    assert.equal(new DevicePairingService({ stateDir: host.dir }).listDevices()[0].appVersion, '0.7.0')
+    client.destroy()
+    client = undefined
+    const second = await connectPaired(host, device, { appVersion: '0.7.1' })
+    client = second.client
+    assert.equal(host.pairing.listDevices()[0].appVersion, '0.7.1')
+    assert.equal(new DevicePairingService({ stateDir: host.dir }).listDevices()[0].appVersion, '0.7.1')
+  } finally {
+    client?.destroy()
     await host.close()
   }
 })

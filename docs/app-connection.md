@@ -112,6 +112,7 @@ chmod 600 ~/.dsh/android-control/listener-key.pem
 4. 手机用带签名的只读状态请求取得批准结果。本机用户再选择愿意接受的能力子集，保存配对记录并启动常驻服务。最终能力是 DSH 批准与本机接受的交集。
 5. 每次连接先申请挑战，再签名换取一次性票据。手机验证 DSH 主机用保存的主机私钥对本次 `sessionId` 和 `clientNonce` 的签名，随后才用票据建立 WSS。
 6. 建立 WSS 后，设备发送 `hello`（协议版本、App 版本、本机接受的 scope、能力名）；Host 回 `hello-ack`，其中 `scopes` 是 Host 授权与本机接受范围的交集，`hostScopes` 是 Host 当前批准的完整集合。双方都在各自边界再检查 scope。
+Host 在 `hello` 校验通过后会把其中的 `appVersion` 写回配对设备记录（仅版本变化时持久化）；设备在线期间设备列表、通知 `deviceInfo` 等优先显示当前连接上报的版本。
 
 协议版本当前为 `1`；P-256 公钥为 X.509 SubjectPublicKeyInfo，签名为 SHA-256 ECDSA ASN.1 DER，二进制字段为无填充 base64url。
 

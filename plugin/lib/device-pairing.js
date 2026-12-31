@@ -378,6 +378,32 @@ export class DevicePairingService {
     return this.#publicDevice(record)
   }
 
+  /**
+   * Refresh the helper version an authenticated device reports in its
+   * `hello`. This is advisory metadata: an unchanged or empty version is a
+   * no-op, and a persistence failure is logged without blocking the session.
+   * @param {string} deviceId
+   * @param {string} appVersion
+   * @returns {boolean} whether the stored version changed
+   */
+  recordConnectedAppVersion(deviceId, appVersion) {
+    const record = this.devices.get(deviceId)
+    if (record === undefined || record.revokedAt !== null) return false
+    const next = cleanText(appVersion, 'app version', 40)
+    if (next === '' || next === record.appVersion) return false
+    const previous = record.appVersion
+    record.appVersion = next
+    try {
+      this.#saveRegistry()
+    } catch (error) {
+      record.appVersion = previous
+      this.logger?.warn?.(`[android-control] could not persist app version for ${record.deviceId}: ${error?.message ?? error}`)
+      return false
+    }
+    this.#audit('device.app_version', { deviceId: record.deviceId, appVersion: next })
+    return true
+  }
+
   /** Revoke one device grant. The next session and every live socket fail. */
   revokeDevice({ deviceId } = {}) {
     const id = opaqueId(deviceId, 'deviceId')

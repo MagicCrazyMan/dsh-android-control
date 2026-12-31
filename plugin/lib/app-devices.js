@@ -50,7 +50,7 @@ export class AppDeviceManager {
         model: device.model,
         manufacturer: device.manufacturer,
         androidVersion: device.androidVersion,
-        appVersion: device.appVersion,
+        appVersion: connection.online ? (connection.appVersion || device.appVersion) : device.appVersion,
         scopes: connection.online ? connection.scopes : device.scopes,
         grantedScopes: device.scopes,
         capabilities: connection.online ? connection.capabilities : [],
